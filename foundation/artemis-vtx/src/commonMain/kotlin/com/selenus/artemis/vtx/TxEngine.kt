@@ -51,13 +51,30 @@ import kotlinx.coroutines.delay
 class TxEngine(
     val rpc: RpcApi,
     private val blockhashCache: BlockhashCache? = null,
-    private val defaultConfig: TxConfig = TxConfig()
+    internal val defaultConfig: TxConfig = TxConfig()
 ) {
 
     /**
      * Create a fluent transaction builder.
      */
     fun builder(): TxBuilder = TxBuilder(this, defaultConfig)
+
+    /**
+     * A planner that splits instruction plans into transactions this engine
+     * will build the same way: same format, compute budget, durable nonce
+     * and lookup tables. Run the result with [execute].
+     *
+     * @param maxTransactionSize Optional byte cap below the format's limit,
+     *   for plans whose instructions are heavy on compute.
+     */
+    fun planner(
+        feePayer: Pubkey,
+        config: TxConfig = defaultConfig,
+        lookupTables: List<AddressLookupTableAccount> = emptyList(),
+        maxTransactionSize: Int? = null
+    ): TransactionPlanner = TransactionPlanner(
+        this, feePayer, config, lookupTables, TransactionPlanner.DEFAULT_MAX_ACCOUNTS, maxTransactionSize
+    )
 
     /**
      * Execute a transaction through the full pipeline.
@@ -646,23 +663,36 @@ internal class TxPipeline(private val engine: TxEngine) {
 
     internal suspend fun prepare(ctx: TxContext) {
         val config = ctx.config
-        val lead = ArrayList<Instruction>(1)
-
-        // Durable nonce: the nonce value stands in for the blockhash, and
-        // AdvanceNonceAccount has to be the very first instruction or the
-        // cluster does not treat the transaction as a nonce transaction.
         val nonceAccount = config.durableNonce
         if (nonceAccount != null) {
-            val authority = config.nonceAuthority
-                ?: throw IllegalArgumentException("nonceAuthority is required when using durableNonce")
+            requireNotNull(config.nonceAuthority) { "nonceAuthority is required when using durableNonce" }
             ctx.blockhash = fetchNonceValue(nonceAccount)
             ctx.lastValidBlockHeight = null
-            lead.add(advanceNonceInstruction(nonceAccount, authority))
         } else {
             val lifetime = engine.getBlockhash(config.commitment, forceRefresh = ctx.needsFreshBlockhash)
             ctx.needsFreshBlockhash = false
             ctx.blockhash = lifetime.blockhash
             ctx.lastValidBlockHeight = lifetime.lastValidBlockHeight
+        }
+        compile(ctx, provisional = config.simulate && config.autoResourceLimits)
+    }
+
+    /**
+     * Everything in [prepare] after the lifetime is known: no network.
+     * [TransactionPlanner] calls this with a placeholder blockhash to size
+     * transactions exactly as the engine will build them.
+     */
+    internal fun compile(ctx: TxContext, provisional: Boolean) {
+        val config = ctx.config
+        val lead = ArrayList<Instruction>(1)
+
+        // Durable nonce: AdvanceNonceAccount has to be the very first
+        // instruction or the cluster does not treat the transaction as a
+        // nonce transaction.
+        config.durableNonce?.let { nonceAccount ->
+            val authority = config.nonceAuthority
+                ?: throw IllegalArgumentException("nonceAuthority is required when using durableNonce")
+            lead.add(advanceNonceInstruction(nonceAccount, authority))
         }
 
         // Compute budget settings can come from the config and from
@@ -681,7 +711,6 @@ internal class TxPipeline(private val engine: TxEngine) {
 
         // A v1 build that will be simulated starts with the widest limits so
         // the simulation can measure what the transaction really uses.
-        val provisional = config.simulate && config.autoResourceLimits
         ctx.transaction = when (config.version) {
             TxVersion.V0 -> buildV0(ctx, body, requested).also { requireFits(it) }
             TxVersion.V1 -> buildV1(ctx, measured = null, provisional = provisional)

@@ -13,6 +13,7 @@ import com.selenus.artemis.runtime.PlatformBase64
 import com.selenus.artemis.runtime.Pubkey
 import com.selenus.artemis.tx.Instruction
 import com.selenus.artemis.tx.TransactionVersion
+import com.selenus.artemis.vtx.InstructionPlan
 import com.selenus.artemis.vtx.TxConfig
 import com.selenus.artemis.vtx.TxEngine
 import com.selenus.artemis.vtx.TxPrepareResult
@@ -92,6 +93,30 @@ class DevnetClusterTests {
         assertTrue(run.transaction.serializedSize > TransactionVersion.V0.maxTransactionSize)
         assertTrue(run.simulation.isSuccess, "devnet rejected the transaction: ${run.simulation.err} ${run.simulation.logs}")
         assertTightLimits(run.transaction as WireTransaction.V1, run.simulation)
+    }
+
+    @Test
+    fun `transactions planned to the byte limit are accepted by devnet`() = devnet {
+        // 9000 bytes of memo split into chunks as large as v1 allows. Each
+        // planned transaction is prepared and simulated by the node, so a
+        // sizing error in the planner shows up as a rejection here.
+        val text = "artemis-".repeat(1125)
+        val config = TxConfig(version = TxVersion.V1)
+        val plan = TxEngine(rpc).planner(feePayer, config).plan(
+            InstructionPlan.packed(text.length) { offset, length -> MemoProgram.memo(text.substring(offset, offset + length)) }
+        )
+        println("planned ${text.length} bytes of memo into ${plan.transactionCount} v1 transactions")
+        assertTrue(plan.transactionCount in 2..4, "${plan.transactionCount} transactions")
+
+        val transactions = plan.transactions()
+        for ((i, instructions) in transactions.withIndex()) {
+            val run = dryRun(instructions, config)
+            println("  ${run.transaction.serializedSize} bytes, units=${run.simulation.unitsConsumed}")
+            if (i < transactions.lastIndex) {
+                assertEquals(4096, run.transaction.serializedSize, "every chunk but the last fills the transaction")
+            }
+            assertTrue(run.simulation.isSuccess, "devnet rejected a planned transaction: ${run.simulation.err} ${run.simulation.logs}")
+        }
     }
 
     // ── Signatures and fees ─────────────────────────────────────────────────

@@ -548,7 +548,7 @@ class TxEnginePipelineTest {
 /**
  * An RPC endpoint that answers from a script and records what it was asked.
  */
-private class ScriptedRpc : RpcClient {
+internal class ScriptedRpc : RpcClient {
   /** Every transaction handed to simulateTransaction, decoded. */
   val simulated = ArrayList<WireTransaction>()
 
@@ -567,6 +567,9 @@ private class ScriptedRpc : RpcClient {
   var status: (String) -> JsonElement = { JsonNull }
   var blockHeight: () -> Long = { 0 }
   var nonceAccountData: ByteArray? = null
+  /** Called for every send before the scripted failures; may throw. */
+  var onSend: (WireTransaction) -> Unit = {}
+  var statusRequests = 0
 
   override suspend fun call(method: String, params: JsonElement?): JsonObject = when (method) {
     "getLatestBlockhash" -> {
@@ -593,11 +596,13 @@ private class ScriptedRpc : RpcClient {
     "sendTransaction" -> {
       val tx = decodeFirstParam(params)
       sendAttempts.add(tx)
+      onSend(tx)
       sendFailures.removeFirstOrNull()?.let { throw it }
       if (sent.none { it.signature == tx.signature }) sent.add(tx)
       buildJsonObject { put("result", tx.signature) }
     }
     "getSignatureStatuses" -> {
+      statusRequests++
       val signature = params!!.jsonArray[0].jsonArray[0].jsonPrimitive.content
       result(buildJsonObject { put("value", JsonArray(listOf(status(signature)))) })
     }
