@@ -37,6 +37,8 @@ jobs:
           ARTEMIS_DEVNET_RPC: ${{ secrets.ARTEMIS_DEVNET_RPC }}
           # Simulation-only checks against devnet; they spend nothing.
           ARTEMIS_DEVNET_LIVE: "1"
+          # Read-only calls to the Jito block engine; nothing is sent.
+          ARTEMIS_JITO_LIVE: "1"
           # Optional funded devnet key for the tests that send transactions.
           # Without it those tests are skipped.
           DEVNET_WALLET_SEED: ${{ secrets.DEVNET_WALLET_SEED }}
