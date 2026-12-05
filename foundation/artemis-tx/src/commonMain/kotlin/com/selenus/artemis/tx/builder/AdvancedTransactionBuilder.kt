@@ -286,7 +286,7 @@ class AdvancedTransactionBuilder {
         
         // Add compute budget instruction if priority fee or custom units
         if (priorityStrategy != PriorityFeeStrategy.NONE || computeBudget.units != DEFAULT_COMPUTE_UNITS) {
-            val computeBudgetProgramId = Pubkey("ComputeBudget111111111111111111111111111")
+            val computeBudgetProgramId = Pubkey("ComputeBudget111111111111111111111111111111")
             
             // Set compute unit limit
             if (computeBudget.units != DEFAULT_COMPUTE_UNITS) {

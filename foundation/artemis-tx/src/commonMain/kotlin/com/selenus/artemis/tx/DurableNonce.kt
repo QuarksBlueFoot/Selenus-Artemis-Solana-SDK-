@@ -22,7 +22,13 @@ object DurableNonce {
     /** System Program ID */
     val SYSTEM_PROGRAM_ID = Pubkey.fromBase58("11111111111111111111111111111111")
     
-    /** Minimum rent-exempt balance for nonce account (as of 2024) */
+    /** RecentBlockhashes sysvar, required by the nonce instructions. */
+    val RECENT_BLOCKHASHES_SYSVAR_ID = Pubkey.fromBase58("SysvarRecentB1ockHashes11111111111111111111")
+
+    /** Rent sysvar, required when initializing or withdrawing from a nonce account. */
+    val RENT_SYSVAR_ID = Pubkey.fromBase58("SysvarRent111111111111111111111111111111111")
+
+    /** Size in bytes of a nonce account: version, state, authority, nonce, fee calculator. */
     const val NONCE_ACCOUNT_SIZE = 80L
     
     /**
@@ -75,17 +81,15 @@ object DurableNonce {
         nonceAccount: Pubkey,
         nonceAuthority: Pubkey
     ): Instruction {
-        // Recent blockhashes sysvar
-        val recentBlockhashesSysvar = Pubkey.fromBase58("SysvarRecentB1ockhashes11111111111111111111")
-        
         return Instruction(
             programId = SYSTEM_PROGRAM_ID,
             accounts = listOf(
                 AccountMeta(nonceAccount, isSigner = false, isWritable = true),
-                AccountMeta(recentBlockhashesSysvar, isSigner = false, isWritable = false),
+                AccountMeta(RECENT_BLOCKHASHES_SYSVAR_ID, isSigner = false, isWritable = false),
                 AccountMeta(nonceAuthority, isSigner = true, isWritable = false)
             ),
-            data = byteArrayOf(SystemInstruction.ADVANCE_NONCE_ACCOUNT.toByte())
+            // System instructions carry a u32 little-endian discriminator.
+            data = u32le(SystemInstruction.ADVANCE_NONCE_ACCOUNT)
         )
     }
     
@@ -163,11 +167,9 @@ object DurableNonce {
         nonceAccount: Pubkey,
         authority: Pubkey
     ): Instruction {
-        // Recent blockhashes sysvar
-        val recentBlockhashesSysvar = Pubkey.fromBase58("SysvarRecentB1ockhashes11111111111111111111")
-        // Rent sysvar
-        val rentSysvar = Pubkey.fromBase58("SysvarRent111111111111111111111111111111111")
-        
+        val recentBlockhashesSysvar = RECENT_BLOCKHASHES_SYSVAR_ID
+        val rentSysvar = RENT_SYSVAR_ID
+
         val data = ByteArray(4 + 32)
         data[0] = SystemInstruction.INITIALIZE_NONCE_ACCOUNT.toByte()
         authority.bytes.copyInto(data, 4)
@@ -192,9 +194,9 @@ object DurableNonce {
         toPubkey: Pubkey,
         lamports: Long
     ): Instruction {
-        val recentBlockhashesSysvar = Pubkey.fromBase58("SysvarRecentB1ockhashes11111111111111111111")
-        val rentSysvar = Pubkey.fromBase58("SysvarRent111111111111111111111111111111111")
-        
+        val recentBlockhashesSysvar = RECENT_BLOCKHASHES_SYSVAR_ID
+        val rentSysvar = RENT_SYSVAR_ID
+
         val data = ByteArray(4 + 8)
         data[0] = SystemInstruction.WITHDRAW_NONCE_ACCOUNT.toByte()
         for (i in 0 until 8) {
@@ -263,8 +265,8 @@ object DurableNonce {
         val first = instructions.first()
         
         return first.programId == SYSTEM_PROGRAM_ID &&
-               first.data.isNotEmpty() &&
-               first.data[0] == SystemInstruction.ADVANCE_NONCE_ACCOUNT.toByte()
+               first.data.size >= 4 &&
+               readU32LE(first.data, 0) == SystemInstruction.ADVANCE_NONCE_ACCOUNT.toLong()
     }
     
     /**
@@ -281,43 +283,45 @@ object DurableNonce {
     
     /**
      * Parses nonce account data from account bytes.
+     *
+     * Layout (bincode, little-endian):
+     * - `0..4`   version: 0 = legacy, 1 = current
+     * - `4..8`   state: 0 = uninitialized, 1 = initialized
+     * - `8..40`  authority
+     * - `40..72` durable nonce, used in place of a recent blockhash
+     * - `72..80` fee calculator, lamports per signature
+     *
+     * Returns null when the bytes are too short or carry an unknown state.
      */
     fun parseNonceAccount(data: ByteArray): NonceAccountData? {
-        if (data.size < 80) return null
-        
-        return try {
-            // Version/state at offset 0-4
-            val version = readU32LE(data, 0)
-            if (version == 0L) {
-                return NonceAccountData(
-                    state = NonceState.UNINITIALIZED,
-                    authority = Pubkey(ByteArray(32)),
-                    nonce = ""
-                )
-            }
-            
-            // State = 1 means initialized
-            // Authority at offset 4-36
-            val authority = Pubkey(data.copyOfRange(4, 36))
-            
-            // Nonce (blockhash) at offset 36-68
-            val nonceBytes = data.copyOfRange(36, 68)
-            val nonce = com.selenus.artemis.runtime.Base58.encode(nonceBytes)
-            
-            // Fee calculator at offset 68-76 (lamports per signature)
-            val feeCalculator = readU64LE(data, 68)
-            
-            NonceAccountData(
-                state = NonceState.INITIALIZED,
-                authority = authority,
-                nonce = nonce,
-                feeCalculator = feeCalculator
+        if (data.size < NONCE_ACCOUNT_SIZE) return null
+
+        val version = readU32LE(data, 0)
+        if (version != 0L && version != 1L) return null
+
+        return when (readU32LE(data, 4)) {
+            0L -> NonceAccountData(
+                state = NonceState.UNINITIALIZED,
+                authority = Pubkey(ByteArray(32)),
+                nonce = ""
             )
-        } catch (e: Exception) {
-            null
+            1L -> NonceAccountData(
+                state = NonceState.INITIALIZED,
+                authority = Pubkey(data.copyOfRange(8, 40)),
+                nonce = Base58.encode(data.copyOfRange(40, 72)),
+                feeCalculator = readU64LE(data, 72)
+            )
+            else -> null
         }
     }
-    
+
+    private fun u32le(value: Int): ByteArray = byteArrayOf(
+        (value and 0xFF).toByte(),
+        ((value shr 8) and 0xFF).toByte(),
+        ((value shr 16) and 0xFF).toByte(),
+        ((value shr 24) and 0xFF).toByte()
+    )
+
     private fun readU32LE(data: ByteArray, offset: Int): Long {
         return ((data[offset].toLong() and 0xFF)) or
                ((data[offset + 1].toLong() and 0xFF) shl 8) or

@@ -231,7 +231,7 @@ object SystemProgramDecoder : InstructionDecoder {
             summary = "Advance durable transaction nonce",
             accounts = listOf(
                 AccountRole(nonceAccount, "Nonce Account", false, true),
-                AccountRole("SysvarRecentBlockhashes11111111111111111111", "RecentBlockhashes Sysvar", false, false),
+                AccountRole("SysvarRecentB1ockHashes11111111111111111111", "RecentBlockhashes Sysvar", false, false),
                 AccountRole(nonceAuthority, "Nonce Authority", true, false)
             ),
             args = mapOf(
@@ -268,7 +268,7 @@ object SystemProgramDecoder : InstructionDecoder {
             accounts = listOf(
                 AccountRole(nonceAccount, "Nonce Account", false, true),
                 AccountRole(destination, "Destination", false, true),
-                AccountRole("SysvarRecentBlockhashes11111111111111111111", "RecentBlockhashes Sysvar", false, false),
+                AccountRole("SysvarRecentB1ockHashes11111111111111111111", "RecentBlockhashes Sysvar", false, false),
                 AccountRole("SysvarRent111111111111111111111111111111111", "Rent Sysvar", false, false),
                 AccountRole(nonceAuthority, "Nonce Authority", true, false)
             ),
@@ -299,7 +299,7 @@ object SystemProgramDecoder : InstructionDecoder {
             summary = "Initialize durable nonce account",
             accounts = listOf(
                 AccountRole(nonceAccount, "Nonce Account", false, true),
-                AccountRole("SysvarRecentBlockhashes11111111111111111111", "RecentBlockhashes Sysvar", false, false),
+                AccountRole("SysvarRecentB1ockHashes11111111111111111111", "RecentBlockhashes Sysvar", false, false),
                 AccountRole("SysvarRent111111111111111111111111111111111", "Rent Sysvar", false, false)
             ),
             args = mapOf(

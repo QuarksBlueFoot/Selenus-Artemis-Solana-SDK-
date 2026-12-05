@@ -110,7 +110,7 @@ object StakeProgramDecoder : InstructionDecoder {
             summary = "Change $authTypeName authority",
             accounts = listOf(
                 AccountRole(stakeAccount, "Stake Account", false, true),
-                AccountRole("SysvarClock11111111111111111111111111111111", "Clock Sysvar", false, false),
+                AccountRole("SysvarC1ock11111111111111111111111111111111", "Clock Sysvar", false, false),
                 AccountRole(stakeOrWithdrawAuthority, "Current Authority", true, false)
             ),
             args = mapOf(
@@ -139,7 +139,7 @@ object StakeProgramDecoder : InstructionDecoder {
             accounts = listOf(
                 AccountRole(stakeAccount, "Stake Account", false, true),
                 AccountRole(voteAccount, "Vote Account", false, false),
-                AccountRole("SysvarClock11111111111111111111111111111111", "Clock Sysvar", false, false),
+                AccountRole("SysvarC1ock11111111111111111111111111111111", "Clock Sysvar", false, false),
                 AccountRole("SysvarStakeHistory1111111111111111111111111", "Stake History", false, false),
                 AccountRole("StakeConfig11111111111111111111111111111111", "Stake Config", false, false),
                 AccountRole(stakeAuthority, "Stake Authority", true, false)
@@ -234,7 +234,7 @@ object StakeProgramDecoder : InstructionDecoder {
             accounts = listOf(
                 AccountRole(stakeAccount, "Stake Account", false, true),
                 AccountRole(recipient, "Recipient", false, true),
-                AccountRole("SysvarClock11111111111111111111111111111111", "Clock Sysvar", false, false),
+                AccountRole("SysvarC1ock11111111111111111111111111111111", "Clock Sysvar", false, false),
                 AccountRole("SysvarStakeHistory1111111111111111111111111", "Stake History", false, false),
                 AccountRole(withdrawAuthority, "Withdraw Authority", true, false)
             ),
@@ -264,7 +264,7 @@ object StakeProgramDecoder : InstructionDecoder {
             summary = "Deactivate stake (begin cooldown)",
             accounts = listOf(
                 AccountRole(stakeAccount, "Stake Account", false, true),
-                AccountRole("SysvarClock11111111111111111111111111111111", "Clock Sysvar", false, false),
+                AccountRole("SysvarC1ock11111111111111111111111111111111", "Clock Sysvar", false, false),
                 AccountRole(stakeAuthority, "Stake Authority", true, false)
             ),
             args = mapOf(
@@ -321,7 +321,7 @@ object StakeProgramDecoder : InstructionDecoder {
             accounts = listOf(
                 AccountRole(destinationStake, "Destination Stake", false, true),
                 AccountRole(sourceStake, "Source Stake", false, true),
-                AccountRole("SysvarClock11111111111111111111111111111111", "Clock Sysvar", false, false),
+                AccountRole("SysvarC1ock11111111111111111111111111111111", "Clock Sysvar", false, false),
                 AccountRole("SysvarStakeHistory1111111111111111111111111", "Stake History", false, false),
                 AccountRole(stakeAuthority, "Stake Authority", true, false)
             ),
@@ -351,7 +351,7 @@ object StakeProgramDecoder : InstructionDecoder {
             accounts = listOf(
                 AccountRole(stakeAccount, "Stake Account", false, true),
                 AccountRole(newVoteAccount, "New Vote Account", false, false),
-                AccountRole("SysvarClock11111111111111111111111111111111", "Clock Sysvar", false, false),
+                AccountRole("SysvarC1ock11111111111111111111111111111111", "Clock Sysvar", false, false),
                 AccountRole("SysvarStakeHistory1111111111111111111111111", "Stake History", false, false),
                 AccountRole(stakeAuthority, "Stake Authority", true, false)
             ),

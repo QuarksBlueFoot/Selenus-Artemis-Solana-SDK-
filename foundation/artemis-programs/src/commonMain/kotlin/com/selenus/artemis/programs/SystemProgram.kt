@@ -252,7 +252,7 @@ object SystemProgram {
   // ════════════════════════════════════════════════════════════════════════
 
   /** SysvarRecentBlockhashes and Rent program IDs for nonce instructions. */
-  private val RECENT_BLOCKHASHES_SYSVAR = Pubkey.fromBase58("SysvarRecentB1ockhashes11111111111111111111")
+  private val RECENT_BLOCKHASHES_SYSVAR = Pubkey.fromBase58("SysvarRecentB1ockHashes11111111111111111111")
   private val RENT_SYSVAR = Pubkey.fromBase58("SysvarRent111111111111111111111111111111111")
 
   /**

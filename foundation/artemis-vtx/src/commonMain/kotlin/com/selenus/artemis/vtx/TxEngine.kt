@@ -538,7 +538,7 @@ internal class TxPipeline(private val engine: TxEngine) {
     // ═══════════════════════════════════════════════════════════════════════
 
     private val SYSTEM_PROGRAM = Pubkey.fromBase58("11111111111111111111111111111111")
-    private val SYSVAR_RECENT_BLOCKHASHES = Pubkey.fromBase58("SysvarRecentB1teleading1111111111111111111")// deprecated but required by AdvanceNonce
+    private val SYSVAR_RECENT_BLOCKHASHES = Pubkey.fromBase58("SysvarRecentB1ockHashes11111111111111111111")// deprecated but required by AdvanceNonce
 
     /**
      * Fetch the stored nonce value from a nonce account.

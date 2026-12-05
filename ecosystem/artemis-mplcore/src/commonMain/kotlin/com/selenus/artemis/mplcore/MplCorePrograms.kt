@@ -9,5 +9,5 @@ import com.selenus.artemis.runtime.Pubkey
  * pass it explicitly to instruction builders.
  */
 object MplCorePrograms {
-  val DEFAULT_PROGRAM_ID: Pubkey = Pubkey.fromBase58("CoREENxT6tW9H9cgb1wP7FvNnL1uQh8xgY7Z2WmN2qN")
+  val DEFAULT_PROGRAM_ID: Pubkey = Pubkey.fromBase58("CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d")
 }

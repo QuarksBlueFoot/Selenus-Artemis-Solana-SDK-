@@ -199,7 +199,13 @@ class RpcEntityResolver(
     private val rpc: RpcApi,
     private val jupiterApiUrl: String = "https://token.jup.ag/all",
     private val walletAliases: WalletAliasStore = WalletAliasStore(),
-    private val skrResolver: SkrResolver = SkrResolver()
+    private val skrResolver: SkrResolver = SkrResolver(),
+    /**
+     * Validator names mapped to vote account addresses. Empty by default:
+     * vote accounts change over time and a stale entry would delegate stake
+     * to the wrong validator, so the app supplies the names it trusts.
+     */
+    knownValidators: Map<String, String> = emptyMap()
 ) : EntityResolver {
     
     // Token cache: symbol -> mint address
@@ -228,14 +234,9 @@ class RpcEntityResolver(
         "magic-eden" to "M2mx93ekt1fmXSVkTrUL9xVFHkmME8HTUi5Cyc5aF7K"
     )
     
-    // Known validators cache
-    private val validatorCache = mapOf(
-        "marinade" to "mrgn2vsZ3EpqABMvvVgVKMbf7HFZAJhMRpdAz3VeLAQ",
-        "jito" to "J1to3DokTqGzLi6j5W9qzr8bNVZrxQtKpKSYf6aYqQcP",
-        "figment" to "FigHJrGvNK7EiVKHXJVbhSQDpfCzJKHmVv5zqWuKt3Bv",
-        "everstake" to "Ev1WSxvyj4c3k4vQqr7CdAJiT9dZ8VZ7puFqrJ8rA8N",
-        "solflare" to "SF1aG1aXC2TnuqbcLc2c7S6pPfJJvaJJqXc5Qd3qXBv"
-    )
+    // Validator name -> vote account, supplied by the caller.
+    private val validatorCache: Map<String, String> =
+        knownValidators.mapKeys { it.key.lowercase() }
     
     /**
      * Resolve a .sol domain to its owner address.
@@ -516,7 +517,7 @@ class RpcEntityResolver(
             "GRAPE" to "8upjSpvjcdpuzhfR1zriwg5NXkwDruejqNE9WNbPRtyA",
             "DUST" to "DUSTawucrTsGU8hcqRdHDCbuYhCPADMLM2VcCb8VnFnQ",
             "MEAN" to "MEANeD3XDdUmNMsRGjASkSWdC8prLYsoRJ61pPeHctD",
-            "PRISM" to "PRSMNsEPqhGVCH1TtWiJqPjJyh2cKrLostPZTNy1fxw"
+            "PRISM" to "PRSMNsEPqhGVCH1TtWiJqPjJyh2cKrLostPZTNy1o5x"
         )
     }
 }
