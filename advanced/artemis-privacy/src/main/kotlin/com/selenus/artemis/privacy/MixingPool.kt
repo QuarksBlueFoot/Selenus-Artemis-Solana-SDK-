@@ -7,22 +7,27 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Artemis Transaction Mixing Pool
- * 
- * Implements a CoinJoin-style mixing pool for Solana transactions,
- * providing transaction privacy by obscuring the link between inputs
- * and outputs. This is NOT available in any other Solana SDK.
- * 
- * Features:
- * - Trustless mixing (no central coordinator has full knowledge)
- * - Commitment-based registration (prevents front-running)
- * - Threshold-based execution (minimum participants required)
- * - Mobile-optimized protocol (minimal round trips)
- * 
- * Use Cases:
- * - Private token swaps
- * - Anonymous NFT purchases
- * - Payroll privacy
- * - Anonymous donations
+ *
+ * Round bookkeeping for a CoinJoin-style mix: equal-amount inputs, outputs registered behind
+ * hash commitments, and one transaction that pays the outputs in shuffled order.
+ *
+ * What it provides:
+ * - Commitment-based registration: each output is committed as SHA-256(domain || output ||
+ *   blinding) before any output is revealed, so participants cannot pick outputs after seeing
+ *   the others.
+ * - Threshold-based rounds (minimum participants, fixed amount, timeout).
+ * - A shuffled output order in [MixInstruction], so an on-chain observer cannot read the
+ *   input-to-output mapping from positions.
+ *
+ * Trust model: the [Coordinator] is a trusted party. It runs in one process, keeps rounds in
+ * memory, and sees every participant's input key, commitment and revealed output together, so it
+ * learns the full input-to-output mapping. The privacy this gives is only against observers who
+ * do not collude with the coordinator. There is no blind-signature or shuffle-proof protocol here.
+ *
+ * Limits: this class does not build, sign, verify or submit Solana transactions. [MixInstruction]
+ * is a description of the payments, not an instruction for any deployed program, and
+ * [Participant.signature] is stored as given without being verified. [RoundStatus.EXECUTED] means
+ * every participant has a signature recorded, not that anything reached the chain.
  */
 object MixingPool {
     
@@ -37,7 +42,7 @@ object MixingPool {
         COMMITTED,       // Participants committed, no new entries
         REVEALING,       // Participants revealing outputs
         SIGNING,         // Collecting signatures
-        EXECUTED,        // Transaction submitted
+        EXECUTED,        // Every participant has a signature recorded
         FAILED,          // Round failed (timeout, insufficient participants)
         CANCELLED        // Cancelled by coordinator
     }
@@ -49,7 +54,7 @@ object MixingPool {
         val commitment: ByteArray, // H(output || blinding)
         val inputAmount: Long,
         val inputPubkey: Pubkey,
-        val signature: ByteArray? = null, // Signed when ready
+        val signature: ByteArray? = null, // Recorded as given; not verified by this class
         val revealedOutput: Pubkey? = null,
         val revealedBlinding: ByteArray? = null
     ) {
@@ -126,7 +131,11 @@ object MixingPool {
     
     /**
      * Coordinator for managing mixing rounds.
-     * In production, this would be decentralized or run by a trusted party.
+     *
+     * A trusted, in-memory, single-process coordinator. It sees which input registered which
+     * commitment and which output each commitment reveals, so it knows the complete mixing
+     * mapping; participants must trust it not to disclose that mapping. Rounds are lost when the
+     * process exits.
      */
     class Coordinator {
         private val activeRounds = ConcurrentHashMap<String, MixingRound>()
@@ -300,10 +309,11 @@ object MixingPool {
      *
      * The shuffle MUST use a cryptographically secure PRNG: any deterministic
      * shuffle keyed on a public value (like the round id) lets observers
-     * re-derive the input-to-output mapping and defeats the entire mixing
-     * privacy guarantee. This implementation reads from `SecureRandom`, which
-     * on the JVM pulls from the OS entropy pool, so the permutation cannot be
-     * reproduced by anyone outside the coordinator.
+     * re-derive the input-to-output mapping and defeats the mixing. This
+     * implementation reads from `SecureRandom`, which on the JVM pulls from the
+     * OS entropy pool, so the permutation cannot be reproduced by anyone outside
+     * the coordinator. The coordinator itself already knows the mapping (see
+     * [Coordinator]). Each call draws a new permutation.
      */
     fun getShuffledOutputs(round: MixingRound): List<Pubkey>? {
         if (round.status != RoundStatus.SIGNING) return null
@@ -319,12 +329,11 @@ object MixingPool {
     // ========================================================================
     
     /**
-     * Builds the mixing transaction instruction data.
-     * 
-     * In production, this would create a Solana transaction with:
-     * - All input accounts as signers
-     * - All output accounts as recipients
-     * - Shuffled outputs to break linkage
+     * Description of a mix: the inputs, the shuffled outputs, the total fee and the mint.
+     *
+     * [serialize] gives a compact byte layout of these fields for signing or transport. It is not
+     * the instruction format of any deployed Solana program; turning a mix into a transaction
+     * (every input as a signer, one transfer per output) is left to the caller.
      */
     data class MixInstruction(
         val inputs: List<Pair<Pubkey, Long>>,  // (pubkey, amount)
@@ -423,14 +432,6 @@ object MixingPool {
     
     private fun ByteArray.toHexString(): String {
         return joinToString("") { "%02x".format(it) }
-    }
-    
-    private fun ByteArray.toLongHash(): Long {
-        var hash = 0L
-        for (i in 0 until minOf(8, size)) {
-            hash = hash or ((this[i].toLong() and 0xFF) shl (i * 8))
-        }
-        return hash
     }
 }
 

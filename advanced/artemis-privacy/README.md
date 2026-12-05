@@ -1,241 +1,101 @@
 # artemis-privacy
 
-**Production-ready privacy features for Solana transactions**
+Privacy primitives for Solana apps, built on edwards25519, the curve behind
+Solana's own Ed25519 keys. A wallet's existing keypair works with every
+scheme here; nothing needs a second key type.
 
-> **New in v1.5.0**: Confidential Transfers, Ring Signatures, and Mixing Pools
+| Primitive | What it is | Standard |
+|---|---|---|
+| `Ecvrf` | Verifiable random function | RFC 9381, ECVRF-EDWARDS25519-SHA512-TAI; passes the RFC's test vectors |
+| `RingSignature` | Linkable ring signature (bLSAG) | Key image `I = x·Hp(P)`, one per key and scope |
+| `ConfidentialTransfer` | Pedersen commitments, range proofs, amount encryption | Commitments `v·G + r·H`; per-bit OR-proof range proof |
+| `StealthAddress` | One-time receive addresses | `P = S + h·G`, spendable with `ExpandedKeySigner` |
+| `EncryptedMemo` | Memos only the recipient can read | Ed25519 → X25519, HKDF, AES-GCM |
+| `ShamirSecretSharing` | Split a secret into k-of-n shares | GF(256) Shamir |
+| `X25519Exchange`, `SecureCrypto` | Key agreement, AEAD, scrypt | RFC 7748, AES-GCM |
 
-Artemis Privacy brings privacy-preserving cryptography to Solana mobile applications:
+Everything runs off chain. Ring signatures and range proofs are verified by
+other clients, not by a Solana program.
 
-- **Confidential transfers**: hide transaction amounts using Pedersen commitments
-- **Ring signatures**: anonymous transactions with unlinkable signatures
-- **Mixing pools**: CoinJoin-style transaction mixing for privacy
-
-## Features
-
-### Confidential Transfers
-
-Hide transaction amounts while proving validity using homomorphic encryption.
-
-```kotlin
-import com.selenus.artemis.privacy.ConfidentialTransfer
-
-// Generate keys for confidential transfers
-val senderKeys = ConfidentialTransfer.generateKeys()
-val recipientKeys = ConfidentialTransfer.generateKeys()
-
-// Encrypt amount with Pedersen commitment
-val amount = 1_000_000L  // 1 SOL
-val commitment = ConfidentialTransfer.encryptAmount(
-    amount = amount,
-    recipientPubkey = recipientKeys.publicKey,
-    senderKeys = senderKeys
-)
-
-// Verify commitment without revealing amount
-val isValid = ConfidentialTransfer.verifyCommitment(
-    commitment = commitment,
-    recipientPubkey = recipientKeys.publicKey
-)
-
-// Decrypt amount as recipient
-val decryptedAmount = ConfidentialTransfer.decryptAmount(
-    commitment = commitment,
-    recipientKeys = recipientKeys
-)
-// decryptedAmount == 1_000_000L
-
-// Range proof (prove amount is within valid range without revealing it)
-val rangeProof = ConfidentialTransfer.generateRangeProof(
-    amount = amount,
-    commitment = commitment,
-    blinding = commitment.blinding,
-    minValue = 0,
-    maxValue = 1_000_000_000L  // 1000 SOL max
-)
-
-val proofValid = ConfidentialTransfer.verifyRangeProof(
-    proof = rangeProof,
-    commitment = commitment,
-    minValue = 0,
-    maxValue = 1_000_000_000L
-)
-
-// Auditor support (designated third party can decrypt)
-val auditorKeys = ConfidentialTransfer.generateKeys()
-val auditableCommitment = ConfidentialTransfer.encryptWithAuditor(
-    amount = amount,
-    recipientPubkey = recipientKeys.publicKey,
-    auditorPubkey = auditorKeys.publicKey,
-    senderKeys = senderKeys
-)
-
-val auditedAmount = ConfidentialTransfer.auditDecrypt(
-    commitment = auditableCommitment,
-    auditorKeys = auditorKeys
-)
-```
-
-**Use cases**: Private payments, salary payments, confidential auctions, private DeFi
-
-### 👥 Ring Signatures
-
-Sign transactions anonymously within a group (ring) of possible signers.
+## Verifiable randomness
 
 ```kotlin
-import com.selenus.artemis.privacy.RingSignature
-
-// Create a ring of public keys (your key + decoys)
-val yourKeypair = Keypair.generate()
-val decoy1 = Keypair.generate().publicKey
-val decoy2 = Keypair.generate().publicKey
-val decoy3 = Keypair.generate().publicKey
-
-val ring = listOf(
-    yourKeypair.publicKey.bytes,
-    decoy1.bytes,
-    decoy2.bytes,
-    decoy3.bytes
-)
-
-val message = "transfer:100000:recipient_address".toByteArray()
-
-// Sign anonymously (no one knows which key in the ring signed)
-val signature = RingSignature.sign(
-    message = message,
-    signerPrivateKey = yourKeypair.secretKey,
-    ring = ring,
-    signerIndex = 0  // Your position in ring
-)
-
-// Anyone can verify the signature came from someone in the ring
-val isValid = RingSignature.verify(
-    message = message,
-    signature = signature,
-    ring = ring
-)
-// true, but verifier doesn't know which member signed
-
-// Linkable ring signatures (prevent double-spending)
-val linkableSignature = RingSignature.signLinkable(
-    message = message,
-    signerPrivateKey = yourKeypair.secretKey,
-    ring = ring,
-    signerIndex = 0
-)
-
-// If same signer signs twice, signatures can be linked
-val signature2 = RingSignature.signLinkable(
-    message = "transfer:200000:another_recipient".toByteArray(),
-    signerPrivateKey = yourKeypair.secretKey,
-    ring = ring,
-    signerIndex = 0
-)
-
-val areLinked = RingSignature.areLinked(linkableSignature, signature2)
-// true - same key image proves same signer
-
-// Support for large rings (up to 128 members)
-val largeRing = (1..64).map { Keypair.generate().publicKey.bytes }
-val efficientSignature = RingSignature.sign(
-    message = message,
-    signerPrivateKey = yourKeypair.secretKey,
-    ring = largeRing,
-    signerIndex = 32
-)
+val proof = Ecvrf.prove(secretSeed, alpha = seedBytes)        // 80 bytes
+val beta = Ecvrf.verify(publicKey, proof, seedBytes)           // 64-byte output, or null if invalid
 ```
 
-**Use cases**: Private voting, anonymous donations, whistleblower protection, privacy-preserving DeFi
+The output is fixed by the key and the input: a prover cannot pick among
+outcomes, and anyone holding the public key can check the result.
 
-### Mixing pools
-
-CoinJoin-style transaction mixing for breaking on-chain traceability.
+## Ring signatures
 
 ```kotlin
-import com.selenus.artemis.privacy.MixingPool
+val ring = listOf(myKey.publicKey, decoyA, decoyB).toRing()
+val signature = RingSignature.sign(message, ring, mySeed)      // refuses a key outside the ring
+RingSignature.verify(signature)                                // true; the signer is not revealed
 
-// Create a mixing pool session
-val pool = MixingPool.createPool(
-    poolId = "mix-round-42",
-    denomination = 1_000_000L,  // All amounts must be 1 SOL
-    minParticipants = 3,
-    maxParticipants = 10,
-    timeout = 300_000L  // 5 minutes
-)
-
-// Participant 1: Commit to participation
-val participant1Keys = Keypair.generate()
-val commitment1 = MixingPool.commit(
-    participantKeypair = participant1Keys,
-    denomination = 1_000_000L,
-    outputAddress = "output_address_1"
-)
-
-// Add to pool
-pool.addCommitment(commitment1)
-
-// ... more participants join ...
-
-// Check if pool is ready
-val isReady = pool.isReady()  // true when minParticipants reached
-
-// Reveal phase (after all commitments)
-val reveal1 = MixingPool.reveal(
-    commitment = commitment1,
-    participantKeypair = participant1Keys
-)
-
-pool.addReveal(reveal1)
-
-// Once all reveals submitted, compute shuffled outputs
-val mixedOutputs = pool.shuffle()
-// mixedOutputs is randomized, breaking input→output links
-
-// Verify the mix was fair
-val verificationProof = pool.generateProof()
-val proofValid = MixingPool.verifyProof(verificationProof)
-
-// Execute mixed transaction (all inputs → all outputs in one tx)
-val mixTx = pool.buildMixTransaction(
-    recentBlockhash = recentBlockhash,
-    feePayer = coordinator.publicKey
-)
+// Linkable: two signatures by the same key in the same scope share a key image.
+val vote = RingSignature.signLinkable(message, ring, mySeed, signerIndex = 0, linkDomain = "poll-7".encodeToByteArray())
+RingSignature.checkKeyImage(vote.signature.keyImage, spentImages)
 ```
 
-**Use cases**: Privacy-enhanced wallets, anonymous transfers, unlinkable payments
+## Confidential amounts
 
-## Security Notes
+```kotlin
+val keys = ConfidentialTransfer.ConfidentialKeys.derive(walletSeed)
+val encrypted = ConfidentialTransfer.encryptAmount(1_000_000, recipientPubkey = keys.publicKey)
 
-### Cryptographic Primitives
+ConfidentialTransfer.verifyRangeProof(encrypted)               // 0 <= amount < 2^64, amount hidden
+ConfidentialTransfer.decryptAmount(encrypted, keys)            // 1_000_000
 
-All implementations use **BouncyCastle** (already in Artemis Core dependencies):
-- **Pedersen Commitments**: Elliptic curve operations on Ed25519
-- **Range Proofs**: Bulletproofs-style compact proofs
-- **Ring Signatures**: SAG (Spontaneous Anonymous Group) signatures
-- **Mixing**: Commit-reveal with cryptographic shuffling
+// Commitments add: C(a) + C(b) opens to a + b with r_a + r_b.
+ConfidentialTransfer.addCommitments(c1, c2)
+```
 
-### Mobile Optimization
+The range proof has one OR-proof per bit, so it grows linearly:
+`rangeProofSize(64)` is 8225 bytes. An optional auditor key can also decrypt
+the amount.
 
-- Lazy computation: expensive operations deferred until needed
-- Batch verification: verify multiple proofs/signatures together
-- Memory efficient: streaming processing for large rings
-- Android-friendly: no JNI or native dependencies
+This is **not** the Token-2022 confidential transfer format. Token-2022 uses
+twisted ElGamal over ristretto255 and proofs checked by the ZK ElGamal Proof
+program, and does not accept these commitments or proofs.
 
-### Standards Compliance
+## Stealth addresses
 
-Compatible with Solana Foundation privacy proposals  
-Follows Zcash Sapling range proof specification  
-Ring signatures based on CryptoNote/Monero SAG  
-Mixing pools follow CoinJoin best practices  
+```kotlin
+val keys = StealthAddress.generateKeys()                       // publish keys.metaAddress
+val payment = StealthAddress.deriveStealthAddress(keys.metaAddress)
+// Sender pays payment.address and publishes payment.ephemeralPubkey.
 
-## Architecture
+StealthAddress.checkStealthAddress(keys, payment.ephemeralPubkey, payment.address)    // true for the recipient
+val signer = StealthAddress.deriveStealthPrivateKey(keys, payment.ephemeralPubkey)   // signs for payment.address
+```
 
-All features follow modern 2026 Android patterns:
-- Kotlin Coroutines for crypto operations
-- Flow for pool coordination
-- StateFlow for real-time pool status
-- Zero additional dependencies (uses BouncyCastle)
-- Production-ready for mobile wallets
+The spending key of a stealth address is a scalar, not an Ed25519 seed, so it
+signs through `ExpandedKeySigner`. Its signatures are ordinary Ed25519
+signatures that any verifier and the Solana runtime accept.
+
+## Encrypted memos
+
+```kotlin
+val memo = EncryptedMemo.encrypt("invoice 42", recipientPubkey = recipient.bytes)
+EncryptedMemo.decrypt(memo, recipientSeed)?.plaintext
+```
+
+## Mixing pools
+
+`MixingPool` coordinates commit/reveal rounds in memory. The coordinator sees
+which input maps to which output, and it does not check the signatures it
+stores, so it gives privacy only from outside observers and only when the
+coordinator is trusted.
+
+## Limits
+
+- The curve arithmetic uses `BigInteger` and is not constant time. Do not run
+  it where an attacker can time signing or decryption with secret keys.
+- Hash-to-curve uses try-and-increment, whose running time depends on its input.
+- Range proofs are linear in the bit length; they are not Bulletproofs.
 
 ## License
 
-Apache-2.0 - See root LICENSE file
+Apache License 2.0

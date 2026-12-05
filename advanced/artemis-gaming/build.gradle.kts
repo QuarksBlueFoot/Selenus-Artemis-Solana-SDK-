@@ -10,5 +10,6 @@ dependencies {
   implementation(project(":artemis-ws"))
   implementation(project(":artemis-rpc"))
   implementation(project(":artemis-programs"))
+  implementation(project(":artemis-privacy"))
   implementation(libs.kotlinx.coroutines.core)
 }

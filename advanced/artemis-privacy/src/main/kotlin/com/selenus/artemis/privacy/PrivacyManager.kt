@@ -1,7 +1,6 @@
 package com.selenus.artemis.privacy
 
 import com.selenus.artemis.runtime.Pubkey
-import com.selenus.artemis.runtime.Keypair
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
@@ -139,12 +138,12 @@ class PrivacyManager(
   }
   
   /**
-   * Derive the keypair to spend from a stealth address.
+   * Derive the signer that spends from a stealth address.
    */
   suspend fun deriveStealthSpendingKey(
     walletId: String,
     ephemeralPubkey: ByteArray
-  ): Keypair? {
+  ): ExpandedKeySigner? {
     val keys = loadStealthKeys(walletId) ?: return null
     return StealthAddress.deriveStealthPrivateKey(keys, ephemeralPubkey)
   }

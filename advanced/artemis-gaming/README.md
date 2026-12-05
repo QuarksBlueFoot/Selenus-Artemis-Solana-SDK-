@@ -1,160 +1,53 @@
 # artemis-gaming
 
-**Production-ready Solana gaming utilities for Kotlin and Android**
+Solana utilities for Kotlin and Android games: fair randomness, verifiable
+state transitions, reward payouts, and low-latency transaction batching.
 
-> **v1.5.0**: Now includes Verifiable Randomness, Game State Proofs, and Reward Distribution
-
-Artemis Gaming provides everything modern mobile games need for Solana integration:
-- 🎲 **Verifiable Randomness**: Provably fair RNG with VRF and commit-reveal
-- **Reward Distribution**: 4 payout strategies with Merkle claims
-- **Game State Proofs**: Cryptographic state verification and fraud proofs
-- **ArcanaFlow**: Low-latency frame batching for real-time games
-- 💰 **Priority Fee Oracle**: Adaptive compute pricing
-- 🔑 **Session Keys**: Ephemeral keys for high-frequency actions
+- **Verifiable randomness**: an RFC 9381 VRF and commit-reveal beacons
+- **Game state proofs**: signed transitions, replay checks and Merkle proofs of state
+- **Reward distribution**: payout strategies and Merkle claim trees
+- **ArcanaFlow**: frame batching for real-time games
+- **Priority fee oracle** and **session keys**
 
 Full ArcanaFlow guide: see `docs/arcanaflow.md`
 
-## New in v1.5.0
+## Verifiable randomness
 
-### 🎲 Verifiable Randomness
-
-Provably fair randomness for on-chain gaming that cannot be manipulated by players or servers.
-
-```kotlin
-import com.selenus.artemis.gaming.VerifiableRandomness
-
-// Commit-reveal scheme (player contributes entropy)
-val (commitment, secret) = VerifiableRandomness.commit()
-// Submit commitment on-chain...
-// Later, reveal to prove fairness
-val reveal = VerifiableRandomness.Reveal(
-    value = secret.copyOfRange(0, 32),
-    salt = secret.copyOfRange(32, 48),
-    commitment = commitment
-)
-val isValid = reveal.verify()  // true
-
-// VRF (Verifiable Random Function)
-val vrfOutput = VerifiableRandomness.vrfGenerate(
-    privateKey = gameServerKey,
-    message = "game-round-42".toByteArray()
-)
-// Anyone can verify this output came from your server
-val verified = VerifiableRandomness.vrfVerify(
-    publicKey = gameServerPubkey.bytes,
-    message = "game-round-42".toByteArray(),
-    vrfOutput = vrfOutput
-)
-
-// Multi-party random beacon (combine entropy from multiple sources)
-val beacon = VerifiableRandomness.RandomBeacon(
-    epoch = roundNumber,
-    contributions = listOf(
-        Base58.encode(player1Entropy),
-        Base58.encode(player2Entropy),
-        Base58.encode(serverEntropy)
-    )
-)
-val finalSeed = beacon.finalize()  // Deterministic, fair seed
-```
-
-**Use cases**: Card shuffling, loot boxes, matchmaking, battle outcomes
-
-### Reward Distribution
-
-Flexible payout strategies with gas-efficient Merkle claims.
+`vrfGenerate` produces ECVRF-EDWARDS25519-SHA512-TAI output (RFC 9381) from a
+32-byte Ed25519 seed, so a game server can use its existing Solana key. The
+output is fixed by the key and the input: the server cannot pick a better
+roll, and anyone with the public key can check it.
 
 ```kotlin
-import com.selenus.artemis.gaming.RewardDistribution
-
-val totalPool = 10_000_000L  // 0.01 SOL
-
-// 1. Winner Takes All
-val wta = RewardDistribution.PayoutStrategy.WinnerTakesAll()
-val payouts1 = wta.calculate(totalPool, 1)
-
-// 2. Linear Decay (common for tournaments)
-val linear = RewardDistribution.PayoutStrategy.LinearDecay(topN = 3)
-val payouts2 = linear.calculate(totalPool, 3)
-// #1: 50%, #2: 33%, #3: 17%
-
-// 3. Exponential Payout (heavier top-weighting)
-val exp = RewardDistribution.PayoutStrategy.ExponentialPayout(
-    topN = 3,
-    decayFactor = 0.5
-)
-val payouts3 = exp.calculate(totalPool, 3)
-
-// 4. Poker-style (50%/30%/20% for 10 players)
-val poker = RewardDistribution.PayoutStrategy.PokerStyle(players = 10)
-val payouts4 = poker.calculate(totalPool, 3)
-
-// Build Merkle claim tree for gas-efficient distribution
-val winners = listOf(player1Pubkey, player2Pubkey, player3Pubkey)
-val claims = winners.zip(payouts2).map { (pubkey, amount) ->
-    RewardDistribution.RewardClaim(
-        recipient = pubkey,
-        amount = amount,
-        metadata = mapOf("rank" to "top3")
-    )
-}
-
-val rewardTree = RewardDistribution.RewardTree.build(claims)
-val proof = rewardTree.generateProof(player1Pubkey)
-val isValid = rewardTree.verifyClaim(player1Pubkey, payouts2[0], proof)
+val roll = VerifiableRandomness.vrfGenerate(serverSeed, "round-42".encodeToByteArray())
+VerifiableRandomness.vrfVerify(roll)                       // checks the 80-byte proof against roll.publicKey
+VerifiableRandomness.vrfVerify(serverPubkey.bytes, "round-42".encodeToByteArray(), roll)
 ```
 
-**Use cases**: Tournaments, battle royales, leaderboards, esports payouts
+For entropy from several parties, each one commits with `commit()`, reveals
+with `reveal(...)`, and `createBeacon(reveals)` combines the verified reveals
+into a `RandomBeacon` with `nextInt`, `nextInts` and `shuffle`.
 
-### Game State Proofs
+## Game state proofs
 
-Cryptographic verification of game state transitions for off-chain gaming.
+`GameStateProofs` checks off-chain transitions instead of trusting them:
 
-```kotlin
-import com.selenus.artemis.gaming.GameStateProofs
+- `signatureProof(...)` carries Ed25519 signatures over
+  `transitionMessage(from, to, action)`; `TransitionProof.verify` checks each
+  required signer's signature.
+- `nextState` and `verifyByReplay` recompute a deterministic transition.
+- `buildStateTree`, `generateStateProof` and `verifyStateEntry` prove one
+  entry of a state against its Merkle root.
+- `StateChannel` applies signed `PlayerAction`s and records transitions.
 
-// Create initial game state
-val initialState = GameStateProofs.GameState(
-    stateHash = ByteArray(32),
-    nonce = 0,
-    timestamp = System.currentTimeMillis(),
-    players = listOf(player1, player2),
-    data = mapOf(
-        "player1_hp" to byteArrayOf(100),
-        "player2_hp" to byteArrayOf(100),
-        "turn" to byteArrayOf(1)
-    )
-)
+Proof types that cannot be checked from the data given (timeouts, arbitrary
+computation) verify as false rather than true.
 
-// Update state (off-chain)
-val newState = initialState.update("player1_hp", byteArrayOf(90))
+## Reward distribution
 
-// Create proof of state transition
-val action = GameStateProofs.GameAction(
-    actionType = GameStateProofs.ActionType.ATTACK,
-    actor = player2,
-    target = player1,
-    value = 10,
-    payload = ByteArray(0)
-)
-
-val transition = GameStateProofs.StateTransition(
-    fromState = initialState.stateHash,
-    toState = newState.stateHash,
-    action = action,
-    proof = ByteArray(64),
-    timestamp = System.currentTimeMillis()
-)
-
-// Verify transition is valid
-val isValid = GameStateProofs.verifyTransition(initialState, newState, transition)
-
-// Build Merkle tree of state for efficient verification
-val stateTree = GameStateProofs.buildStateTree(newState)
-val merkleProof = GameStateProofs.generateMerkleProof(stateTree, "player1_hp")
-```
-
-**Use cases**: Turn-based strategy, card games, state channels, dispute resolution
+`RewardDistribution` splits a pool with strategies such as `LinearDecay` and
+`ExponentialPayout`, and `buildRewardTree(claims)` returns a Merkle tree whose
+`verifyClaim(claim, proof)` checks a single payout.
 
 ## Original Features
 

@@ -1,5 +1,6 @@
 package com.selenus.artemis.privacy
 
+import com.selenus.artemis.runtime.Keypair
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Assertions.*
@@ -202,7 +203,7 @@ class PrivacyModuleTest {
     // The derived keypair's public key should match the stealth address
     assertArrayEquals(
       result.address.bytes,
-      spendingKeypair!!.publicKey.bytes
+      spendingKeypair.publicKey.bytes
     )
   }
   
@@ -210,56 +211,74 @@ class PrivacyModuleTest {
   // Encrypted Memo Tests
   // ═══════════════════════════════════════════════════════════════════════════
   
+  private fun walletPubkey(seed: ByteArray): ByteArray = Keypair.fromSeed(seed).publicKey.bytes
+
   @Test
   fun `encrypted memo roundtrip`() {
     val message = "Hello, this is a private message!"
-    // Use X25519 keys for memo encryption
-    val keys = X25519Exchange.generateKeypair()
-    
-    val encrypted = EncryptedMemo.encrypt(message, keys.publicKey)
-    val decrypted = EncryptedMemo.decrypt(encrypted, keys.privateKey)
-    
+    // Encrypt to a Solana (Ed25519) key; decrypt with its seed
+    val seed = testSeed(31)
+
+    val encrypted = EncryptedMemo.encrypt(message, walletPubkey(seed))
+    val decrypted = EncryptedMemo.decrypt(encrypted, seed)
+
     assertNotNull(decrypted)
     assertEquals(message, decrypted!!.plaintext)
     assertNull(decrypted.memoType)
   }
-  
+
   @Test
   fun `encrypted memo with type and expiration`() {
     val message = "Payment for service X"
-    val keys = X25519Exchange.generateKeypair()
-    
+    val seed = testSeed(31)
+
     val encrypted = EncryptedMemo.encrypt(
-      message, 
-      keys.publicKey,
+      message,
+      walletPubkey(seed),
       memoType = "payment",
       expirationSeconds = 3600
     )
-    
-    val decrypted = EncryptedMemo.decrypt(encrypted, keys.privateKey)
-    
+
+    val decrypted = EncryptedMemo.decrypt(encrypted, seed)
+
     assertNotNull(decrypted)
     assertEquals(message, decrypted!!.plaintext)
     assertEquals("payment", decrypted.memoType)
     assertTrue(decrypted.expiration!! > System.currentTimeMillis() / 1000)
   }
-  
+
   @Test
   fun `encrypted memo fails with wrong key`() {
     val message = "Secret!"
-    val keys1 = X25519Exchange.generateKeypair()
-    val keys2 = X25519Exchange.generateKeypair()
-    
-    val encrypted = EncryptedMemo.encrypt(message, keys1.publicKey)
-    val decrypted = EncryptedMemo.decrypt(encrypted, keys2.privateKey)
-    
+
+    val encrypted = EncryptedMemo.encrypt(message, walletPubkey(testSeed(31)))
+    val decrypted = EncryptedMemo.decrypt(encrypted, testSeed(32))
+
     assertNull(decrypted)
   }
-  
+
+  @Test
+  fun `encrypted memo to an X25519 key roundtrip`() {
+    val message = "Direct X25519 recipient"
+    val keys = X25519Exchange.generateKeypair()
+
+    val encrypted = EncryptedMemo.encryptForX25519Key(message, keys.publicKey)
+    val decrypted = EncryptedMemo.decryptWithX25519Key(encrypted, keys.privateKey)
+
+    assertEquals(message, decrypted!!.plaintext)
+    assertNull(EncryptedMemo.decryptWithX25519Key(encrypted, X25519Exchange.generateKeypair().privateKey))
+  }
+
+  @Test
+  fun `encrypted memo refuses a recipient key that is not an Ed25519 point`() {
+    assertThrows(IllegalArgumentException::class.java) {
+      EncryptedMemo.encrypt("x", ByteArray(32) { 0xFF.toByte() })
+    }
+  }
+
   @Test
   fun `isEncryptedMemo detection`() {
-    val keys = X25519Exchange.generateKeypair()
-    val encrypted = EncryptedMemo.encrypt("test", keys.publicKey)
+    val encrypted = EncryptedMemo.encrypt("test", walletPubkey(testSeed(31)))
     
     assertTrue(EncryptedMemo.isEncryptedMemo(encrypted))
     assertFalse(EncryptedMemo.isEncryptedMemo("Hello world"))

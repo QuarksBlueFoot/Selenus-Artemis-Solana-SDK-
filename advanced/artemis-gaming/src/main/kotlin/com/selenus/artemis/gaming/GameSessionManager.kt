@@ -24,7 +24,9 @@ import kotlin.math.min
  * - Real-time player state synchronization
  * - Deterministic turn ordering for fairness
  * - Atomic action batching for multiplayer consistency
- * - Anti-cheat verification via state hashing
+ * - Anti-cheat checks: with [Config.enableAntiCheat], every action must carry the acting player's
+ *   Ed25519 signature over [PlayerAction.signingMessage] (see [PlayerAction.signedBy]) and a
+ *   previously unused action id. Game-rule legality is not checked here.
  * - Spectator mode support
  */
 class GameSessionManager(
@@ -139,6 +141,45 @@ class GameSessionManager(
             digest.update(sequenceNumber.toBigInteger().toByteArray())
             return digest.digest()
         }
+
+        /**
+         * The 32-byte message the player signs: SHA-256 over a domain tag and the action id,
+         * session id, player, action type, payload, sequence number and timestamp, with every
+         * variable-length field length-prefixed so no two actions share a message.
+         */
+        fun signingMessage(): ByteArray {
+            val digest = MessageDigest.getInstance("SHA-256")
+            digest.update(ACTION_SIGNING_DOMAIN.toByteArray())
+            updateLengthPrefixed(digest, actionId.toByteArray())
+            updateLengthPrefixed(digest, sessionId.toByteArray())
+            digest.update(player.bytes)
+            updateLengthPrefixed(digest, actionType.toByteArray())
+            updateLengthPrefixed(digest, payload)
+            digest.update(longToBytes(sequenceNumber))
+            digest.update(longToBytes(timestampMs))
+            return digest.digest()
+        }
+
+        /**
+         * A copy of this action carrying [signer]'s Ed25519 signature over [signingMessage].
+         * [signer] must be the key of [player] for the session manager to accept it.
+         */
+        fun signedBy(signer: Signer): PlayerAction = copy(signature = signer.sign(signingMessage()))
+
+        private fun updateLengthPrefixed(digest: MessageDigest, bytes: ByteArray) {
+            digest.update(intToBytes(bytes.size))
+            digest.update(bytes)
+        }
+
+        private fun intToBytes(value: Int): ByteArray =
+            ByteArray(4) { i -> ((value shr (i * 8)) and 0xFF).toByte() }
+
+        private fun longToBytes(value: Long): ByteArray =
+            ByteArray(8) { i -> ((value shr (i * 8)) and 0xFF).toByte() }
+
+        private companion object {
+            const val ACTION_SIGNING_DOMAIN = "artemis:game-action:v1"
+        }
     }
 
     /**
@@ -162,6 +203,7 @@ class GameSessionManager(
     private val sessions = ConcurrentHashMap<String, GameSession>()
     private val pendingActions = ConcurrentHashMap<String, MutableList<PlayerAction>>()
     private val actionSequences = ConcurrentHashMap<String, AtomicLong>()
+    private val acceptedActionIds = ConcurrentHashMap<String, MutableSet<String>>()
     private val sessionMutex = Mutex()
     private val actionSemaphore = Semaphore(config.maxPendingActions)
 
@@ -324,7 +366,7 @@ class GameSessionManager(
 
             if (isHost && session.status == SessionStatus.WAITING) {
                 // Host left while waiting - close session
-                closeSession(sessionId, "Host left")
+                closeSessionLocked(sessionId, "Host left")
                 return Result.success(Unit)
             }
 
@@ -371,7 +413,7 @@ class GameSessionManager(
             if (session.settings.requireReadyAll) {
                 val allReady = updated.players.all { it.status == PlayerStatus.READY }
                 if (allReady && updated.players.size >= 2) {
-                    startGame(sessionId)
+                    startGameLocked(sessionId)
                 }
             }
 
@@ -384,33 +426,38 @@ class GameSessionManager(
      */
     suspend fun startGame(sessionId: String): Result<Unit> {
         sessionMutex.withLock {
-            val session = sessions[sessionId]
-                ?: return Result.failure(SessionError.NotFound(sessionId))
-
-            if (session.status != SessionStatus.WAITING) {
-                return Result.failure(SessionError.InvalidState(sessionId, session.status))
-            }
-
-            // Initialize deterministic turn order
-            val shuffledOrder = session.turnOrder.shuffled()
-            val initialStateHash = computeInitialStateHash(session)
-
-            val updated = session.copy(
-                status = SessionStatus.ACTIVE,
-                currentTurn = 0,
-                turnOrder = shuffledOrder,
-                stateHash = initialStateHash,
-                players = session.players.map { it.copy(status = PlayerStatus.PLAYING) }.toSet(),
-                lastActivityMs = System.currentTimeMillis()
-            )
-            sessions[sessionId] = updated
-            sessionStates[sessionId]?.value = updated
-
-            _events.tryEmit(SessionEvent.GameStarted(sessionId))
-            _events.tryEmit(SessionEvent.TurnChanged(sessionId, shuffledOrder.first(), 0))
-
-            return Result.success(Unit)
+            return startGameLocked(sessionId)
         }
+    }
+
+    /** Starts the game; the caller must hold [sessionMutex], which is not re-entrant. */
+    private fun startGameLocked(sessionId: String): Result<Unit> {
+        val session = sessions[sessionId]
+            ?: return Result.failure(SessionError.NotFound(sessionId))
+
+        if (session.status != SessionStatus.WAITING) {
+            return Result.failure(SessionError.InvalidState(sessionId, session.status))
+        }
+
+        // Initialize deterministic turn order
+        val shuffledOrder = session.turnOrder.shuffled()
+        val initialStateHash = computeInitialStateHash(session)
+
+        val updated = session.copy(
+            status = SessionStatus.ACTIVE,
+            currentTurn = 0,
+            turnOrder = shuffledOrder,
+            stateHash = initialStateHash,
+            players = session.players.map { it.copy(status = PlayerStatus.PLAYING) }.toSet(),
+            lastActivityMs = System.currentTimeMillis()
+        )
+        sessions[sessionId] = updated
+        sessionStates[sessionId]?.value = updated
+
+        _events.tryEmit(SessionEvent.GameStarted(sessionId))
+        _events.tryEmit(SessionEvent.TurnChanged(sessionId, shuffledOrder.first(), 0))
+
+        return Result.success(Unit)
     }
 
     /**
@@ -439,9 +486,9 @@ class GameSessionManager(
 
         // Anti-cheat verification
         if (config.enableAntiCheat) {
-            val isValid = verifyAction(session, action)
-            if (!isValid) {
-                _events.tryEmit(SessionEvent.CheatDetected(action.sessionId, action.player, "Invalid action hash"))
+            val rejection = rejectionReason(session, action)
+            if (rejection != null) {
+                _events.tryEmit(SessionEvent.CheatDetected(action.sessionId, action.player, rejection))
                 return Result.failure(SessionError.CheatDetected(action.sessionId, action.player))
             }
         }
@@ -520,15 +567,21 @@ class GameSessionManager(
      */
     suspend fun closeSession(sessionId: String, reason: String): Result<Unit> {
         sessionMutex.withLock {
-            sessions.remove(sessionId)
-            pendingActions.remove(sessionId)
-            actionSequences.remove(sessionId)
-            sessionStates[sessionId]?.value = null
-            sessionStates.remove(sessionId)
-
-            _events.tryEmit(SessionEvent.SessionClosed(sessionId, reason))
-            return Result.success(Unit)
+            return closeSessionLocked(sessionId, reason)
         }
+    }
+
+    /** Closes a session; the caller must hold [sessionMutex], which is not re-entrant. */
+    private fun closeSessionLocked(sessionId: String, reason: String): Result<Unit> {
+        sessions.remove(sessionId)
+        pendingActions.remove(sessionId)
+        actionSequences.remove(sessionId)
+        acceptedActionIds.remove(sessionId)
+        sessionStates[sessionId]?.value = null
+        sessionStates.remove(sessionId)
+
+        _events.tryEmit(SessionEvent.SessionClosed(sessionId, reason))
+        return Result.success(Unit)
     }
 
     /**
@@ -582,11 +635,24 @@ class GameSessionManager(
         return digest.digest()
     }
 
-    private fun verifyAction(session: GameSession, action: PlayerAction): Boolean {
-        // Basic verification - in production would check signatures
-        if (action.payload.isEmpty()) return false
-        if (action.sessionId != session.sessionId) return false
-        return true
+    /**
+     * Why an action is refused under anti-cheat, or null if it is accepted.
+     *
+     * Requires a non-empty payload, the right session, a 64-byte Ed25519 signature by the acting
+     * player over [PlayerAction.signingMessage], and an action id not already accepted in this
+     * session (so a captured signed action cannot be submitted twice). The signature proves the
+     * player authorised the action; it says nothing about whether the move is legal in the game.
+     * An accepted action's id is recorded here, atomically, as part of the check.
+     */
+    private fun rejectionReason(session: GameSession, action: PlayerAction): String? {
+        if (action.payload.isEmpty()) return "Empty payload"
+        if (action.sessionId != session.sessionId) return "Action is for another session"
+        val signature = action.signature ?: return "Action is not signed"
+        if (signature.size != 64) return "Signature must be 64 bytes"
+        if (!action.player.verify(signature, action.signingMessage())) return "Invalid signature"
+        val seen = acceptedActionIds.computeIfAbsent(action.sessionId) { ConcurrentHashMap.newKeySet() }
+        if (!seen.add(action.actionId)) return "Action already submitted"
+        return null
     }
 
     private suspend fun cleanupStaleSessions() {
