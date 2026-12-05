@@ -1,0 +1,113 @@
+package com.selenus.artemis.vtx
+
+import com.selenus.artemis.runtime.Keypair
+import com.selenus.artemis.runtime.Pubkey
+import com.selenus.artemis.tx.AccountMeta
+import com.selenus.artemis.tx.Instruction
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class WalletSigningTest {
+
+  private val payer = Keypair.fromSeed(ByteArray(32) { 1 })
+  private val cosigner = Keypair.fromSeed(ByteArray(32) { 2 })
+  private val blockhash = Pubkey(ByteArray(32) { 7 }).toBase58()
+  private val system = Pubkey.fromBase58("11111111111111111111111111111111")
+
+  private fun transfer(from: Pubkey, lamports: Long = 5): Instruction {
+    val data = ByteArray(12)
+    data[0] = 2
+    for (i in 0 until 8) data[4 + i] = ((lamports shr (8 * i)) and 0xFF).toByte()
+    return Instruction(system, listOf(AccountMeta.signerAndWritable(from), AccountMeta.writable(Pubkey(ByteArray(32) { 9 }))), data)
+  }
+
+  private fun v1(vararg ixs: Instruction): WireTransaction =
+    WireTransaction.unsigned(V1MessageCompiler.compile(payer.publicKey, blockhash, ixs.toList()))
+
+  private fun v0(vararg ixs: Instruction): WireTransaction =
+    WireTransaction.unsigned(V0MessageCompiler.compile(payer, blockhash, ixs.toList(), emptyList()).message)
+
+  @Test
+  fun `a signed transaction with the same message is merged and verified`() {
+    for (unsigned in listOf(v0(transfer(payer.publicKey)), v1(transfer(payer.publicKey)))) {
+      val response = unsigned.signedBy(listOf(payer)).serialize()
+      val accepted = WalletSigning.accept(unsigned, response)
+      assertTrue(accepted.verifySignatures())
+      assertContentEquals(unsigned.messageBytes, accepted.messageBytes)
+    }
+  }
+
+  @Test
+  fun `a bare signature is placed in the slot of the key it verifies for`() {
+    val unsigned = v1(transfer(payer.publicKey), transfer(cosigner.publicKey))
+    val afterCosigner = WalletSigning.accept(unsigned, cosigner.sign(unsigned.messageBytes))
+    assertEquals(listOf(payer.publicKey), afterCosigner.missingSigners())
+
+    val complete = WalletSigning.accept(afterCosigner, payer.sign(unsigned.messageBytes))
+    assertTrue(complete.verifySignatures())
+  }
+
+  @Test
+  fun `a signature over the serialized transaction is refused with the reason`() {
+    for (unsigned in listOf(v0(transfer(payer.publicKey)), v1(transfer(payer.publicKey)))) {
+      val wrong = payer.sign(unsigned.serialize())
+      val error = assertFailsWith<IllegalStateException> { WalletSigning.accept(unsigned, wrong) }
+      assertTrue(error.message!!.contains("instead of its message"), error.message)
+    }
+  }
+
+  @Test
+  fun `a transaction carrying a signature that does not verify is refused`() {
+    val unsigned = v1(transfer(payer.publicKey))
+    val forged = unsigned.withSignature(payer.publicKey, ByteArray(64) { 3 }).serialize()
+    assertFailsWith<IllegalStateException> { WalletSigning.accept(unsigned, forged) }
+  }
+
+  @Test
+  fun `a transaction the wallet changed is accepted as the wallet signed it`() {
+    val unsigned = v1(transfer(payer.publicKey, 5))
+    val changed = v1(transfer(payer.publicKey, 5), transfer(payer.publicKey, 1)).signedBy(listOf(payer))
+
+    val accepted = WalletSigning.accept(unsigned, changed.serialize())
+    assertTrue(WalletSigning.wasModified(unsigned, accepted))
+    assertEquals(2, accepted.instructions.size)
+    assertTrue(accepted.verifySignatures())
+  }
+
+  @Test
+  fun `bytes that are neither a signature nor a transaction are refused`() {
+    val unsigned = v1(transfer(payer.publicKey))
+    assertFailsWith<IllegalStateException> { WalletSigning.accept(unsigned, ByteArray(10)) }
+  }
+
+  @Test
+  fun `bare messages are not mistaken for transactions`() {
+    val legacyMessage = com.selenus.artemis.tx.Transaction(
+      feePayer = payer.publicKey, recentBlockhash = blockhash, instructions = listOf(transfer(payer.publicKey))
+    ).compileMessage().serialize()
+    val v0Message = v0(transfer(payer.publicKey)).messageBytes
+    val v1Message = v1(transfer(payer.publicKey)).messageBytes
+
+    assertNull(WalletSigning.transactionOrNull(legacyMessage))
+    assertNull(WalletSigning.transactionOrNull(v0Message))
+    assertNull(WalletSigning.transactionOrNull(v1Message))
+    assertNull(WalletSigning.transactionOrNull("hello".encodeToByteArray()))
+    assertNotNull(WalletSigning.transactionOrNull(v1(transfer(payer.publicKey)).serialize()))
+  }
+
+  @Test
+  fun `sign returns a signed transaction for a transaction and a signature for anything else`() {
+    val unsigned = v1(transfer(payer.publicKey))
+    val signed = WireTransaction.decode(WalletSigning.sign(unsigned.serialize(), payer))
+    assertTrue(signed.verifySignatures())
+
+    val message = "off-chain".encodeToByteArray()
+    assertContentEquals(payer.sign(message), WalletSigning.sign(message, payer))
+    assertFailsWith<IllegalArgumentException> { WalletSigning.sign(unsigned.serialize(), cosigner) }
+  }
+}

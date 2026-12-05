@@ -149,6 +149,37 @@ class TxEngine(
     }
 
     /**
+     * Run every stage before signing: blockhash, format choice, simulation
+     * and, for v1, limits sized from the simulation. Returns the unsigned
+     * transaction exactly as the pipeline would sign it.
+     *
+     * Use it when something else signs and sends, for example an MWA 2
+     * wallet through sign_and_send_transactions:
+     *
+     * ```kotlin
+     * when (val prepared = engine.prepare(instructions, wallet.publicKey, TxConfig(version = TxVersion.V1))) {
+     *     is TxPrepareResult.Ready -> wallet.signAndSendTransaction(prepared.transaction.serialize())
+     *     is TxPrepareResult.SimulationFailed -> showError(prepared.logs)
+     * }
+     * ```
+     */
+    suspend fun prepare(
+        instructions: List<Instruction>,
+        feePayer: Pubkey,
+        config: TxConfig = defaultConfig,
+        lookupTables: List<AddressLookupTableAccount> = emptyList()
+    ): TxPrepareResult {
+        val ctx = TxContext(
+            instructions = instructions,
+            signers = emptyList(),
+            feePayer = feePayer,
+            config = config,
+            lookupTables = lookupTables
+        )
+        return TxPipeline(this).prepareForSigning(ctx)
+    }
+
+    /**
      * Get a fresh blockhash, using cache if available.
      */
     internal suspend fun getBlockhash(commitment: String = "finalized", forceRefresh: Boolean = false): Lifetime {
@@ -385,6 +416,29 @@ internal data class TxContext(
  * }
  * ```
  */
+/**
+ * Outcome of [TxEngine.prepare].
+ */
+sealed class TxPrepareResult {
+    /**
+     * Ready to sign. [transaction] has empty signature slots; [simulation]
+     * is null when simulation was turned off. [lastValidBlockHeight] is the
+     * height after which the blockhash expires, null for a durable nonce.
+     */
+    data class Ready(
+        val transaction: WireTransaction,
+        val simulation: TransactionSimulationResult?,
+        val lastValidBlockHeight: Long?
+    ) : TxPrepareResult()
+
+    /** The simulation failed; nothing should be signed. */
+    data class SimulationFailed(
+        val error: String?,
+        val logs: List<String>?,
+        val unitsConsumed: Long? = null
+    ) : TxPrepareResult()
+}
+
 sealed class TxResult {
     /** Transaction sent, and confirmed if confirmation was requested. */
     data class Success(
@@ -577,6 +631,18 @@ internal class TxPipeline(private val engine: TxEngine) {
     // ═══════════════════════════════════════════════════════════════════════
     // Prepare: blockhash, format choice, compile
     // ═══════════════════════════════════════════════════════════════════════
+
+    suspend fun prepareForSigning(ctx: TxContext): TxPrepareResult {
+        prepare(ctx)
+        if (ctx.config.simulate) {
+            val failed = simulate(ctx) as TxResult.SimulationFailed?
+            if (failed != null) {
+                return TxPrepareResult.SimulationFailed(failed.error, failed.logs, failed.unitsConsumed)
+            }
+            applyMeasuredLimits(ctx)
+        }
+        return TxPrepareResult.Ready(ctx.requireTransaction(), ctx.simulationResult, ctx.lastValidBlockHeight)
+    }
 
     internal suspend fun prepare(ctx: TxContext) {
         val config = ctx.config
@@ -780,12 +846,20 @@ internal class TxPipeline(private val engine: TxEngine) {
             // wallet UI even opens; emitting the zero-filled layout avoids
             // that. The slots sit where the format puts them, which for v1
             // is after the message.
+            //
+            // The response may be the signed transaction or a bare
+            // signature; either way every signature in it is verified here,
+            // so one made over the wrong bytes fails now and clearly.
             val returned = ctx.externalSign.invoke(unsigned.serialize())
-            if (returned.size == WireTransaction.SIGNATURE_LENGTH) {
-                unsigned.withSignature(ctx.feePayer, returned)
-            } else {
-                WireTransaction.decode(returned)
+            val accepted = WalletSigning.accept(unsigned, returned)
+            if (WalletSigning.wasModified(unsigned, accepted) &&
+                accepted.recentBlockhash != unsigned.recentBlockhash
+            ) {
+                // The wallet changed the lifetime; the height tracked for
+                // the original blockhash no longer applies.
+                ctx.lastValidBlockHeight = null
             }
+            accepted
         } else {
             unsigned.signedBy(ctx.signers)
         }

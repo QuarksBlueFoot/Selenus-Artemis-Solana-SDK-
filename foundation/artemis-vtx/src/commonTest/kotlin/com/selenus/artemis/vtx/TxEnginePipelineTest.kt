@@ -251,6 +251,22 @@ class TxEnginePipelineTest {
   }
 
   @Test
+  fun `a signer that signs the serialized transaction is caught before sending`() = pipeline {
+    for (version in listOf(TxVersion.V0, TxVersion.V1)) {
+      val rpc = ScriptedRpc()
+      val result = engine(rpc).execute(
+        instructions = listOf(transfer(payer.publicKey, key(9), 5)),
+        feePayer = payer.publicKey,
+        externalSign = { unsigned -> payer.sign(unsigned) },
+        config = TxConfig(version = version)
+      )
+      val failed = assertIs<TxResult.SendFailed>(result)
+      assertTrue(failed.error.message!!.contains("instead of its message"), failed.error.message)
+      assertTrue(rpc.sendAttempts.isEmpty())
+    }
+  }
+
+  @Test
   fun `a missing signature is reported and nothing is sent`() = pipeline {
     val rpc = ScriptedRpc()
     val cosigner = Keypair.fromSeed(ByteArray(32) { 2 })
@@ -431,6 +447,32 @@ class TxEnginePipelineTest {
     val message = rpc.feeMessages.single()
     assertEquals(0x80, message[0].toInt() and 0xFF)
     assertEquals(TransactionVersion.V0, WireTransaction.fromMessage(message).version)
+  }
+
+  @Test
+  fun `prepare returns the sized v1 transaction unsigned and sends nothing`() = pipeline {
+    val rpc = ScriptedRpc()
+    rpc.unitsConsumed = 450
+    rpc.loadedAccountsDataSize = 4096
+    val prepared = engine(rpc).prepare(
+      listOf(transfer(payer.publicKey, key(9), 5)), payer.publicKey, TxConfig(version = TxVersion.V1)
+    )
+
+    val ready = assertIs<TxPrepareResult.Ready>(prepared)
+    val tx = assertIs<WireTransaction.V1>(ready.transaction)
+    assertEquals(495L, tx.config.computeUnitLimit)
+    assertEquals(listOf(payer.publicKey), tx.missingSigners())
+    assertEquals(450L, ready.simulation?.unitsConsumed)
+    assertEquals(ScriptedRpc.FIRST_LAST_VALID, ready.lastValidBlockHeight)
+    assertTrue(rpc.sendAttempts.isEmpty())
+  }
+
+  @Test
+  fun `prepare reports a failed simulation`() = pipeline {
+    val rpc = ScriptedRpc()
+    rpc.simulationError = JsonPrimitive("AccountNotFound")
+    val prepared = engine(rpc).prepare(listOf(transfer(payer.publicKey, key(9), 5)), payer.publicKey)
+    assertIs<TxPrepareResult.SimulationFailed>(prepared)
   }
 
   @Test

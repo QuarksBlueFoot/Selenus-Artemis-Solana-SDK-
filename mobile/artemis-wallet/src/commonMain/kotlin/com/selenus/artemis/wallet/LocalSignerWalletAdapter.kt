@@ -2,6 +2,7 @@ package com.selenus.artemis.wallet
 
 import com.selenus.artemis.runtime.Keypair
 import com.selenus.artemis.runtime.Pubkey
+import com.selenus.artemis.vtx.WalletSigning
 
 /**
  * LocalSignerWalletAdapter
@@ -26,6 +27,11 @@ class LocalSignerWalletAdapter(
   }
 
   override suspend fun signMessage(message: ByteArray, request: WalletRequest): ByteArray {
+    // A serialized transaction (legacy, v0 or v1) comes back signed, in its
+    // own format, as an MWA wallet would return it.
+    WalletSigning.transactionOrNull(message)?.let { tx ->
+      return tx.signedBy(listOf(keypair)).serialize()
+    }
     // Local signing returns a detached signature + original message packed as:
     // [sigLen(2)][sig][msgLen(4)][msg]
     val sig = keypair.sign(message)

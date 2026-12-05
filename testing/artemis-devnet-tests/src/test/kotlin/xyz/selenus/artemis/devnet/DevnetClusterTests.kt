@@ -6,9 +6,7 @@ import com.selenus.artemis.programs.ProgramIds
 import com.selenus.artemis.programs.SystemProgram
 import com.selenus.artemis.programs.Token2022Program
 import com.selenus.artemis.programs.TokenProgram
-import com.selenus.artemis.rpc.JsonRpcClient
 import com.selenus.artemis.rpc.RpcApi
-import com.selenus.artemis.rpc.RpcClient
 import com.selenus.artemis.rpc.TransactionSimulationResult
 import com.selenus.artemis.runtime.Keypair
 import com.selenus.artemis.runtime.PlatformBase64
@@ -17,22 +15,15 @@ import com.selenus.artemis.tx.Instruction
 import com.selenus.artemis.tx.TransactionVersion
 import com.selenus.artemis.vtx.TxConfig
 import com.selenus.artemis.vtx.TxEngine
-import com.selenus.artemis.vtx.TxResult
+import com.selenus.artemis.vtx.TxPrepareResult
 import com.selenus.artemis.vtx.TxVersion
 import com.selenus.artemis.vtx.V1MessageCompiler
 import com.selenus.artemis.vtx.V1TransactionConfig
 import com.selenus.artemis.vtx.WireTransaction
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.long
-import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -46,12 +37,11 @@ import org.junit.jupiter.api.TestInstance
 /**
  * Checks Artemis against a devnet node without spending anything.
  *
- * The full [TxEngine] pipeline runs against devnet: blockhash, simulation,
- * limit sizing, compile and sign. Only the final `sendTransaction` is held
- * back, and the node then simulates the exact bytes that would have been
- * sent. The fee payer is a funded validator identity found on the cluster;
- * no key for it is needed because the final simulation does not check
- * signatures. A separate test checks signatures with a local key.
+ * [TxEngine.prepare] runs against devnet: blockhash, simulation and limit
+ * sizing. The node then simulates exactly the transaction the engine would
+ * have signed. The fee payer is a funded validator identity found on the
+ * cluster; no key for it is needed because that last simulation does not
+ * check signatures. A separate test checks signatures with a local key.
  *
  * Runs when `ARTEMIS_DEVNET_LIVE=1` or `ARTEMIS_DEVNET_RPC` is set.
  */
@@ -216,42 +206,15 @@ class DevnetClusterTests {
     private class DryRun(val transaction: WireTransaction, val simulation: TransactionSimulationResult)
 
     /**
-     * Run the engine with a fake signature for every signer, keep the bytes
-     * it would send, and have devnet simulate exactly those bytes.
+     * Run the engine up to signing, then have devnet simulate exactly the
+     * transaction it would have signed, with the blockhash it was built on.
      */
     private suspend fun dryRun(instructions: List<Instruction>, config: TxConfig): DryRun {
-        val held = HoldingClient(JsonRpcClient(DevnetWallet.endpoint))
-        val engine = TxEngine(RpcApi(held))
-        val result = engine.execute(
-            instructions = instructions,
-            feePayer = feePayer,
-            externalSign = { unsigned ->
-                val tx = WireTransaction.decode(unsigned)
-                tx.missingSigners()
-                    .fold(tx) { acc, key -> acc.withSignature(key, ByteArray(64) { 1 }) }
-                    .serialize()
-            },
-            config = config
-        )
-        if (result !is TxResult.Success) throw AssertionError("engine did not reach send: $result")
-        val bytes = requireNotNull(held.sent) { "engine sent nothing" }
-        val sim = rpc.simulateTransactionTyped(PlatformBase64.encode(bytes), sigVerify = false, replaceRecentBlockhash = false)
-        return DryRun(WireTransaction.decode(bytes), sim)
-    }
-
-    /** Forwards every call to the node except `sendTransaction`, which it keeps. */
-    private class HoldingClient(private val inner: RpcClient) : RpcClient {
-        var sent: ByteArray? = null
-
-        override suspend fun call(method: String, params: JsonElement?): JsonObject {
-            if (method != "sendTransaction") return inner.call(method, params)
-            val bytes = PlatformBase64.decode((params as JsonArray)[0].jsonPrimitive.content)
-            sent = bytes
-            return buildJsonObject { put("result", WireTransaction.decode(bytes).signature) }
-        }
-
-        override suspend fun callBatch(requests: List<Pair<String, JsonElement?>>): List<JsonObject> =
-            requests.map { call(it.first, it.second) }
+        val prepared = TxEngine(rpc).prepare(instructions, feePayer, config)
+        if (prepared !is TxPrepareResult.Ready) throw AssertionError("engine did not get to signing: $prepared")
+        val tx = prepared.transaction
+        val sim = rpc.simulateTransactionTyped(tx.toBase64(), sigVerify = false, replaceRecentBlockhash = false)
+        return DryRun(tx, sim)
     }
 
     /** A validator identity with enough SOL to pay for any of these simulations. */
