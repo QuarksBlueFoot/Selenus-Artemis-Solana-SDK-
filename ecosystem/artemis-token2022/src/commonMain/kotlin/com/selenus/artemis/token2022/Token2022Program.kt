@@ -101,6 +101,7 @@ object Token2022Program {
   /**
    * InitializeMint2 (same discriminator as SPL token: 20)
    * data: [20] + decimals(u8) + mintAuthority(pubkey) + freezeAuthorityOption(u8) + freezeAuthority(pubkey?)
+   * accounts: mint (writable). Unlike InitializeMint (0) it does not read the rent sysvar.
    */
   fun initializeMint2(
     mint: Pubkey,
@@ -122,7 +123,6 @@ object Token2022Program {
       programId = PROGRAM_ID,
       accounts = listOf(
         AccountMeta(mint, isSigner = false, isWritable = true),
-        AccountMeta(RENT_SYSVAR_ID, isSigner = false, isWritable = false),
       ),
       data = buf.toByteArray()
     )
@@ -230,8 +230,9 @@ object Token2022Program {
   }
 
   /**
-   * Withdraw withheld tokens from mint (transfer fees collected at the mint level).
-   * data: [26] (WithdrawWithheldTokensFromMint)
+   * Withdraw withheld tokens from mint (transfer fees harvested to the mint).
+   * data: [26, 2] (TransferFeeExtension, WithdrawWithheldTokensFromMint)
+   * accounts: mint (writable), destination (writable), withdraw withheld authority (signer)
    */
   fun withdrawWithheldTokensFromMint(
     mint: Pubkey,
@@ -245,13 +246,14 @@ object Token2022Program {
         AccountMeta(destination, isSigner = false, isWritable = true),
         AccountMeta(withdrawWithheldAuthority, isSigner = true, isWritable = false),
       ),
-      data = byteArrayOf(26)
+      data = byteArrayOf(TRANSFER_FEE_EXTENSION, WITHDRAW_WITHHELD_TOKENS_FROM_MINT)
     )
   }
 
   /**
    * Withdraw withheld tokens from accounts (collect transfer fees from token accounts).
-   * data: [27] (WithdrawWithheldTokensFromAccounts) + num_accounts(u8)
+   * data: [26, 3, num_token_accounts(u8)] (TransferFeeExtension, WithdrawWithheldTokensFromAccounts)
+   * accounts: mint, destination (writable), withdraw withheld authority (signer), sources (writable)
    */
   fun withdrawWithheldTokensFromAccounts(
     mint: Pubkey,
@@ -259,9 +261,10 @@ object Token2022Program {
     withdrawWithheldAuthority: Pubkey,
     sourceAccounts: List<Pubkey>
   ): Instruction {
-    val data = byteArrayOf(27, sourceAccounts.size.toByte())
+    require(sourceAccounts.size <= 255) { "at most 255 source accounts fit in one instruction" }
+    val data = byteArrayOf(TRANSFER_FEE_EXTENSION, WITHDRAW_WITHHELD_TOKENS_FROM_ACCOUNTS, sourceAccounts.size.toByte())
     val accounts = mutableListOf(
-      AccountMeta(mint, isSigner = false, isWritable = true),
+      AccountMeta(mint, isSigner = false, isWritable = false),
       AccountMeta(destination, isSigner = false, isWritable = true),
       AccountMeta(withdrawWithheldAuthority, isSigner = true, isWritable = false),
     )
@@ -274,6 +277,10 @@ object Token2022Program {
       data = data
     )
   }
+
+  private const val TRANSFER_FEE_EXTENSION: Byte = 26
+  private const val WITHDRAW_WITHHELD_TOKENS_FROM_MINT: Byte = 2
+  private const val WITHDRAW_WITHHELD_TOKENS_FROM_ACCOUNTS: Byte = 3
 
   private fun putU64LE(dst: ByteArray, off: Int, v: Long) {
     var x = v

@@ -22,6 +22,8 @@ dependencies {
     implementation(project(":artemis-universal"))
     implementation(project(":artemis-nlp"))
     implementation(project(":artemis-streaming"))
+    implementation(project(":artemis-token2022"))
+    implementation(project(":artemis-metaplex"))
     
     // Supporting modules
     implementation(project(":artemis-compute"))

@@ -83,7 +83,8 @@ object Token2022Tlv {
     }
     
     /**
-     * Extension type constants.
+     * Extension type numbers, as the Token-2022 program's `ExtensionType`
+     * enum assigns them.
      */
     object ExtensionType {
         const val UNINITIALIZED: Int = 0
@@ -102,10 +103,18 @@ object Token2022Tlv {
         const val NON_TRANSFERABLE_ACCOUNT: Int = 13
         const val TRANSFER_HOOK: Int = 14
         const val TRANSFER_HOOK_ACCOUNT: Int = 15
-        const val METADATA_POINTER: Int = 16
-        const val TOKEN_METADATA: Int = 17
-        const val GROUP_POINTER: Int = 18
-        const val GROUP_MEMBER_POINTER: Int = 19
+        const val CONFIDENTIAL_TRANSFER_FEE_CONFIG: Int = 16
+        const val CONFIDENTIAL_TRANSFER_FEE_AMOUNT: Int = 17
+        const val METADATA_POINTER: Int = 18
+        const val TOKEN_METADATA: Int = 19
+        const val GROUP_POINTER: Int = 20
+        const val TOKEN_GROUP: Int = 21
+        const val GROUP_MEMBER_POINTER: Int = 22
+        const val TOKEN_GROUP_MEMBER: Int = 23
+        const val CONFIDENTIAL_MINT_BURN: Int = 24
+        const val SCALED_UI_AMOUNT: Int = 25
+        const val PAUSABLE: Int = 26
+        const val PAUSABLE_ACCOUNT: Int = 27
     }
     
     /**
@@ -198,10 +207,18 @@ object Token2022Tlv {
             ExtensionType.NON_TRANSFERABLE_ACCOUNT -> "NonTransferableAccount"
             ExtensionType.TRANSFER_HOOK -> "TransferHook"
             ExtensionType.TRANSFER_HOOK_ACCOUNT -> "TransferHookAccount"
+            ExtensionType.CONFIDENTIAL_TRANSFER_FEE_CONFIG -> "ConfidentialTransferFeeConfig"
+            ExtensionType.CONFIDENTIAL_TRANSFER_FEE_AMOUNT -> "ConfidentialTransferFeeAmount"
             ExtensionType.METADATA_POINTER -> "MetadataPointer"
             ExtensionType.TOKEN_METADATA -> "TokenMetadata"
             ExtensionType.GROUP_POINTER -> "GroupPointer"
+            ExtensionType.TOKEN_GROUP -> "TokenGroup"
             ExtensionType.GROUP_MEMBER_POINTER -> "GroupMemberPointer"
+            ExtensionType.TOKEN_GROUP_MEMBER -> "TokenGroupMember"
+            ExtensionType.CONFIDENTIAL_MINT_BURN -> "ConfidentialMintBurn"
+            ExtensionType.SCALED_UI_AMOUNT -> "ScaledUiAmount"
+            ExtensionType.PAUSABLE -> "Pausable"
+            ExtensionType.PAUSABLE_ACCOUNT -> "PausableAccount"
             else -> "Unknown($type)"
         }
     }

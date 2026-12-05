@@ -85,29 +85,76 @@ class Token2022ProgramTest {
     }
 
     @Test
-    fun `withdrawWithheldTokensFromMint encodes discriminator 26`() {
+    fun `withdrawWithheldTokensFromMint encodes TransferFeeExtension sub-instruction 2`() {
         val ix = Token2022Program.withdrawWithheldTokensFromMint(
             mint = mint,
             destination = dest,
             withdrawWithheldAuthority = authority
         )
-        assertEquals(26, ix.data[0].toInt())
-        assertEquals(3, ix.accounts.size)
+        assertContentEquals(hex("1a02"), ix.data)
+        assertEquals(listOf(mint, dest, authority), ix.accounts.map { it.pubkey })
+        assertEquals(listOf(true, true, false), ix.accounts.map { it.isWritable })
+        assertEquals(listOf(false, false, true), ix.accounts.map { it.isSigner })
     }
 
     @Test
-    fun `withdrawWithheldTokensFromAccounts includes source accounts`() {
-        val sources = listOf(source, dest)
+    fun `withdrawWithheldTokensFromAccounts encodes sub-instruction 3 with the source count`() {
+        val second = Pubkey(ByteArray(32) { 0x33 })
         val ix = Token2022Program.withdrawWithheldTokensFromAccounts(
             mint = mint,
             destination = dest,
             withdrawWithheldAuthority = authority,
-            sourceAccounts = sources
+            sourceAccounts = listOf(source, second)
         )
-        assertEquals(27, ix.data[0].toInt())
-        // 3 base accounts + 2 source accounts
-        assertEquals(5, ix.accounts.size)
+        assertContentEquals(hex("1a0302"), ix.data)
+        // 3 base accounts + 2 source accounts; the mint is only read
+        assertEquals(listOf(mint, dest, authority, source, second), ix.accounts.map { it.pubkey })
+        assertEquals(listOf(false, true, false, true, true), ix.accounts.map { it.isWritable })
+        assertEquals(listOf(false, false, true, false, false), ix.accounts.map { it.isSigner })
     }
+
+    @Test
+    fun `initializeMint2 encodes decimals, mint authority and optional freeze authority`() {
+        val mintAuthority = Pubkey(ByteArray(32) { 0x11 })
+        val freezeAuthority = Pubkey(ByteArray(32) { 0x22 })
+
+        val withoutFreeze = Token2022Program.initializeMint2(mint, 6, mintAuthority, null)
+        assertContentEquals(hex("1406" + "11".repeat(32) + "00"), withoutFreeze.data)
+        assertEquals(listOf(mint), withoutFreeze.accounts.map { it.pubkey })
+        assertTrue(withoutFreeze.accounts.single().isWritable)
+
+        val withFreeze = Token2022Program.initializeMint2(mint, 9, mintAuthority, freezeAuthority)
+        assertContentEquals(hex("1409" + "11".repeat(32) + "01" + "22".repeat(32)), withFreeze.data)
+    }
+
+    @Test
+    fun `setTransferFee encodes TransferFeeExtension sub-instruction 5 with bps and maximum fee`() {
+        val ix = Token2022Extensions.setTransferFee(
+            mint = mint,
+            transferFeeConfigAuthority = authority,
+            basisPoints = 250,
+            maximumFee = 1_000_000L
+        )
+        assertEquals(Token2022Program.PROGRAM_ID, ix.programId)
+        assertContentEquals(hex("1a05" + "fa00" + "40420f0000000000"), ix.data)
+        assertEquals(listOf(mint, authority), ix.accounts.map { it.pubkey })
+        assertTrue(ix.accounts[0].isWritable)
+        assertTrue(ix.accounts[1].isSigner)
+    }
+
+    @Test
+    fun `setMemoTransferRequired encodes MemoTransferExtension enable 0 and disable 1`() {
+        val enable = Token2022Extensions.setMemoTransferRequired(source, owner, enabled = true)
+        val disable = Token2022Extensions.setMemoTransferRequired(source, owner, enabled = false)
+        assertContentEquals(hex("1e00"), enable.data)
+        assertContentEquals(hex("1e01"), disable.data)
+        assertEquals(listOf(source, owner), enable.accounts.map { it.pubkey })
+        assertTrue(enable.accounts[0].isWritable)
+        assertTrue(enable.accounts[1].isSigner)
+    }
+
+    private fun hex(value: String): ByteArray =
+        ByteArray(value.length / 2) { value.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 
     @Test
     fun `extensions decode method works with StateWithExtensions`() {

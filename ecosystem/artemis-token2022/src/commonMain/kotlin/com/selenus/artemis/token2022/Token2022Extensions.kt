@@ -5,38 +5,35 @@ import com.selenus.artemis.tx.AccountMeta
 import com.selenus.artemis.tx.Instruction
 
 /**
- * Token-2022 extension-related instruction builders.
+ * Token-2022 extension-related instruction builders and TLV decoding.
  *
- * Note: Token extensions are numerous. This file ships the most requested "wallet-grade" builders:
+ * Builders here:
  * - TransferFeeConfig: set transfer fee
- * - MemoTransfer: require memo
- * - PermanentDelegate: set delegate
+ * - MemoTransfer: require memos on incoming transfers
  *
- * These are conservative, minimal encodings designed for mobile SDK usage.
- * If you need a specific extension not listed, add it here as a new builder.
+ * Mint-setup builders for the other extensions are in [AdvancedToken2022Extensions].
  */
 object Token2022Extensions {
 
   /**
-   * Set transfer fee (TransferFeeConfig extension).
+   * Set the transfer fee (TransferFeeConfig extension). The new fee takes effect two
+   * epochs after the instruction runs; until then the current fee still applies.
    *
-   * This uses the Token-2022 "SetTransferFee" instruction used by the TransferFeeConfig extension.
-   * Layout: discriminator(u8) + epoch(u64) + transferFeeBasisPoints(u16) + maximumFee(u64)
-   *
-   * Discriminator values can evolve; keep these behind a single API so updates do not break apps.
+   * Layout: [26, 5] (TransferFeeExtension, SetTransferFee) + transferFeeBasisPoints(u16 LE) + maximumFee(u64 LE)
+   * Accounts: mint (writable), transfer fee config authority (signer)
    */
   fun setTransferFee(
     mint: Pubkey,
     transferFeeConfigAuthority: Pubkey,
-    epoch: Long,
     basisPoints: Int,
     maximumFee: Long
   ): Instruction {
-    val data = ByteArray(1 + 8 + 2 + 8)
-    data[0] = 28 // SetTransferFee (Token-2022 as used by common clients)
-    putU64LE(data, 1, epoch)
-    putU16LE(data, 1 + 8, basisPoints)
-    putU64LE(data, 1 + 8 + 2, maximumFee)
+    require(basisPoints in 0..MAX_FEE_BASIS_POINTS) { "transfer fee basis points must be in 0..$MAX_FEE_BASIS_POINTS" }
+    val data = ByteArray(2 + 2 + 8)
+    data[0] = TRANSFER_FEE_EXTENSION
+    data[1] = SET_TRANSFER_FEE
+    putU16LE(data, 2, basisPoints)
+    putU64LE(data, 2 + 2, maximumFee)
 
     return Instruction(
       programId = Token2022Program.PROGRAM_ID,
@@ -49,8 +46,11 @@ object Token2022Extensions {
   }
 
   /**
-   * Enable/disable memo requirement on transfers (MemoTransfer extension).
-   * Layout: discriminator(u8) + enabled(u8)
+   * Enable/disable memo requirement on incoming transfers (MemoTransfer extension).
+   * Enabling adds the MemoTransfer extension if the account has room for it and does not have it yet.
+   *
+   * Layout: [30, 0] (MemoTransferExtension, Enable) or [30, 1] (MemoTransferExtension, Disable)
+   * Accounts: token account (writable), owner (signer)
    */
   fun setMemoTransferRequired(
     tokenAccount: Pubkey,
@@ -58,8 +58,8 @@ object Token2022Extensions {
     enabled: Boolean
   ): Instruction {
     val data = byteArrayOf(
-      45, // SetMemoTransferRequired (Token-2022 common clients)
-      if (enabled) 1 else 0
+      MEMO_TRANSFER_EXTENSION,
+      if (enabled) MEMO_TRANSFER_ENABLE else MEMO_TRANSFER_DISABLE
     )
     return Instruction(
       programId = Token2022Program.PROGRAM_ID,
@@ -70,6 +70,13 @@ object Token2022Extensions {
       data = data
     )
   }
+
+  private const val TRANSFER_FEE_EXTENSION: Byte = 26
+  private const val SET_TRANSFER_FEE: Byte = 5
+  private const val MEMO_TRANSFER_EXTENSION: Byte = 30
+  private const val MEMO_TRANSFER_ENABLE: Byte = 0
+  private const val MEMO_TRANSFER_DISABLE: Byte = 1
+  private const val MAX_FEE_BASIS_POINTS = 10_000
 
   private fun putU64LE(dst: ByteArray, off: Int, v: Long) {
     var x = v
