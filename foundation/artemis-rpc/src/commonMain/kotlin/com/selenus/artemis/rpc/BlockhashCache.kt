@@ -31,13 +31,20 @@ class BlockhashCache(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob())
 ) {
 
+    /**
+     * A blockhash is valid for 150 blocks. At the current slot time of about
+     * 200 ms that is roughly 30 seconds, not the 60 to 90 seconds it used to
+     * be, and the user still needs time to approve and the transaction time
+     * to land. The defaults keep a cached blockhash in the first third of
+     * its life.
+     */
     data class Config(
-        /** Refresh interval in ms. Solana blockhashes last ~60-90s; refresh well before. */
-        val refreshIntervalMs: Long = 30_000,
+        /** Background refresh interval in ms. */
+        val refreshIntervalMs: Long = 5_000,
         /** Commitment level for blockhash queries. */
         val commitment: String = "finalized",
-        /** Max age in ms before a cached blockhash is considered stale. */
-        val maxAgeMs: Long = 60_000
+        /** Max age in ms before a cached blockhash is refetched instead of reused. */
+        val maxAgeMs: Long = 10_000
     )
 
     data class CachedBlockhash(
@@ -47,6 +54,12 @@ class BlockhashCache(
     ) {
         fun isStale(maxAgeMs: Long): Boolean =
             currentTimeMillis() - fetchedAtMs > maxAgeMs
+
+        /**
+         * True once the chain has passed the last block this blockhash is
+         * valid for. Unlike [isStale] this does not depend on slot timing.
+         */
+        fun isExpiredAt(blockHeight: Long): Boolean = blockHeight > lastValidBlockHeight
     }
 
     private val mutex = Mutex()

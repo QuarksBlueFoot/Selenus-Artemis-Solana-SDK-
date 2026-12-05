@@ -99,7 +99,7 @@ class Connection : RpcApi {
     suspend fun getSignaturesForAddress(address: String, limit: Int = 1000, before: String? = null, until: String? = null, commitment: Commitment): kotlinx.serialization.json.JsonArray =
         getSignaturesForAddress(address, limit, before, until, commitment.value)
 
-    suspend fun getTransaction(signature: String, commitment: Commitment, encoding: String = "jsonParsed", maxSupportedTransactionVersion: Int = 0): JsonObject =
+    suspend fun getTransaction(signature: String, commitment: Commitment, encoding: String = "jsonParsed", maxSupportedTransactionVersion: Int = RpcApi.MAX_TRANSACTION_VERSION): JsonObject =
         getTransaction(signature, commitment.value, encoding, maxSupportedTransactionVersion)
 
     suspend fun requestAirdrop(pubkey: String, lamports: Long, commitment: Commitment): String =

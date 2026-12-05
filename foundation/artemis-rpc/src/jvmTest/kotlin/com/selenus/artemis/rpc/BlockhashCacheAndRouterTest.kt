@@ -167,8 +167,24 @@ class BlockhashCacheAndRouterTest {
     @Test
     fun `BlockhashCache config has sensible defaults`() {
         val config = BlockhashCache.Config()
-        assertEquals(30_000, config.refreshIntervalMs)
+        assertEquals(5_000, config.refreshIntervalMs)
         assertEquals("finalized", config.commitment)
-        assertEquals(60_000, config.maxAgeMs)
+        assertEquals(10_000, config.maxAgeMs)
+    }
+
+    @Test
+    fun `cached blockhash is handed out only in the first part of its life`() {
+        // 150 blocks at roughly 200 ms each is about 30 seconds of validity.
+        val lifetimeMs = 150 * 200L
+        val config = BlockhashCache.Config()
+        assertTrue(config.maxAgeMs * 2 < lifetimeMs, "leave time to sign and land")
+        assertTrue(config.refreshIntervalMs < config.maxAgeMs)
+    }
+
+    @Test
+    fun `cached blockhash expires by block height`() {
+        val entry = BlockhashCache.CachedBlockhash("hash", lastValidBlockHeight = 500, fetchedAtMs = 0)
+        assertTrue(!entry.isExpiredAt(500), "still valid at its last valid height")
+        assertTrue(entry.isExpiredAt(501))
     }
 }

@@ -99,10 +99,28 @@ data class TransactionSimulationResult(
   val logs: List<String>? = null,
   val accounts: JsonElement? = null,
   val unitsConsumed: Long? = null,
-  val returnData: JsonElement? = null
+  val returnData: JsonElement? = null,
+  /**
+   * Total bytes of account data the transaction loaded. A v1 transaction must declare at least
+   * this much in its `loadedAccountsDataSizeLimit`. Null on nodes that do not report it.
+   */
+  val loadedAccountsDataSize: Long? = null
 ) {
-  val isSuccess: Boolean get() = err == null
-  val isError: Boolean get() = err != null
+  /** A successful simulation reports `"err": null`, which arrives as [JsonNull], not as a Kotlin null. */
+  val isSuccess: Boolean get() = err == null || err is JsonNull
+  val isError: Boolean get() = !isSuccess
+
+  companion object {
+    /** Build from the `value` object of a `simulateTransaction` response. */
+    fun fromJson(value: JsonObject): TransactionSimulationResult = TransactionSimulationResult(
+      err = value["err"]?.takeUnless { it is JsonNull },
+      logs = (value["logs"] as? JsonArray)?.map { it.jsonPrimitive.content },
+      accounts = value["accounts"]?.takeUnless { it is JsonNull },
+      unitsConsumed = (value["unitsConsumed"] as? JsonPrimitive)?.longOrNull,
+      returnData = value["returnData"]?.takeUnless { it is JsonNull },
+      loadedAccountsDataSize = (value["loadedAccountsDataSize"] as? JsonPrimitive)?.longOrNull
+    )
+  }
 }
 
 /**

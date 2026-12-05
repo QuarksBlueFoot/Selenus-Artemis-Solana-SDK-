@@ -17,6 +17,11 @@ open class RpcApi(private val client: RpcClient) {
   // Compatibility shim for solana-kt users who expect an .api property
   val api: RpcApi get() = this
 
+  companion object {
+    /** Newest transaction format this client reads: 1 covers legacy, v0 and v1. */
+    const val MAX_TRANSACTION_VERSION: Int = 1
+  }
+
   suspend fun callRaw(method: String, params: JsonElement? = null): JsonObject {
     return client.call(method, params)
   }
@@ -176,13 +181,7 @@ open class RpcApi(private val client: RpcClient) {
   suspend fun simulateTransactionTyped(base64Tx: String, sigVerify: Boolean = false, replaceRecentBlockhash: Boolean = false, commitment: String = "processed"): TransactionSimulationResult {
     val result = simulateTransaction(base64Tx, sigVerify, replaceRecentBlockhash, commitment)
     val value = result["value"]?.jsonObject ?: throw RpcException("Missing value in simulateTransaction response")
-    return TransactionSimulationResult(
-      err = value["err"],
-      logs = value["logs"]?.jsonArray?.map { it.jsonPrimitive.content },
-      accounts = value["accounts"],
-      unitsConsumed = value["unitsConsumed"]?.jsonPrimitive?.longOrNull,
-      returnData = value["returnData"]
-    )
+    return TransactionSimulationResult.fromJson(value)
   }
 
   suspend fun sendTransaction(base64Tx: String, skipPreflight: Boolean = false, maxRetries: Int? = null, preflightCommitment: String = "processed"): String {
@@ -231,7 +230,15 @@ open class RpcApi(private val client: RpcClient) {
     return item.jsonObject
   }
 
-  suspend fun getTransaction(signature: String, commitment: String = "confirmed", encoding: String = "jsonParsed", maxSupportedTransactionVersion: Int = 0): JsonObject {
+  /**
+   * Fetch a confirmed transaction.
+   *
+   * [maxSupportedTransactionVersion] defaults to [MAX_TRANSACTION_VERSION]. A lower value makes
+   * the node answer with error -32015 for any transaction in a newer format, and v1 transactions
+   * are common on mainnet. Nodes also refuse `encoding = "base58"` once this is 1 or higher; use
+   * `base64` for raw bytes.
+   */
+  suspend fun getTransaction(signature: String, commitment: String = "confirmed", encoding: String = "jsonParsed", maxSupportedTransactionVersion: Int = MAX_TRANSACTION_VERSION): JsonObject {
     val params = buildJsonArray {
       add(JsonPrimitive(signature))
       add(buildJsonObject {
@@ -310,11 +317,15 @@ suspend fun getConfirmedSignaturesForAddress2(address: String, limit: Int = 1000
   return getSignaturesForAddress(address, limit, before, until, commitment)
 }
 
+  /**
+   * Fetch a block. See [getTransaction] for why [maxSupportedTransactionVersion] defaults to
+   * [MAX_TRANSACTION_VERSION]: with a lower value a single v1 transaction fails the whole call.
+   */
   suspend fun getBlock(
   slot: Long,
   commitment: String = "confirmed",
   encoding: String = "json",
-  maxSupportedTransactionVersion: Int = 0,
+  maxSupportedTransactionVersion: Int = MAX_TRANSACTION_VERSION,
   transactionDetails: String = "full",
   rewards: Boolean = false
 ): JsonObject {
