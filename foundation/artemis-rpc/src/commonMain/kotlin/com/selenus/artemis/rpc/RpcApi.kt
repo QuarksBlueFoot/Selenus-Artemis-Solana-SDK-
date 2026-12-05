@@ -416,6 +416,17 @@ suspend fun getConfirmedSignaturesForAddress2(address: String, limit: Int = 1000
   return client.call("getLeaderSchedule", if (params.isEmpty()) null else params).resultObj().jsonObject
 }
 
+  /**
+   * The cluster's rent parameters, read from the Rent sysvar. Size any
+   * account from it with [RentSchedule.minimumBalance] instead of one
+   * getMinimumBalanceForRentExemption call per size.
+   */
+  suspend fun getRentSchedule(commitment: String = "confirmed"): RentSchedule {
+    val data = getAccountInfoBase64(RentSchedule.SYSVAR_ADDRESS, commitment)
+      ?: throw RpcException("The Rent sysvar was not found")
+    return RentSchedule.decode(data)
+  }
+
   suspend fun getMinimumBalanceForRentExemption(dataLength: Long, commitment: String = "confirmed"): Long {
   val params = buildJsonArray {
     add(JsonPrimitive(dataLength))

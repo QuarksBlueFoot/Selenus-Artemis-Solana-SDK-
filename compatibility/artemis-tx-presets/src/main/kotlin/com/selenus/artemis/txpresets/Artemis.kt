@@ -112,7 +112,8 @@ object Artemis {
      * @param decimals Number of decimal places
      * @param freezeAuthority Optional freeze authority
      * @param space Mint account size (default 82 bytes for SPL Token)
-     * @param lamports Rent-exempt lamports (pass the correct value from getMinimumBalanceForRentExemption)
+     * @param lamports Rent-exempt lamports. The default is an 82-byte mint on mainnet as of
+     *   December 2026; for another size or cluster pass `rpc.getRentSchedule().minimumBalance(space)`.
      */
     @JvmStatic
     @JvmOverloads
@@ -123,7 +124,7 @@ object Artemis {
         decimals: Int,
         freezeAuthority: Pubkey? = null,
         space: Long = 82,
-        lamports: Long = 1_461_600
+        lamports: Long = 1_066_800
     ): List<Instruction> {
         return listOf(
             SystemProgram.createAccount(

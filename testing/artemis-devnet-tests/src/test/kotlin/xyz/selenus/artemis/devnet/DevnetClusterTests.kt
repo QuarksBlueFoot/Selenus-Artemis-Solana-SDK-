@@ -155,6 +155,15 @@ class DevnetClusterTests {
     // ── Reading what is on chain ────────────────────────────────────────────
 
     @Test
+    fun `the rent schedule read from the sysvar prices accounts as the node does`() = devnet {
+        val schedule = rpc.getRentSchedule()
+        println("devnet rent: $schedule")
+        for (space in listOf(0L, 82L, 165L, 683L, 10_240L)) {
+            assertEquals(rpc.getMinimumBalanceForRentExemption(space), schedule.minimumBalance(space), "space $space")
+        }
+    }
+
+    @Test
     fun `every transaction in recent devnet blocks decodes, re-encodes and verifies`() = devnet {
         val counts = HashMap<String, Int>()
         var blocks = 0
