@@ -129,86 +129,86 @@
   L197  val metas = compiled.accountIndices.map { idx ->
   L198  val pk = accounts[idx.toInt() and 0xFF]
   L209  fun from(bytes: ByteArray): Message {
-  L211  val isVersioned = (bytes[0].toInt() and 0x80) != 0
-  L219  class LegacyMessage internal constructor(
-  L232  val accountKeys = message.accountKeys.map { SolanaPublicKey(it.bytes) }
-  L233  val blockhashPk = SolanaPublicKey(ArtemisBase58.decode(message.recentBlockhash))
-  L234  val instructions = message.instructions.map { ci ->
-  L254  var offset = 0
-  L255  val numRequired = bytes[offset++].toInt() and 0xFF
-  L256  val numReadonlySigned = bytes[offset++].toInt() and 0xFF
-  L257  val numReadonlyUnsigned = bytes[offset++].toInt() and 0xFF
-  L258  val (numKeys, keyLenBytes) = shortVecDecode(bytes, offset)
-  L260  val keys = ArrayList<ArtemisPubkey>(numKeys)
-  L265  val bh = ArtemisBase58.encode(bytes.copyOfRange(offset, offset + 32))
-  L267  val (numIx, ixLenBytes) = shortVecDecode(bytes, offset)
-  L269  val ixs = ArrayList<ArtemisCompiledInstruction>(numIx)
-  L271  val programIdx = bytes[offset++].toInt() and 0xFF
-  L272  val (accCount, accLenBytes) = shortVecDecode(bytes, offset)
-  L274  val accBytes = bytes.copyOfRange(offset, offset + accCount)
-  L276  val (dataLen, dataLenBytes) = shortVecDecode(bytes, offset)
-  L278  val dataBytes = bytes.copyOfRange(offset, offset + dataLen)
-  L282  val artemisMsg = ArtemisMessage(
-  L292  var value = 0
-  L293  var shift = 0
-  L294  var read = 0
-  L299  val byte = bytes[offset + read].toInt() and 0xFF
-  L312  class AddressTableLookup(
-  L313  val account: SolanaPublicKey,
-  L314  val writableIndexes: List<UByte>,
-  L315  val readOnlyIndexes: List<UByte>
-  L319  class VersionedMessage internal constructor(
-  L320  val version: UByte,
-  L327  val addressTableLookups: List<AddressTableLookup>,
-  L334  val versionPrefix = bytes[0].toInt() and 0x7F
-  L335  var offset = 1
-  L336  val numRequired = bytes[offset++].toInt() and 0xFF
-  L337  val numReadonlySigned = bytes[offset++].toInt() and 0xFF
-  L338  val numReadonlyUnsigned = bytes[offset++].toInt() and 0xFF
-  L340  val (numKeys, keyLenBytes) = shortVec(bytes, offset); offset += keyLenBytes
-  L341  val keys = ArrayList<SolanaPublicKey>(numKeys)
-  L346  val blockhashPk = SolanaPublicKey(bytes.copyOfRange(offset, offset + 32))
-  L349  val (numIx, ixLenBytes) = shortVec(bytes, offset); offset += ixLenBytes
-  L350  val ixs = ArrayList<Instruction>(numIx)
-  L352  val programIdx = bytes[offset++].toInt() and 0xFF
-  L353  val (accCount, accLenBytes) = shortVec(bytes, offset); offset += accLenBytes
-  L355  val accBytes = bytes.copyOfRange(offset, offset + accCount)
-  L357  val (dataLen, dataLenBytes) = shortVec(bytes, offset); offset += dataLenBytes
-  L359  val dataBytes = bytes.copyOfRange(offset, offset + dataLen)
-  L372  val lookups = if (offset < bytes.size) {
-  L373  val (numLookups, altLenBytes) = shortVec(bytes, offset); offset += altLenBytes
-  L374  val out = ArrayList<AddressTableLookup>(numLookups)
-  L377  val accountKey = SolanaPublicKey(bytes.copyOfRange(offset, offset + 32))
-  L379  val (writableCount, wcLen) = shortVec(bytes, offset); offset += wcLen
-  L381  val writableIdx = (0 until writableCount).map {
-  L385  val (readOnlyCount, rcLen) = shortVec(bytes, offset); offset += rcLen
-  L387  val readOnlyIdx = (0 until readOnlyCount).map {
-  L412  var value = 0
-  L413  var shift = 0
-  L414  var read = 0
-  L419  val b = bytes[offset + read].toInt() and 0xFF
-  L437  data class Transaction(
-  L438  val signatures: List<ByteArray>,
-  L439  val message: Message
-  L447  fun serialize(): ByteArray {
-  L448  val msgBytes = message.serialize()
-  L449  val out = com.selenus.artemis.tx.ByteArrayBuilder(
-  L461  const val SIGNATURE_LENGTH_BYTES: Int = 64
-  L465  fun from(bytes: ByteArray): Transaction {
-  L466  var offset = 0
-  L467  val (numSigs, sigLenBytes) = shortVecDecode(bytes, offset)
-  L472  val sigs = ArrayList<ByteArray>(numSigs)
-  L477  val messageBytes = bytes.copyOfRange(offset, bytes.size)
-  L478  val message = Message.from(messageBytes)
-  L490  var value = 0
-  L491  var shift = 0
-  L492  var read = 0
-  L497  val byte = bytes[offset + read].toInt() and 0xFF
-  L510  fun Message.toUnsignedTransaction(): Transaction = Transaction(this)
-  L516  suspend fun Message.toSignedTransaction(
-  L519  val unsigned = toUnsignedTransaction()
-  L520  val msgBytes = serialize()
-  L521  val sigs = signers.map { it.sign(msgBytes) }
+  L212  val first = bytes[0].toInt() and 0xFF
+  L226  class LegacyMessage internal constructor(
+  L239  val accountKeys = message.accountKeys.map { SolanaPublicKey(it.bytes) }
+  L240  val blockhashPk = SolanaPublicKey(ArtemisBase58.decode(message.recentBlockhash))
+  L241  val instructions = message.instructions.map { ci ->
+  L261  var offset = 0
+  L262  val numRequired = bytes[offset++].toInt() and 0xFF
+  L263  val numReadonlySigned = bytes[offset++].toInt() and 0xFF
+  L264  val numReadonlyUnsigned = bytes[offset++].toInt() and 0xFF
+  L265  val (numKeys, keyLenBytes) = shortVecDecode(bytes, offset)
+  L267  val keys = ArrayList<ArtemisPubkey>(numKeys)
+  L272  val bh = ArtemisBase58.encode(bytes.copyOfRange(offset, offset + 32))
+  L274  val (numIx, ixLenBytes) = shortVecDecode(bytes, offset)
+  L276  val ixs = ArrayList<ArtemisCompiledInstruction>(numIx)
+  L278  val programIdx = bytes[offset++].toInt() and 0xFF
+  L279  val (accCount, accLenBytes) = shortVecDecode(bytes, offset)
+  L281  val accBytes = bytes.copyOfRange(offset, offset + accCount)
+  L283  val (dataLen, dataLenBytes) = shortVecDecode(bytes, offset)
+  L285  val dataBytes = bytes.copyOfRange(offset, offset + dataLen)
+  L289  val artemisMsg = ArtemisMessage(
+  L299  var value = 0
+  L300  var shift = 0
+  L301  var read = 0
+  L306  val byte = bytes[offset + read].toInt() and 0xFF
+  L319  class AddressTableLookup(
+  L320  val account: SolanaPublicKey,
+  L321  val writableIndexes: List<UByte>,
+  L322  val readOnlyIndexes: List<UByte>
+  L326  class VersionedMessage internal constructor(
+  L327  val version: UByte,
+  L334  val addressTableLookups: List<AddressTableLookup>,
+  L341  val versionPrefix = bytes[0].toInt() and 0x7F
+  L342  var offset = 1
+  L343  val numRequired = bytes[offset++].toInt() and 0xFF
+  L344  val numReadonlySigned = bytes[offset++].toInt() and 0xFF
+  L345  val numReadonlyUnsigned = bytes[offset++].toInt() and 0xFF
+  L347  val (numKeys, keyLenBytes) = shortVec(bytes, offset); offset += keyLenBytes
+  L348  val keys = ArrayList<SolanaPublicKey>(numKeys)
+  L353  val blockhashPk = SolanaPublicKey(bytes.copyOfRange(offset, offset + 32))
+  L356  val (numIx, ixLenBytes) = shortVec(bytes, offset); offset += ixLenBytes
+  L357  val ixs = ArrayList<Instruction>(numIx)
+  L359  val programIdx = bytes[offset++].toInt() and 0xFF
+  L360  val (accCount, accLenBytes) = shortVec(bytes, offset); offset += accLenBytes
+  L362  val accBytes = bytes.copyOfRange(offset, offset + accCount)
+  L364  val (dataLen, dataLenBytes) = shortVec(bytes, offset); offset += dataLenBytes
+  L366  val dataBytes = bytes.copyOfRange(offset, offset + dataLen)
+  L379  val lookups = if (offset < bytes.size) {
+  L380  val (numLookups, altLenBytes) = shortVec(bytes, offset); offset += altLenBytes
+  L381  val out = ArrayList<AddressTableLookup>(numLookups)
+  L384  val accountKey = SolanaPublicKey(bytes.copyOfRange(offset, offset + 32))
+  L386  val (writableCount, wcLen) = shortVec(bytes, offset); offset += wcLen
+  L388  val writableIdx = (0 until writableCount).map {
+  L392  val (readOnlyCount, rcLen) = shortVec(bytes, offset); offset += rcLen
+  L394  val readOnlyIdx = (0 until readOnlyCount).map {
+  L419  var value = 0
+  L420  var shift = 0
+  L421  var read = 0
+  L426  val b = bytes[offset + read].toInt() and 0xFF
+  L444  data class Transaction(
+  L445  val signatures: List<ByteArray>,
+  L446  val message: Message
+  L454  fun serialize(): ByteArray {
+  L455  val msgBytes = message.serialize()
+  L456  val out = com.selenus.artemis.tx.ByteArrayBuilder(
+  L468  const val SIGNATURE_LENGTH_BYTES: Int = 64
+  L472  fun from(bytes: ByteArray): Transaction {
+  L481  var offset = 0
+  L482  val (numSigs, sigLenBytes) = shortVecDecode(bytes, offset)
+  L487  val sigs = ArrayList<ByteArray>(numSigs)
+  L492  val messageBytes = bytes.copyOfRange(offset, bytes.size)
+  L493  val message = Message.from(messageBytes)
+  L505  var value = 0
+  L506  var shift = 0
+  L507  var read = 0
+  L512  val byte = bytes[offset + read].toInt() and 0xFF
+  L525  fun Message.toUnsignedTransaction(): Transaction = Transaction(this)
+  L531  suspend fun Message.toSignedTransaction(
+  L534  val unsigned = toUnsignedTransaction()
+  L535  val msgBytes = serialize()
+  L536  val sigs = signers.map { it.sign(msgBytes) }
 
 ## jvmTest/kotlin/com/solana/programs/Web3SolanaCompatProgramTest.kt (package com.solana.programs)
   L11  class Web3SolanaCompatProgramTest {
@@ -239,3 +239,11 @@
   L139  fun `Message Builder compiles program helpers into a legacy message`() {
   L140  val blockhash = key(9)
   L141  val message = Message.Builder()
+
+## jvmTest/kotlin/com/solana/transaction/TransactionVersionGuardTest.kt (package com.solana.transaction)
+  L11  class TransactionVersionGuardTest {
+  L19  fun `Message from refuses a v1 message`() {
+  L20  val error = assertFailsWith<IllegalArgumentException> { Message.from(v1Bytes()) }
+  L25  fun `Transaction from refuses a v1 transaction`() {
+  L26  val error = assertFailsWith<IllegalArgumentException> { Transaction.from(v1Bytes()) }
+  L31  fun `empty input is refused`() {

@@ -39,6 +39,7 @@ dependencies {
     implementation(project(":artemis-core"))
     implementation(project(":artemis-wallet"))
     implementation(project(":artemis-tx"))
+    implementation(project(":artemis-vtx"))
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.annotation)
     implementation(libs.bouncycastle)

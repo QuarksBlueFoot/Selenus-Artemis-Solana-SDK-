@@ -17,6 +17,9 @@
 package com.selenus.artemis.seedvault
 
 import com.selenus.artemis.runtime.Pubkey
+import com.selenus.artemis.tx.TransactionVersion
+import com.selenus.artemis.vtx.MessageV1
+import com.selenus.artemis.vtx.V1Limits
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -209,21 +212,62 @@ class TransactionValidator {
     }
     
     /**
-     * Parse a transaction message (legacy or versioned).
+     * Parse a transaction message: legacy, v0 or v1.
+     *
+     * The three formats share nothing past the first byte, so a message is
+     * only read by the parser for its own version. A version this validator
+     * does not know is an error; guessing would show the user programs and
+     * accounts that are not the ones being signed.
      */
     fun parseMessage(messageBytes: ByteArray): ParsedMessage {
-        val buffer = ByteBuffer.wrap(messageBytes).order(ByteOrder.LITTLE_ENDIAN)
-        
-        // Check for versioned transaction (first byte has high bit set)
-        val firstByte = buffer.get().toInt() and 0xFF
-        val isVersioned = (firstByte and 0x80) != 0
-        
-        if (isVersioned) {
-            return parseVersionedMessage(messageBytes)
-        } else {
-            buffer.position(0)
-            return parseLegacyMessage(buffer)
+        if (messageBytes.isEmpty()) {
+            throw SeedVaultException.InvalidRequest("Transaction message is empty")
         }
+        val firstByte = messageBytes[0].toInt() and 0xFF
+        return when {
+            (firstByte and 0x80) == 0 ->
+                parseLegacyMessage(ByteBuffer.wrap(messageBytes).order(ByteOrder.LITTLE_ENDIAN))
+            firstByte == TransactionVersion.V0_PREFIX -> parseVersionedMessage(messageBytes)
+            firstByte == TransactionVersion.V1_PREFIX -> parseV1Message(messageBytes)
+            else -> throw SeedVaultException.InvalidRequest(
+                "Unsupported transaction version ${firstByte and 0x7F}"
+            )
+        }
+    }
+
+    /**
+     * v1 lists every account in the message and carries its fee and
+     * resource limits in the header, so nothing about it is left unresolved.
+     */
+    private fun parseV1Message(messageBytes: ByteArray): ParsedMessage {
+        val message = try {
+            MessageV1.deserialize(messageBytes)
+        } catch (e: IllegalArgumentException) {
+            throw SeedVaultException.InvalidRequest("Malformed v1 transaction message: ${e.message}")
+        }
+        val accounts = message.accountKeys
+        val instructions = message.instructions.map { ix ->
+            val programId = accounts.getOrNull(ix.programIdIndex)
+                ?: throw SeedVaultException.InvalidRequest(
+                    "Transaction references program account index ${ix.programIdIndex} but only ${accounts.size} accounts provided"
+                )
+            ParsedInstruction(
+                programId = programId,
+                accountIndexes = ix.accountIndexes.map { it.toInt() and 0xFF },
+                data = ix.data
+            )
+        }
+        return ParsedMessage(
+            isVersioned = true,
+            numRequiredSignatures = message.header.numRequiredSignatures,
+            accounts = accounts,
+            instructions = instructions,
+            version = TransactionVersion.V1,
+            priorityFeeLamports = message.config.priorityFeeLamports ?: 0L,
+            // Checked against what the format allows, not against today's
+            // cluster limits, so a later limit increase is not flagged here.
+            rejectionReasons = message.problems(V1Limits.FORMAT)
+        )
     }
     
     private fun parseLegacyMessage(buffer: ByteBuffer): ParsedMessage {
@@ -358,6 +402,8 @@ class TransactionValidator {
         )
     }
     
+    private val BASE_FEE_LAMPORTS_PER_SIGNATURE = 5_000L
+
     private fun readCompactU16(buffer: ByteBuffer): Int {
         var value = 0
         var shift = 0
@@ -540,6 +586,16 @@ class TransactionValidator {
             )
         }
         
+        // A message the cluster will refuse or fail still costs the user a
+        // signature prompt, and a fee if it gets as far as executing.
+        for (reason in parsed.rejectionReasons) {
+            warnings.add(TransactionWarning(
+                level = WarningLevel.CAUTION,
+                message = "This transaction is expected to fail: $reason",
+                programId = null
+            ))
+        }
+
         // Warn about unknown programs
         val unknownPrograms = programs.filter { !it.isKnown }
         if (unknownPrograms.isNotEmpty()) {
@@ -555,7 +611,12 @@ class TransactionValidator {
         val summary = TransactionSummary(
             numInstructions = parsed.instructions.size,
             programs = programs,
-            estimatedFee = null, // Would need RPC to estimate
+            // A v1 message states its whole fee: the per-signature base fee
+            // plus the priority fee in its header. Legacy and v0 price the
+            // priority fee per compute unit, which needs the limit to resolve.
+            estimatedFee = parsed.priorityFeeLamports?.let { priority ->
+                BASE_FEE_LAMPORTS_PER_SIGNATURE * parsed.numRequiredSignatures + priority
+            },
             isVersioned = parsed.isVersioned,
             requiresSigners = parsed.numRequiredSignatures
         )
@@ -623,9 +684,9 @@ class TransactionValidator {
 /**
  * Parsed transaction message.
  *
- * For versioned (v0) messages, [lookupDescriptors] holds the full list of
- * referenced address lookup tables including writable and readonly index
- * vectors. Legacy messages always have an empty list.
+ * For v0 messages, [lookupDescriptors] holds the full list of referenced
+ * address lookup tables including writable and readonly index vectors.
+ * Legacy and v1 messages always have an empty list.
  */
 data class ParsedMessage(
     val isVersioned: Boolean,
@@ -633,7 +694,13 @@ data class ParsedMessage(
     val accounts: List<Pubkey>,
     val instructions: List<ParsedInstruction>,
     val hasLookupTables: Boolean = false,
-    val lookupDescriptors: List<TransactionValidator.LookupDescriptor> = emptyList()
+    val lookupDescriptors: List<TransactionValidator.LookupDescriptor> = emptyList(),
+    /** Format of the message. */
+    val version: TransactionVersion = if (isVersioned) TransactionVersion.V0 else TransactionVersion.LEGACY,
+    /** Total priority fee stated in a v1 header. Null for formats that do not state one. */
+    val priorityFeeLamports: Long? = null,
+    /** Reasons the cluster would refuse or fail this message as written. */
+    val rejectionReasons: List<String> = emptyList()
 )
 
 /**

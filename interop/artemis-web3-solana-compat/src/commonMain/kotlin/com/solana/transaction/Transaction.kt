@@ -207,10 +207,17 @@ sealed class Message {
         /** Decode a serialized message from bytes. */
         @JvmStatic
         fun from(bytes: ByteArray): Message {
+            require(bytes.isNotEmpty()) { "message is empty" }
             // Legacy messages have no version prefix; v0 messages start with 0x80.
-            val isVersioned = (bytes[0].toInt() and 0x80) != 0
-            return if (isVersioned) VersionedMessage.parse(bytes)
-            else LegacyMessage.parse(bytes)
+            val first = bytes[0].toInt() and 0xFF
+            if ((first and 0x80) == 0) return LegacyMessage.parse(bytes)
+            // Every later version has its own layout. Reading one with the v0
+            // parser would return accounts and instructions that are not in
+            // the message, so anything but v0 is refused here.
+            require(first == 0x80) {
+                "unsupported message version ${first and 0x7F}: this type reads legacy and v0 messages"
+            }
+            return VersionedMessage.parse(bytes)
         }
     }
 }
@@ -463,6 +470,14 @@ data class Transaction(
         /** Deserialize a full signed transaction blob. */
         @JvmStatic
         fun from(bytes: ByteArray): Transaction {
+            require(bytes.isNotEmpty()) { "transaction is empty" }
+            // A signature count never reaches 128, so a set high bit on the
+            // first byte is a version prefix: the transaction starts with its
+            // message and the signatures follow it (v1 and later).
+            require((bytes[0].toInt() and 0x80) == 0) {
+                "unsupported transaction version ${bytes[0].toInt() and 0x7F}: " +
+                    "this type reads legacy and v0 transactions"
+            }
             var offset = 0
             val (numSigs, sigLenBytes) = shortVecDecode(bytes, offset)
             offset += sigLenBytes

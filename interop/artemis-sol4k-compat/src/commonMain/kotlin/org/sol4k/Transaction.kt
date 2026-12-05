@@ -300,6 +300,7 @@ class Transaction private constructor(
         @JvmStatic
         fun from(encodedTransaction: String): Transaction {
             val bytes = com.selenus.artemis.runtime.PlatformBase64.decode(encodedTransaction)
+            requireSignaturesFirst(bytes)
             var offset = 0
             val (sigCount, sigLenBytes) = TransactionMessage.decodeShortVec(bytes, offset)
             offset += sigLenBytes
@@ -316,6 +317,19 @@ class Transaction private constructor(
             val message = TransactionMessage.deserialize(messageBytes)
             return Transaction(message = message, _signatures = sigs)
         }
+    }
+}
+
+/**
+ * Legacy and v0 transactions start with their signature count, which never
+ * reaches 128. A first byte with the high bit set is the version prefix of a
+ * newer format (v1 and later), whose layout these types do not read.
+ */
+private fun requireSignaturesFirst(bytes: ByteArray) {
+    require(bytes.isNotEmpty()) { "transaction is empty" }
+    val first = bytes[0].toInt() and 0xFF
+    require((first and 0x80) == 0) {
+        "unsupported transaction version ${first and 0x7F}: this type reads legacy and v0 transactions"
     }
 }
 
@@ -388,6 +402,7 @@ class VersionedTransaction private constructor(
         @JvmStatic
         fun from(encodedTransaction: String): VersionedTransaction {
             val bytes = com.selenus.artemis.runtime.PlatformBase64.decode(encodedTransaction)
+            requireSignaturesFirst(bytes)
             var offset = 0
             val (sigCount, sigLenBytes) = TransactionMessage.decodeShortVec(bytes, offset)
             offset += sigLenBytes

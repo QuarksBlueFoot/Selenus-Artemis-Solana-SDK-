@@ -11,7 +11,13 @@ import com.selenus.artemis.tx.Transaction
 import com.selenus.artemis.tx.VersionedTransaction
 import com.selenus.artemis.tx.CompiledInstruction
 import com.selenus.artemis.tx.ShortVec
+import com.selenus.artemis.tx.TransactionVersion
+import com.selenus.artemis.vtx.MessageV1
+import com.selenus.artemis.vtx.V1Limits
 import java.nio.ByteBuffer
+
+/** Base fee the cluster charges for each signature on a transaction. */
+private const val BASE_FEE_LAMPORTS_PER_SIGNATURE = 5_000L
 
 /**
  * Main entry point for the Transaction Intent Protocol.
@@ -41,7 +47,7 @@ object TransactionIntentDecoder {
     /**
      * Decode raw transaction bytes into human-readable intents.
      * 
-     * Supports both legacy and versioned transaction formats.
+     * Supports legacy, v0 and v1 transactions.
      */
     fun decodeFromBytes(bytes: ByteArray): TransactionIntentAnalysis {
         if (bytes.isEmpty()) {
@@ -58,9 +64,12 @@ object TransactionIntentDecoder {
         
         // Try to parse as legacy or versioned transaction
         return try {
-            // Skip signature section and parse message
-            val buffer = ByteBuffer.wrap(bytes)
-            
+            // A v1 transaction starts with its message; the signatures follow
+            // it. Legacy and v0 start with the signatures.
+            if (TransactionVersion.detect(bytes) == TransactionVersion.V1) {
+                return decodeV1MessageBytes(bytes)
+            }
+
             // Read signature count
             val (sigCount, sigCountBytes) = ShortVec.decodeLen(bytes)
             var offset = sigCountBytes
@@ -71,12 +80,12 @@ object TransactionIntentDecoder {
             // Check if this is a versioned transaction (first byte of message has version)
             val versionByte = bytes[offset].toInt() and 0xFF
             
-            if (versionByte >= 0x80) {
-                // Versioned transaction (v0 = 0x80)
-                decodeVersionedMessageBytes(bytes, offset)
-            } else {
-                // Legacy transaction
-                decodeLegacyMessageBytes(bytes, offset)
+            when {
+                versionByte < 0x80 -> decodeLegacyMessageBytes(bytes, offset)
+                versionByte == TransactionVersion.V0_PREFIX -> decodeVersionedMessageBytes(bytes, offset)
+                else -> throw IllegalArgumentException(
+                    "unsupported transaction version ${versionByte and 0x7F} in a signatures-first transaction"
+                )
             }
         } catch (e: Exception) {
             TransactionIntentAnalysis(
@@ -148,6 +157,32 @@ object TransactionIntentDecoder {
         return analyze(intents)
     }
     
+    /**
+     * v1 lists every account in the message, so nothing is left unresolved,
+     * and states its fee in the header, so the fee is known without an RPC call.
+     */
+    private fun decodeV1MessageBytes(bytes: ByteArray): TransactionIntentAnalysis {
+        val message = MessageV1.decode(bytes).message
+        val accountKeys = message.accountKeys.map { it.toBase58() }
+
+        val intents = message.instructions.mapIndexed { index, ix ->
+            val programId = accountKeys.getOrNull(ix.programIdIndex) ?: "unknown"
+            val accounts = ix.accountIndexes.map { raw ->
+                val accountIndex = raw.toInt() and 0xFF
+                accountKeys.getOrNull(accountIndex) ?: "invalid:$accountIndex"
+            }
+            decodeInstruction(programId, accounts, ix.data, index)
+        }
+
+        val analysis = analyze(intents)
+        val problems = message.problems(V1Limits.FORMAT)
+        return analysis.copy(
+            estimatedFee = BASE_FEE_LAMPORTS_PER_SIGNATURE * message.header.numRequiredSignatures +
+                (message.config.priorityFeeLamports ?: 0L),
+            warnings = analysis.warnings + problems.map { "Transaction is expected to fail: $it" }
+        )
+    }
+
     private fun decodeVersionedMessageBytes(bytes: ByteArray, startOffset: Int): TransactionIntentAnalysis {
         var offset = startOffset
         

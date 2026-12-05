@@ -362,45 +362,46 @@
   L288  val raw = com.selenus.artemis.runtime.Base58.decode(sig)
   L301  fun from(encodedTransaction: String): Transaction {
   L302  val bytes = com.selenus.artemis.runtime.PlatformBase64.decode(encodedTransaction)
-  L303  var offset = 0
-  L304  val (sigCount, sigLenBytes) = TransactionMessage.decodeShortVec(bytes, offset)
-  L309  val sigs = mutableListOf<String>()
-  L311  val raw = bytes.copyOfRange(offset, offset + 64)
-  L315  val messageBytes = bytes.copyOfRange(offset, bytes.size)
-  L316  val message = TransactionMessage.deserialize(messageBytes)
-  L330  class VersionedTransaction private constructor(
-  L331  val message: TransactionMessage,
-  L337  val signatures: MutableList<String?> get() = _signatures
-  L339  fun sign(keypair: Keypair) {
-  L340  val compiled = message.toArtemisTransaction().compileMessage().serialize()
-  L341  val sig = keypair.sign(compiled)
-  L350  fun addSignature(signature: String) {
-  L358  fun serialize(): ByteArray {
-  L359  val messageBytes = message.serialize()
-  L360  val filled = _signatures.map { it ?: "" }
-  L361  val sigCountBytes = shortVecEncode(filled.size)
-  L362  val sigsBytes = ByteArray(filled.size * 64)
-  L365  val raw = com.selenus.artemis.runtime.Base58.decode(sig)
-  L382  fun calculateFee(lamportsPerSignature: Int): java.math.BigDecimal {
-  L383  val sigs = _signatures.size.coerceAtLeast(1)
-  L389  fun from(encodedTransaction: String): VersionedTransaction {
-  L390  val bytes = com.selenus.artemis.runtime.PlatformBase64.decode(encodedTransaction)
-  L391  var offset = 0
-  L392  val (sigCount, sigLenBytes) = TransactionMessage.decodeShortVec(bytes, offset)
-  L397  val sigs = mutableListOf<String?>()
-  L399  val raw = bytes.copyOfRange(offset, offset + 64)
-  L400  val isEmpty = raw.all { it == 0.toByte() }
-  L404  val messageBytes = bytes.copyOfRange(offset, bytes.size)
-  L418  data class AddressLookupTableAccount(
-  L419  val address: PublicKey,
-  L420  val addresses: List<PublicKey>
-  L425  val out = mutableListOf<Byte>()
-  L426  var v = value
-  L428  var elem = v and 0x7F
-  L442  var value = 0
-  L443  var shift = 0
-  L444  var read = 0
-  L449  val byte = bytes[offset + read].toInt() and 0xFF
+  L304  var offset = 0
+  L305  val (sigCount, sigLenBytes) = TransactionMessage.decodeShortVec(bytes, offset)
+  L310  val sigs = mutableListOf<String>()
+  L312  val raw = bytes.copyOfRange(offset, offset + 64)
+  L316  val messageBytes = bytes.copyOfRange(offset, bytes.size)
+  L317  val message = TransactionMessage.deserialize(messageBytes)
+  L330  val first = bytes[0].toInt() and 0xFF
+  L344  class VersionedTransaction private constructor(
+  L345  val message: TransactionMessage,
+  L351  val signatures: MutableList<String?> get() = _signatures
+  L353  fun sign(keypair: Keypair) {
+  L354  val compiled = message.toArtemisTransaction().compileMessage().serialize()
+  L355  val sig = keypair.sign(compiled)
+  L364  fun addSignature(signature: String) {
+  L372  fun serialize(): ByteArray {
+  L373  val messageBytes = message.serialize()
+  L374  val filled = _signatures.map { it ?: "" }
+  L375  val sigCountBytes = shortVecEncode(filled.size)
+  L376  val sigsBytes = ByteArray(filled.size * 64)
+  L379  val raw = com.selenus.artemis.runtime.Base58.decode(sig)
+  L396  fun calculateFee(lamportsPerSignature: Int): java.math.BigDecimal {
+  L397  val sigs = _signatures.size.coerceAtLeast(1)
+  L403  fun from(encodedTransaction: String): VersionedTransaction {
+  L404  val bytes = com.selenus.artemis.runtime.PlatformBase64.decode(encodedTransaction)
+  L406  var offset = 0
+  L407  val (sigCount, sigLenBytes) = TransactionMessage.decodeShortVec(bytes, offset)
+  L412  val sigs = mutableListOf<String?>()
+  L414  val raw = bytes.copyOfRange(offset, offset + 64)
+  L415  val isEmpty = raw.all { it == 0.toByte() }
+  L419  val messageBytes = bytes.copyOfRange(offset, bytes.size)
+  L433  data class AddressLookupTableAccount(
+  L434  val address: PublicKey,
+  L435  val addresses: List<PublicKey>
+  L440  val out = mutableListOf<Byte>()
+  L441  var v = value
+  L443  var elem = v and 0x7F
+  L457  var value = 0
+  L458  var shift = 0
+  L459  var read = 0
+  L464  val byte = bytes[offset + read].toInt() and 0xFF
 
 ## commonMain/kotlin/org/sol4k/api/ApiTypes.kt (package org.sol4k.api)
   L25  typealias Commitment = org.sol4k.Commitment
@@ -525,3 +526,11 @@
   L93  val bytes = original.serialize()
   L94  val restored = TransactionMessage.deserialize(bytes)
   L102  fun `Commitment value matches wire string`() {
+
+## jvmTest/kotlin/org/sol4k/TransactionVersionGuardTest.kt (package org.sol4k)
+  L14  class TransactionVersionGuardTest {
+  L17  val bytes = ByteArray(236)
+  L24  fun `Transaction from names the version it cannot read`() {
+  L25  val error = assertThrows(IllegalArgumentException::class.java) { Transaction.from(v1Bytes()) }
+  L30  fun `VersionedTransaction from names the version it cannot read`() {
+  L31  val error = assertThrows(IllegalArgumentException::class.java) { VersionedTransaction.from(v1Bytes()) }
