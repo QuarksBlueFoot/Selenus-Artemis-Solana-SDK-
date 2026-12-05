@@ -2,6 +2,7 @@ package xyz.selenus.artemis.devnet
 
 import com.selenus.artemis.rpc.JsonRpcClient
 import com.selenus.artemis.rpc.RpcApi
+import com.selenus.artemis.rpc.RpcClientConfig
 import com.selenus.artemis.runtime.Base58
 import com.selenus.artemis.runtime.Keypair
 import kotlinx.coroutines.delay
@@ -27,7 +28,13 @@ object DevnetWallet {
     val endpoint: String =
         System.getenv("ARTEMIS_DEVNET_RPC")?.takeIf { it.isNotBlank() } ?: "https://api.devnet.solana.com"
 
-    fun rpc(): RpcApi = RpcApi(JsonRpcClient(endpoint))
+    /**
+     * The public endpoint rate limits by the 10-second window, so a run of
+     * tests backs off for longer than an app would before giving up.
+     */
+    fun rpc(): RpcApi = RpcApi(
+        JsonRpcClient(endpoint, config = RpcClientConfig(maxAttempts = 6, baseBackoffMs = 1_000, maxBackoffMs = 10_000))
+    )
 
     fun load(): Keypair? {
         val path = System.getenv("ARTEMIS_DEVNET_KEYPAIR")?.takeIf { it.isNotBlank() }
