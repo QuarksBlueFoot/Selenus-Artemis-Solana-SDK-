@@ -4,6 +4,8 @@ import com.selenus.artemis.errors.ErrorMappers
 
 import com.selenus.artemis.compute.ComputeBudgetBuilder
 import com.selenus.artemis.vtx.TxBudgetAdvisor
+import com.selenus.artemis.vtx.WalletSigning
+import com.selenus.artemis.vtx.WireTransaction
 
 /**
  * SendPipeline
@@ -76,9 +78,13 @@ object SendPipeline {
 
         // Re-compile with compute instructions included.
         val legacy2 = compileLegacyMessage(blockhash, computeIxs)
-        val msgBytes = legacy2.serialize()
 
-        val signed = adapter.signMessage(msgBytes, SignTxRequest(purpose = "send"))
+        // Wallets sign transactions, not bare messages: hand over the unsigned
+        // transaction and accept either the signed transaction or the
+        // signature back, checked against the message before it is sent.
+        val unsigned = WireTransaction.fromMessage(legacy2.serialize())
+        val response = adapter.signMessage(unsigned.serialize(), SignTxRequest(purpose = "send"))
+        val signed = WalletSigning.accept(unsigned, response).serialize()
 
         // Simulation-first: catch errors before submitting to the cluster
         if (config.simulateFirst && simulateTransaction != null) {

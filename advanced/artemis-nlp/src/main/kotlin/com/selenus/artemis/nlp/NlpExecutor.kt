@@ -19,8 +19,9 @@ import com.selenus.artemis.programs.MemoProgram
 import com.selenus.artemis.programs.ProgramIds
 import com.selenus.artemis.wallet.WalletAdapter
 import com.selenus.artemis.wallet.SignTxRequest
+import com.selenus.artemis.vtx.WalletSigning
+import com.selenus.artemis.vtx.WireTransaction
 import kotlinx.coroutines.*
-import java.util.Base64
 
 // Wrapped SOL mint address
 private val WRAPPED_SOL_MINT = Pubkey.fromBase58("So11111111111111111111111111111111111111112")
@@ -81,13 +82,10 @@ class NlpExecutor(
             val instructions = buildInstructions(intent)
             val transaction = buildTransaction(instructions)
             
-            // Get the message bytes for simulation
-            val message = transaction.compileMessage()
-            val msgBytes = message.serialize()
-            val base64Msg = Base64.getEncoder().encodeToString(msgBytes)
-            
-            // Simulate with replaceRecentBlockhash=true to skip signature verification
-            val simResult = rpc.simulateTransaction(base64Msg, sigVerify = false, replaceRecentBlockhash = true)
+            // The node simulates a transaction, not a bare message: wrap it with
+            // empty signature slots and skip signature verification.
+            val unsigned = WireTransaction.fromMessage(transaction.compileMessage().serialize())
+            val simResult = rpc.simulateTransaction(unsigned.toBase64(), sigVerify = false, replaceRecentBlockhash = true)
             
             val value = simResult["value"]?.let { 
                 if (it is kotlinx.serialization.json.JsonNull) null 
@@ -571,23 +569,16 @@ class NlpExecutor(
         return tx
     }
     
+    /**
+     * Has the wallet sign [transaction]. The wallet is given the unsigned
+     * transaction, as MWA and Seed Vault expect, and may answer with the
+     * signed transaction or the bare signature; either is checked against
+     * the message before it is used.
+     */
     private suspend fun signTransaction(transaction: Transaction): ByteArray {
-        val message = transaction.compileMessage()
-        val messageBytes = message.serialize()
-        
-        val request = SignTxRequest(purpose = "NLP Transaction")
-        val signedMessage = wallet.signMessage(messageBytes, request)
-        
-        // The wallet returns the full signed transaction or just the signature
-        // For local signers, we need to construct the full transaction
-        return if (signedMessage.size == 64) {
-            // Just a signature - construct full signed tx
-            val sigCount = byteArrayOf(1)
-            sigCount + signedMessage + messageBytes
-        } else {
-            // Full signed transaction
-            signedMessage
-        }
+        val unsigned = WireTransaction.fromMessage(transaction.compileMessage().serialize())
+        val response = wallet.signMessage(unsigned.serialize(), SignTxRequest(purpose = "NLP Transaction"))
+        return WalletSigning.accept(unsigned, response).serialize()
     }
     
     private suspend fun submitTransaction(signedTx: ByteArray): String {
