@@ -1,5 +1,41 @@
 # Changelog
 
+## Unreleased
+
+v1 transactions, a safer send pipeline, and a round of correctness fixes.
+
+### Added
+
+- v1 transaction format (SIMD-0385): `MessageV1`, `TransactionV1`, `V1TransactionConfig` and `V1MessageCompiler` in `artemis-vtx`. Up to 4096 bytes and 64 accounts with no address lookup tables; priority fee, compute unit limit, loaded-accounts limit and heap size are carried in the message header.
+- `V1MessageCompiler` takes the same `Instruction` list as legacy and v0. ComputeBudget instructions in the list are moved into the header, and the compute unit and loaded-accounts limits are filled in when nothing sets them. v1 defaults both to zero, which fails any transaction that runs a program.
+- `WireTransaction`: one decoder for legacy, v0 and v1 bytes. Reads the fee payer, signers, instructions and compute budget the same way for every format, adds signatures by public key, and re-serializes the original message bytes so existing signatures stay valid.
+- `TransactionVersion` in `artemis-tx` for format detection, and `Message.deserialize` for legacy messages.
+- `ComputeBudgetSettings`: reads compute budget settings out of an instruction list and writes them back as instructions or as a v1 header.
+- `TxEngine` builds v1 with `TxConfig(version = TxVersion.V1)`. `TxVersion.AUTO` sends v0 when the transaction fits in 1232 bytes and v1 when it does not. For v1 the engine sizes the compute unit and loaded-accounts limits from the simulation.
+- `TxEngine.buildUnsigned` and `TxBuilder.buildUnsigned` return the transaction the pipeline would sign, without sending it.
+- `TxConfig.priorityFeeLamports`, `loadedAccountsDataSizeLimit`, `autoResourceLimits` and `resourceLimitMarginPercent`.
+- `TransactionSimulationResult.loadedAccountsDataSize`.
+- Seed Vault `TransactionValidator` and `TransactionIntentDecoder` read v1 messages and report the fee a v1 transaction states.
+
+### Changed
+
+- `TxEngine` no longer signs a replacement transaction unless the first one can no longer land. A dropped connection or RPC timeout resends the same signed bytes. A confirmation timeout returns `TxResult.ConfirmationFailed` with the signature to check. A replacement is built only when the node rejects the blockhash before accepting the transaction, or when the chain has passed the blockhash's last valid block height. A transaction that lands and fails on chain is reported as `TransactionExecutionException` and is not retried.
+- `getTransaction` and `getBlock` default to `maxSupportedTransactionVersion = 1`. With the old default of 0 a node answers error -32015 for any v1 transaction, and for any block containing one.
+- `BlockhashCache` defaults: refresh every 5 seconds, maximum age 10 seconds (were 30 and 60). A blockhash is valid for 150 blocks, which is about 30 seconds at current slot times.
+- `Transaction.from`, the web3-solana compat `Message.from` / `Transaction.from` and the sol4k compat `Transaction.from` / `VersionedTransaction.from` refuse versions they do not read and name the version in the error. They used to read a v1 transaction with the legacy or v0 layout.
+- `TxEngine` reports a v0 transaction over 1232 bytes as `TransactionTooLargeException` before simulating or sending it.
+
+### Fixed
+
+- `TxEngine` simulated by serializing a transaction that had no signatures yet, which threw, so the default pipeline with `simulate = true` could not complete. It now simulates the unsigned wire bytes.
+- `TxEngine.estimateFee` passed a transaction to `getFeeForMessage` and always returned null. It now passes the message.
+- `TxEngine` with a durable nonce placed compute budget instructions ahead of `AdvanceNonceAccount`. The advance instruction is now first, as the cluster requires.
+- Durable nonce: `advanceNonceInstruction` wrote a 1-byte instruction index where the System program expects 4 bytes, and `parseNonceAccount` read the authority and nonce from the wrong offsets.
+- `V0MessageCompiler` could order a readonly signer ahead of a writable signer, which the header counts then described incorrectly.
+- `AltPlanner` loaded an address twice when two selected lookup tables both contained it.
+- Program and sysvar ids that did not decode to 32 bytes or did not exist on chain: Memo v1, the RecentBlockhashes sysvar (in `SolanaPrograms`, `SystemProgram`, `TxEngine` and `DurableNonce`), the ComputeBudget id in `AdvancedTransactionBuilder`, Candy Guard, Bubblegum, MPL Core, and one Jito tip account. The invalid Memo v1 id made `SolanaPrograms` fail on first use.
+- `RpcEntityResolver` shipped a validator table whose entries were not real vote accounts. It now takes the table from the caller.
+
 ## 2.3.2 (2026-05-12)
 
 Final client compatibility sweep for the 2.3.x line.

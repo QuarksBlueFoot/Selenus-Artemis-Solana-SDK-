@@ -34,7 +34,8 @@ Typed JSON-RPC client with explicit commitment handling.
 
 ### artemis-tx / artemis-vtx
 Transaction and instruction layer:
-- legacy + v0 tx support
+- legacy, v0 and v1 tx support
+- one decoder (`WireTransaction`) for all three wire formats
 - ALT integration
 - signer abstraction
 - compute budget helpers

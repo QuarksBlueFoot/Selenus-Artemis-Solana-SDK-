@@ -50,6 +50,10 @@ Feature-by-feature status of Artemis against the Kotlin/Android Solana SDK ecosy
 |---|---|---|---|
 | Legacy transaction serialization | `artemis-tx` | Verified | internal round-trip plus web3.js byte fixtures |
 | Versioned transaction v0 | `artemis-vtx` | Verified | v0 parser/serializer fixtures, ALT coverage |
+| Transaction v1 (SIMD-0385) | `artemis-vtx` | Verified | `TransactionV1Test`: a transaction confirmed on mainnet is decoded, its signature verified and its bytes reproduced; a reference transfer is compiled and signed to identical bytes |
+| Format detection and decoding across legacy, v0 and v1 | `artemis-tx`, `artemis-vtx` | Verified | `WireTransactionTest` and `TransactionV1Test`, including rejection of unknown versions, v1 inside a signatures-first envelope, unknown config bits and trailing bytes |
+| v1 through the send pipeline | `artemis-vtx` | Verified against a scripted RPC | `TxEnginePipelineTest`. `V1LiveClusterTest` simulates on a real node when `ARTEMIS_LIVE_RPC_URL` is set; it is not part of CI |
+| Send pipeline retry safety | `artemis-vtx` | Verified against a scripted RPC | `TxEnginePipelineTest`: same-bytes resend, blockhash rejection, expiry by block height, on-chain failure, unknown outcome |
 | Address lookup tables | `artemis-vtx`, `artemis-programs` | Verified | create/extend/freeze/deactivate/close builders and v0 tests |
 | Account ordering parity | `artemis-tx`, `artemis-vtx` | Verified for committed fixtures | transaction parity notes and fixtures |
 | Compute budget | `artemis-compute`, `artemis-programs` | Verified | instruction builder tests |
@@ -124,3 +128,5 @@ Feature-by-feature status of Artemis against the Kotlin/Android Solana SDK ecosy
 - Artemis complements Solana Mobile Stack. It does not replace MWA, Seed Vault, Android wallet approval UX, device hardware custody, or platform services.
 - Seed Vault signing and real-wallet MWA behavior require Android devices or wallet apps. Local JVM/Android unit tests cover API shape, protocol serialization, and shim behavior, not every wallet vendor path.
 - Metaplex support is selected-flow support, not a full replacement for every Metaplex SDK surface.
+- v1 transactions are available through the native Artemis API. The `sol4k`, `web3-solana` and `solana-kmp` compat shims read and write legacy and v0 only, matching the upstream versions they mirror; they reject v1 input with a clear error.
+- A wallet has to support v1 to sign a v1 transaction. Artemis hands the wallet correctly laid out bytes; it cannot make a wallet that only knows legacy and v0 accept them. `TxVersion.V0` remains the default for that reason.

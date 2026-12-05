@@ -2,7 +2,7 @@
 
 Artemis is a mobile-first Kotlin Solana SDK that consolidates app-side Solana client dependencies.
 
-one Kotlin Multiplatform dependency graph. JSON-RPC, WebSocket subs with reconnect and replay, legacy + v0 transactions, MWA 2.1, Seed Vault, Token-2022, compressed NFTs with DAS failover, Solana Pay, Jupiter, Anchor, Actions. plus a real reliability layer wrapped around all of it.
+one Kotlin Multiplatform dependency graph. JSON-RPC, WebSocket subs with reconnect and replay, legacy + v0 + v1 transactions, MWA 2.1, Seed Vault, Token-2022, compressed NFTs with DAS failover, Solana Pay, Jupiter, Anchor, Actions. plus a real reliability layer wrapped around all of it.
 
 [![Maven Central](https://img.shields.io/maven-central/v/xyz.selenus/artemis-core?style=flat-square)](https://central.sonatype.com/search?q=xyz.selenus)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg?style=flat-square)](LICENSE)
@@ -21,7 +21,7 @@ Artemis is the client SDK layer above Solana Mobile Stack primitives. It does no
 
 * JSON-RPC client. 92 typed Solana methods, batch DSL, blockhash cache, endpoint pool, three-state circuit breaker (`Closed`/`Open`/`HalfOpen`) at [foundation/artemis-rpc/src/jvmMain/kotlin/com/selenus/artemis/rpc/CircuitBreaker.kt](foundation/artemis-rpc/src/jvmMain/kotlin/com/selenus/artemis/rpc/CircuitBreaker.kt). method surface at [foundation/artemis-rpc/src/commonMain/kotlin/com/selenus/artemis/rpc/RpcApi.kt](foundation/artemis-rpc/src/commonMain/kotlin/com/selenus/artemis/rpc/RpcApi.kt).
 * WebSocket realtime. auto-reconnect, deterministic resubscribe, heartbeat, polling fallback, typed `ConnectionState` StateFlow at [foundation/artemis-ws/src/commonMain/kotlin/com/selenus/artemis/ws/ConnectionState.kt](foundation/artemis-ws/src/commonMain/kotlin/com/selenus/artemis/ws/ConnectionState.kt).
-* Transaction engine. blockhash management, simulation, retry pipeline, durable nonce, priority fees, address lookup tables, v0 transactions. one entry point at [foundation/artemis-vtx/src/commonMain/kotlin/com/selenus/artemis/vtx/TxEngine.kt](foundation/artemis-vtx/src/commonMain/kotlin/com/selenus/artemis/vtx/TxEngine.kt).
+* Transaction engine. blockhash management, simulation, retry pipeline, durable nonce, priority fees, address lookup tables, v0 and v1 transactions. one entry point at [foundation/artemis-vtx/src/commonMain/kotlin/com/selenus/artemis/vtx/TxEngine.kt](foundation/artemis-vtx/src/commonMain/kotlin/com/selenus/artemis/vtx/TxEngine.kt).
 * Wallet abstraction. local keypair, raw signer, and adapter signing all collapse into one `WalletSession`. lifecycle handled by `WalletSessionManager` at [mobile/artemis-wallet/src/commonMain/kotlin/com/selenus/artemis/wallet/WalletSessionManager.kt](mobile/artemis-wallet/src/commonMain/kotlin/com/selenus/artemis/wallet/WalletSessionManager.kt).
 * Mobile Wallet Adapter 2.0 for Android. protocol implementation at [mobile/artemis-wallet-mwa-android/src/main/kotlin/com/selenus/artemis/wallet/mwa/protocol/](mobile/artemis-wallet-mwa-android/src/main/kotlin/com/selenus/artemis/wallet/mwa/protocol/) (P-256, AES-128-GCM, HKDF-SHA256, Base64Url, MWA RPC, MWA WebSocket server, Sign-In With Solana).
 * Saga Seed Vault for hardware-backed key custody at [mobile/artemis-seed-vault/](mobile/artemis-seed-vault/).
@@ -228,7 +228,46 @@ val result = engine.execute(
 )
 ```
 
-pipeline runs `prepare → simulate → sign → send → confirm`, refreshes the blockhash on retry, and emits `ArtemisEvent.Tx.Sent / Confirmed / Failed / Retrying` to the event bus on the way through. source at [TxEngine.kt](foundation/artemis-vtx/src/commonMain/kotlin/com/selenus/artemis/vtx/TxEngine.kt).
+pipeline runs `prepare → simulate → sign → send → confirm` and emits `ArtemisEvent.Tx.Sent / Confirmed / Failed / Retrying` to the event bus on the way through. source at [TxEngine.kt](foundation/artemis-vtx/src/commonMain/kotlin/com/selenus/artemis/vtx/TxEngine.kt).
+
+the pipeline will not sign the same action twice by accident. a dropped connection resends the same signed bytes. a confirmation timeout comes back as `TxResult.ConfirmationFailed` with the signature to check. a replacement with a new blockhash is only built once the first transaction can no longer land.
+
+### v1 transactions
+
+v1 (SIMD-0385) raises the size limit from 1232 to 4096 bytes and lists up to 64 accounts directly, so most transactions that needed an address lookup table no longer do. same instructions, one config field:
+
+```kotlin
+val result = engine.execute(
+    instructions = instructions,
+    signer       = keypair,
+    config       = TxConfig(version = TxVersion.V1, computeUnitPrice = 1000L)
+)
+```
+
+v1 has two sharp edges and the engine handles both. the compute unit limit and the loaded-accounts limit default to zero, which fails any transaction that runs a program, so the engine sizes them from the simulation. and ComputeBudget instructions are ignored for configuration but still charged, so they get moved into the header.
+
+`TxVersion.AUTO` sends v0 when the transaction fits and switches to v1 when it does not. the wallet has to support v1 to sign it, so `V0` stays the default.
+
+building or reading transactions without the engine:
+
+```kotlin
+// build and sign
+val tx = V1MessageCompiler.compileAndSign(
+    feePayer        = keypair,
+    recentBlockhash = blockhash,
+    instructions    = instructions
+)
+rpc.sendTransaction(tx.serialize())
+
+// read any format without knowing which one it is
+val wire = WireTransaction.decodeBase64(base64FromAnApi)
+wire.version          // LEGACY, V0 or V1
+wire.feePayer
+wire.missingSigners()
+val signed = wire.signedBy(listOf(keypair))   // message bytes are kept as they were
+```
+
+sources: [MessageV1.kt](foundation/artemis-vtx/src/commonMain/kotlin/com/selenus/artemis/vtx/MessageV1.kt), [V1MessageCompiler.kt](foundation/artemis-vtx/src/commonMain/kotlin/com/selenus/artemis/vtx/V1MessageCompiler.kt), [WireTransaction.kt](foundation/artemis-vtx/src/commonMain/kotlin/com/selenus/artemis/vtx/WireTransaction.kt). the codec is checked against a transaction confirmed on mainnet in [TransactionV1Test.kt](foundation/artemis-vtx/src/commonTest/kotlin/com/selenus/artemis/vtx/TransactionV1Test.kt).
 
 ## Module rings
 
@@ -260,7 +299,7 @@ full ring map and dep rules are in [docs/ARCHITECTURE_OVERVIEW.md](docs/ARCHITEC
 | `artemis-rpc` | 92 Solana JSON-RPC methods, typed result wrappers, batch DSL via `BatchRequestBuilder`, `BlockhashCache`, endpoint pool, three-state `CircuitBreaker`. |
 | `artemis-ws` | `SolanaWsClient` (auto-reconnect, deterministic resubscribe, heartbeat, polling fallback), `RealtimeEngine` (typed account/signature/program subscriptions), `ConnectionState` StateFlow. |
 | `artemis-tx` | Legacy transaction construction, serialization, signing, durable nonce. |
-| `artemis-vtx` | v0 versioned transactions, address lookup tables, `TxEngine` pipeline, retry policy, dynamic priority fee, ALT planner. |
+| `artemis-vtx` | v0 and v1 transactions, `WireTransaction` decoder for every format, address lookup tables, `TxEngine` pipeline, retry policy, dynamic priority fee, ALT planner. |
 | `artemis-programs` | System (12 instruction builders), Token (10 builders), Associated Token, Compute Budget, Stake (5 builders). |
 | `artemis-errors` | Structured Solana error types, on-chain error decoding. |
 | `artemis-logging` | Lightweight structured logging. |
@@ -364,7 +403,8 @@ these are why this SDK is meant for production mobile work, not just a wrapper a
 
 | Feature | Where | What it does |
 |---------|-------|--------------|
-| Blockhash cache | [BlockhashCache.kt](foundation/artemis-rpc/src/commonMain/kotlin/com/selenus/artemis/rpc/BlockhashCache.kt) | TTL-based blockhash cache, refresh on retry, expiration check before use |
+| Blockhash cache | [BlockhashCache.kt](foundation/artemis-rpc/src/commonMain/kotlin/com/selenus/artemis/rpc/BlockhashCache.kt) | TTL-based blockhash cache tuned for a ~30 second blockhash lifetime, refresh on retry, expiration check by block height |
+| No accidental double send | [TxEngine.kt](foundation/artemis-vtx/src/commonMain/kotlin/com/selenus/artemis/vtx/TxEngine.kt) | Resends identical signed bytes on transport errors, re-signs only after the blockhash is rejected or has expired, reports an unknown outcome as `ConfirmationFailed` |
 | Retry pipeline | [RetryPipeline.kt](foundation/artemis-tx/src/commonMain/kotlin/com/selenus/artemis/tx/RetryPipeline.kt) | Exponential backoff with jitter, retry on RPC failure, retry on blockhash expired, classified errors |
 | WS reconnect + replay | [SolanaWsClient.kt](foundation/artemis-ws/src/jvmMain/kotlin/com/selenus/artemis/ws/SolanaWsClient.kt), [RealtimeEngine.kt](foundation/artemis-ws/src/jvmMain/kotlin/com/selenus/artemis/ws/RealtimeEngine.kt) | Auto-reconnect, deterministic resubscribe order, heartbeat, polling fallback, endpoint rotation |
 | Connection state machine | [ConnectionState.kt](foundation/artemis-ws/src/commonMain/kotlin/com/selenus/artemis/ws/ConnectionState.kt) | Typed `Idle / Connecting / Connected / Reconnecting / Closed` with monotonic epoch counter, surfaced as `StateFlow` |
