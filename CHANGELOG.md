@@ -16,6 +16,13 @@ v1 transactions, a safer send pipeline, and a round of correctness fixes.
 - `TxConfig.priorityFeeLamports`, `loadedAccountsDataSizeLimit`, `autoResourceLimits` and `resourceLimitMarginPercent`.
 - `TransactionSimulationResult.loadedAccountsDataSize`.
 - Seed Vault `TransactionValidator` and `TransactionIntentDecoder` read v1 messages and report the fee a v1 transaction states.
+- Instruction plans: `InstructionPlan` describes what runs in order, in any order, atomically, or as data written in chunks; `TransactionPlanner` (from `TxEngine.planner`) splits it into the fewest transactions that fit, sizing each candidate with the engine's own compiler, compute budget, nonce and lookup tables; `TxEngine.execute(plan, ...)` sends it, waiting for each step of a sequence and sending parallel branches together. v1 holds what v0 splits: 10 KB of chunked writes take 3 v1 transactions and 10 v0 ones.
+- `TxEngine.prepare` runs every stage before signing (blockhash, format, simulation, v1 limit sizing) and returns the unsigned transaction, for wallets that sign and send themselves.
+- `WalletSigning` accepts what a wallet hands back for a transaction, the signed transaction or a bare signature, and verifies it against the message before use.
+- `WalletSession` sends through the wallet with `sign_and_send_transactions` when the adapter supports it, as MWA 2 recommends: the engine prepares and simulates, the wallet signs and submits with `minContextSlot`, and the outcome is confirmed by signature. `fromAdapter(adapter, engine, sendThroughWallet = false)` keeps signing only.
+- Jito block engine client: `sendBundle`, `sendTransaction` (with `bundleOnly`), `getTipAccounts`, `getInflightBundleStatuses` and `getBundleStatuses`; `JitoTips` builds and reads tips; `landBundle` raises the tip on each attempt and only rebuilds once the previous attempt can no longer land. `OkHttpTransport` for JVM and Android.
+- `Ecvrf` (RFC 9381 ECVRF-EDWARDS25519-SHA512-TAI, checked against the RFC's vectors) and edwards25519 arithmetic in `artemis-privacy`; the gaming VRF runs on it.
+- Devnet suites: `DevnetClusterTests` checks v1 encoding, measured limits, token programs, planning and fees by simulation and spends nothing (`ARTEMIS_DEVNET_LIVE=1`); `DevnetTransactionTests` sends real transactions from a funded key (`ARTEMIS_DEVNET_KEYPAIR` or `DEVNET_WALLET_SEED`); `JitoBlockEngineTests` makes read-only calls to the block engine (`ARTEMIS_JITO_LIVE=1`).
 
 ### Changed
 
@@ -27,6 +34,9 @@ v1 transactions, a safer send pipeline, and a round of correctness fixes.
 
 ### Fixed
 
+- `JitoBundleClient` never contacted the block engine: submission always reported success with an invented slot, simulation always passed, and status came from a local map. It now uses the block engine's API, and refuses a bundle that pays no tip, which the block engine would drop without an error.
+- `artemis-privacy` and `artemis-gaming` cryptography was built from hashes and XOR, and verification only checked lengths. Ring signatures (now bLSAG), Pedersen commitments and range proofs, stealth addresses, memo key agreement, the VRF, game state signature and Merkle proofs are now real constructions. Proof types that cannot be checked are rejected instead of accepted. `RandomBeacon.nextInt` returned only 0 or 1.
+- Seed Vault and the local signer signed a transaction's wire bytes instead of its message, so the signatures were invalid. `SendPipeline` and `NlpExecutor` handed wallets bare message bytes, which MWA and Seed Vault refuse, and the NLP executor assumed one signer and never checked the signature it got back. NLP simulation sent a message where the node expects a transaction.
 - `TxEngine` simulated by serializing a transaction that had no signatures yet, which threw, so the default pipeline with `simulate = true` could not complete. It now simulates the unsigned wire bytes.
 - `TxEngine.estimateFee` passed a transaction to `getFeeForMessage` and always returned null. It now passes the message.
 - `TxEngine` with a durable nonce placed compute budget instructions ahead of `AdvanceNonceAccount`. The advance instruction is now first, as the cluster requires.

@@ -52,7 +52,10 @@ Feature-by-feature status of Artemis against the Kotlin/Android Solana SDK ecosy
 | Versioned transaction v0 | `artemis-vtx` | Verified | v0 parser/serializer fixtures, ALT coverage |
 | Transaction v1 (SIMD-0385) | `artemis-vtx` | Verified | `TransactionV1Test`: a transaction confirmed on mainnet is decoded, its signature verified and its bytes reproduced; a reference transfer is compiled and signed to identical bytes |
 | Format detection and decoding across legacy, v0 and v1 | `artemis-tx`, `artemis-vtx` | Verified | `WireTransactionTest` and `TransactionV1Test`, including rejection of unknown versions, v1 inside a signatures-first envelope, unknown config bits and trailing bytes |
-| v1 through the send pipeline | `artemis-vtx` | Verified against a scripted RPC | `TxEnginePipelineTest`. `V1LiveClusterTest` simulates on a real node when `ARTEMIS_LIVE_RPC_URL` is set; it is not part of CI |
+| v1 through the send pipeline | `artemis-vtx` | Verified against a scripted RPC and devnet | `TxEnginePipelineTest`; `DevnetClusterTests` simulates v1 transfers, SPL Token and Token-2022 flows and AUTO on devnet with no funds; `DevnetTransactionTests` sends them from a funded key |
+| Instruction plans (kit `instructionPlans` parity) | `artemis-vtx` | Verified against a scripted RPC and devnet | `TransactionPlannerTest`; `DevnetClusterTests` plans a 9000-byte write into three full v1 transactions |
+| Prepare for a wallet that sends (`TxEngine.prepare`) | `artemis-vtx` | Verified | `TxEnginePipelineTest`, devnet dry runs |
+| Jito bundles and block engine sends | `artemis-compute` | Verified against a scripted block engine; read-only live calls | `JitoBundleClientTest`; `JitoBlockEngineTests` (`ARTEMIS_JITO_LIVE=1`) |
 | Send pipeline retry safety | `artemis-vtx` | Verified against a scripted RPC | `TxEnginePipelineTest`: same-bytes resend, blockhash rejection, expiry by block height, on-chain failure, unknown outcome |
 | Address lookup tables | `artemis-vtx`, `artemis-programs` | Verified | create/extend/freeze/deactivate/close builders and v0 tests |
 | Account ordering parity | `artemis-tx`, `artemis-vtx` | Verified for committed fixtures | transaction parity notes and fixtures |
@@ -79,6 +82,8 @@ Feature-by-feature status of Artemis against the Kotlin/Android Solana SDK ecosy
 | MWA 2.1.0 client API shape | `artemis-mwa-compat`, `artemis-mwa-clientlib-compat`, `artemis-mwa-common-compat` | Verified | 2.1.0 metadata, tests, API snapshots |
 | `transact(sender, signInPayload, block)` high-level flow | `artemis-mwa-compat` | Verified | source surface and behavior tests |
 | MWA sign messages / sign transactions / sign and send | `artemis-wallet-mwa-android`, compat modules | Verified | MWA tests and batch result tests |
+| Wallet responses checked before use (signed transaction or bare signature) | `artemis-vtx` `WalletSigning`, `artemis-wallet`, `artemis-seed-vault` | Verified | `WalletSigningTest`, `SeedVaultPayloadsTest`, `SendPipelineSigningTest` |
+| `WalletSession` sends through MWA 2 sign_and_send_transactions | `artemis-wallet` | Verified against a scripted RPC | `WalletSessionSignAndSendTest` |
 | Sign-In With Solana payload/result | `artemis-wallet-mwa-android`, compat modules | Verified | SIWS tests, result byte-preservation tests |
 | Persisted session secret for process death reauthorize | `artemis-wallet-mwa-android` | Verified | session secret store tests and `ArtemisMobile.create` install path |
 | MWA migration sample build | `samples/mwa-compat-migration` | Verified | opt-in Android sample builds with upstream-import compat, native Artemis, and mixed transaction-building flows |
