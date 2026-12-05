@@ -88,6 +88,10 @@ object AltPlanner {
     val lookups = mutableListOf<AddressTableLookup>()
     val loadedWritable = mutableListOf<Pubkey>()
     val loadedReadonly = mutableListOf<Pubkey>()
+    // An address present in two selected tables is loaded from the first
+    // only. Loading it twice puts a duplicate key in the message, which the
+    // cluster rejects.
+    val claimed = mutableSetOf<Pubkey>()
 
     for (t in selected) {
       // indexes must be u8
@@ -97,6 +101,7 @@ object AltPlanner {
       for ((idx, key) in t.addresses.withIndex()) {
         if (idx > 255) break
         if (!writableSet.contains(key) && !readonlySet.contains(key)) continue
+        if (!claimed.add(key)) continue
 
         if (writableSet.contains(key)) {
           writableIdxs.add(idx.toByte())

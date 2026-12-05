@@ -71,16 +71,21 @@ object V0MessageCompiler {
     // 2) unsigned writable
     // 3) unsigned readonly
     // 4) program ids (readonly)
+    // Writable signers must precede readonly signers: the header only says
+    // how many trailing signers are readonly, so a writable signer listed
+    // after a readonly one would be loaded readonly. First-seen order is
+    // kept within each group, and the payer is always writable and first.
+    fun isWritableSigner(key: Pubkey): Boolean =
+      key == payerKey || allMetas.any { it.pubkey == key && it.isWritable }
     val staticKeys = mutableListOf<Pubkey>()
-    staticKeys.addAll(signerKeys.toList())
+    staticKeys.addAll(signerKeys.filter { isWritableSigner(it) })
+    staticKeys.addAll(signerKeys.filterNot { isWritableSigner(it) })
     for (k in unsignedWritable) if (!staticKeys.contains(k)) staticKeys.add(k)
     for (k in unsignedReadonly) if (!staticKeys.contains(k)) staticKeys.add(k)
     for (pid in programIds) if (!staticKeys.contains(pid) && !loadedSet.contains(pid)) staticKeys.add(pid)
 
     // Header counts
-    val writableSignerCount = signerKeys.count { sk ->
-      sk == payerKey || allMetas.any { it.pubkey == sk && it.isWritable }
-    }
+    val writableSignerCount = signerKeys.count { isWritableSigner(it) }
     val readonlySigned = signerKeys.size - writableSignerCount
 
     // Unsigned readonly count includes program ids and readonly unsigned keys

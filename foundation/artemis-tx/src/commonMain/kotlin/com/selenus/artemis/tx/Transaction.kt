@@ -145,8 +145,19 @@ class Transaction(
     fun from(bytes: ByteArray): Transaction {
       var offset = 0
 
+      // A v1 transaction starts with its message (0x81), not a signature
+      // count. Read as a compact-u16 that byte would be the first half of a
+      // huge length, so reject it here with a pointer to the right decoder.
+      require(bytes.isNotEmpty()) { "Transaction is empty" }
+      if (bytes[0].toInt() and 0x80 != 0) {
+        throw IllegalArgumentException(
+          "Versioned transaction (v${bytes[0].toInt() and 0x7F}); this decoder reads legacy transactions only"
+        )
+      }
+
       val (numSigs, sigLenBytes) = ShortVec.decodeLen(bytes)
       offset += sigLenBytes
+      require(offset + numSigs * 64 < bytes.size) { "Transaction is truncated in signatures" }
       
       val rawSignatures = ArrayList<ByteArray>()
       for (i in 0 until numSigs) {
