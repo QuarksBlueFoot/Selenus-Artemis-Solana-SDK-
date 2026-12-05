@@ -2,13 +2,18 @@ package com.selenus.artemis.vtx
 
 import com.selenus.artemis.core.ArtemisEvent
 import com.selenus.artemis.core.ArtemisEventBus
-import com.selenus.artemis.rpc.RpcApi
 import com.selenus.artemis.rpc.BlockhashCache
+import com.selenus.artemis.rpc.RpcApi
+import com.selenus.artemis.rpc.RpcHttpException
 import com.selenus.artemis.rpc.TransactionSimulationResult
+import com.selenus.artemis.runtime.Base58
+import com.selenus.artemis.runtime.PlatformBase64
 import com.selenus.artemis.runtime.Pubkey
 import com.selenus.artemis.runtime.Signer
 import com.selenus.artemis.tx.AccountMeta
 import com.selenus.artemis.tx.Instruction
+import com.selenus.artemis.tx.TransactionVersion
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /**
@@ -31,6 +36,17 @@ import kotlinx.coroutines.delay
  * // Direct execution
  * val result = engine.execute(listOf(ix), signer, feePayer.publicKey)
  * ```
+ *
+ * The transaction format is chosen with [TxConfig.version]. With
+ * [TxVersion.V1] the engine sizes the compute unit and loaded-accounts
+ * limits from the simulation, which v1 requires and legacy formats did not:
+ *
+ * ```kotlin
+ * engine.builder()
+ *     .add(instructions)
+ *     .config { version = TxVersion.V1; computeUnitPrice = 5_000 }
+ *     .send(signer)
+ * ```
  */
 class TxEngine(
     val rpc: RpcApi,
@@ -41,7 +57,7 @@ class TxEngine(
     /**
      * Create a fluent transaction builder.
      */
-    fun builder(): TxBuilder = TxBuilder(this)
+    fun builder(): TxBuilder = TxBuilder(this, defaultConfig)
 
     /**
      * Execute a transaction through the full pipeline.
@@ -79,9 +95,12 @@ class TxEngine(
      * Used by WalletSession when the signing source is a WalletAdapter (MWA, Seed Vault)
      * where signing is suspend-based rather than synchronous.
      *
-     * The callback receives the serialized unsigned transaction bytes (with zero-filled
-     * signature slots) and must return the fully signed serialized transaction bytes.
-     * This matches the MWA sign_transactions and Seed Vault signTransactions protocols.
+     * The callback receives the serialized unsigned transaction, with one
+     * zero-filled 64-byte slot per required signature, in the layout of its
+     * format: slots before the message for v0, after it for v1. It returns
+     * either the signed transaction bytes or just the fee payer's 64-byte
+     * signature. This matches the MWA sign_transactions and Seed Vault
+     * signTransactions protocols.
      *
      * @param instructions Transaction instructions
      * @param feePayer Fee payer's public key
@@ -108,13 +127,37 @@ class TxEngine(
     }
 
     /**
+     * Build the unsigned transaction the pipeline would send, without
+     * simulating, signing or sending it. Useful to inspect the format the
+     * engine picks, the size, or to hand the bytes to a signer yourself.
+     */
+    suspend fun buildUnsigned(
+        instructions: List<Instruction>,
+        feePayer: Pubkey,
+        config: TxConfig = defaultConfig,
+        lookupTables: List<AddressLookupTableAccount> = emptyList()
+    ): WireTransaction {
+        val ctx = TxContext(
+            instructions = instructions,
+            signers = emptyList(),
+            feePayer = feePayer,
+            config = config,
+            lookupTables = lookupTables
+        )
+        TxPipeline(this).prepare(ctx)
+        return ctx.requireTransaction()
+    }
+
+    /**
      * Get a fresh blockhash, using cache if available.
      */
-    internal suspend fun getBlockhash(commitment: String = "finalized"): String {
+    internal suspend fun getBlockhash(commitment: String = "finalized", forceRefresh: Boolean = false): Lifetime {
         blockhashCache?.let { cache ->
-            return cache.getBlockhash()
+            val entry = if (forceRefresh) cache.refresh() else cache.get()
+            return Lifetime(entry.blockhash, entry.lastValidBlockHeight)
         }
-        return rpc.getLatestBlockhash(commitment).blockhash
+        val latest = rpc.getLatestBlockhash(commitment)
+        return Lifetime(latest.blockhash, latest.lastValidBlockHeight)
     }
 
     /**
@@ -145,26 +188,20 @@ class TxEngine(
     /**
      * Estimate the fee for a set of instructions.
      *
-     * Builds a temporary transaction message, then calls getFeeForMessage.
+     * Builds the message the pipeline would build, then calls getFeeForMessage.
      * Returns the fee in lamports, or null if estimation fails.
      */
     suspend fun estimateFee(
         instructions: List<Instruction>,
         feePayer: Pubkey,
-        commitment: String = "processed"
+        commitment: String = "processed",
+        config: TxConfig = defaultConfig
     ): Long? {
         return try {
-            val blockhash = getBlockhash(commitment)
-            val builder = VersionedTransactionBuilder(
-                object : Signer {
-                    override val publicKey: Pubkey = feePayer
-                    override fun sign(message: ByteArray): ByteArray = ByteArray(64)
-                },
-                blockhash
-            ).addInstructions(instructions)
-            val tx = builder.build()
-            val base64 = tx.toBase64()
-            rpc.getFeeForMessage(base64, commitment)
+            val unsigned = buildUnsigned(instructions, feePayer, config.copy(commitment = commitment))
+            rpc.getFeeForMessage(PlatformBase64.encode(unsigned.messageBytes), commitment)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Throwable) {
             null
         }
@@ -182,10 +219,44 @@ class TxEngine(
             if (fees.isEmpty()) return 0L
             val sorted = fees.map { it.prioritizationFee }.sorted()
             sorted[sorted.size / 2] // median
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Throwable) {
             0L
         }
     }
+
+    /** A blockhash and the last block height at which it is still accepted. */
+    internal data class Lifetime(val blockhash: String, val lastValidBlockHeight: Long?)
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// TxVersion - Which transaction format the engine builds
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/**
+ * Transaction format built by [TxEngine].
+ */
+enum class TxVersion {
+    /**
+     * Versioned v0 transaction: 1232 bytes, address lookup tables supported.
+     * The default, and what every wallet signs today.
+     */
+    V0,
+
+    /**
+     * v1 transaction: 4096 bytes, up to 64 accounts listed directly, no
+     * lookup tables, compute budget in the header. The wallet or signer
+     * must support v1.
+     */
+    V1,
+
+    /**
+     * v0 when the transaction fits in a v0 packet, otherwise v1. Lets a
+     * transaction that outgrows 1232 bytes go through without the caller
+     * first creating and warming up a lookup table.
+     */
+    AUTO
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -211,13 +282,13 @@ data class TxConfig(
     val requireSimulationSuccess: Boolean = true,
     /** If true, wait for transaction confirmation after send. */
     val awaitConfirmation: Boolean = false,
-    /** Number of retries on blockhash expiry or RPC failures. */
+    /** Number of times the transaction may be rebuilt and sent again after a blockhash expiry or an RPC failure before anything was sent. */
     val retries: Int = 2,
     /** Skip RPC preflight checks (faster but less safe). */
     val skipPreflight: Boolean = false,
-    /** Compute unit limit (null = don't set). */
+    /** Compute unit limit (null = don't set; for v1 it is then sized from the simulation). */
     val computeUnitLimit: Int? = null,
-    /** Priority fee in micro-lamports (null = don't set). */
+    /** Priority fee in micro-lamports per compute unit (null = don't set). */
     val computeUnitPrice: Long? = null,
     /** Commitment level for blockhash. */
     val commitment: String = "finalized",
@@ -227,12 +298,33 @@ data class TxConfig(
     val confirmSleepMs: Long = 500,
     /**
      * Durable nonce account pubkey. When set, the pipeline uses the nonce value
-     * as the blockhash and prepends an AdvanceNonceAccount instruction.
-     * This makes transactions survive past the normal ~60s blockhash window.
+     * as the blockhash and puts an AdvanceNonceAccount instruction first.
+     * This makes transactions survive past the normal blockhash window of about 30 seconds.
      */
     val durableNonce: Pubkey? = null,
     /** Authority for the durable nonce account (required if durableNonce is set). */
-    val nonceAuthority: Pubkey? = null
+    val nonceAuthority: Pubkey? = null,
+    /** Transaction format to build. */
+    val version: TxVersion = TxVersion.V0,
+    /**
+     * Total priority fee in lamports. This is how v1 states its fee; when
+     * set it takes precedence over [computeUnitPrice]. For v0 it is turned
+     * into a price using [computeUnitLimit], so it needs that to be set.
+     */
+    val priorityFeeLamports: Long? = null,
+    /** Maximum bytes of account data the transaction may load (null = don't set; for v1 it is then sized from the simulation). */
+    val loadedAccountsDataSizeLimit: Int? = null,
+    /**
+     * For v1, size any limit the caller did not set from what the
+     * simulation measured, plus [resourceLimitMarginPercent]. Needs
+     * [simulate]; without it the legacy-equivalent defaults are used.
+     */
+    val autoResourceLimits: Boolean = true,
+    /**
+     * Headroom added on top of measured resource usage, in percent. The
+     * loaded-accounts limit always gets at least 10 KiB of room as well.
+     */
+    val resourceLimitMarginPercent: Int = 10
 )
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -248,19 +340,28 @@ internal data class TxContext(
     val externalSign: (suspend (ByteArray) -> ByteArray)? = null,
 
     var blockhash: String? = null,
-    var transaction: VersionedTransaction? = null,
+    var lastValidBlockHeight: Long? = null,
+    var transaction: WireTransaction? = null,
     var txBase64: String? = null,
     var signature: String? = null,
     var simulationResult: TransactionSimulationResult? = null,
     var logs: List<String>? = null,
     var confirmed: Boolean = false,
-    var attempts: Int = 0
+    var attempts: Int = 0,
+    /** True once the signed bytes may have reached the cluster in the current attempt. */
+    var submitted: Boolean = false,
+    /** Ask for a blockhash that is not served from the cache on the next prepare. */
+    var needsFreshBlockhash: Boolean = false,
+    /** Instructions as compiled: nonce advance first, compute budget instructions lifted out. */
+    var body: List<Instruction> = emptyList(),
+    /** Compute budget asked for by the config and by inline instructions, config first. */
+    var requestedBudget: ComputeBudgetSettings = ComputeBudgetSettings()
 ) {
     /** Pipeline-stage accessors that throw a descriptive error if invoked
      *  out of order, rather than producing an opaque NPE from `!!`. */
     fun requireBlockhash(): String = blockhash
         ?: throw IllegalStateException("TxContext.blockhash not set; prepare() must run before sign()")
-    fun requireTransaction(): VersionedTransaction = transaction
+    fun requireTransaction(): WireTransaction = transaction
         ?: throw IllegalStateException("TxContext.transaction not built; prepare() must run before sign()/send()")
     fun requireTxBase64(): String = txBase64
         ?: throw IllegalStateException("TxContext.txBase64 not set; sign() must run before send()")
@@ -285,11 +386,13 @@ internal data class TxContext(
  * ```
  */
 sealed class TxResult {
-    /** Transaction confirmed successfully. */
+    /** Transaction sent, and confirmed if confirmation was requested. */
     data class Success(
         val signature: String,
         val attempts: Int,
-        val simulationLogs: List<String>? = null
+        val simulationLogs: List<String>? = null,
+        /** Format the transaction was sent in. */
+        val version: TransactionVersion? = null
     ) : TxResult()
 
     /** Pre-send simulation detected an error. Transaction was NOT sent. */
@@ -299,13 +402,22 @@ sealed class TxResult {
         val unitsConsumed: Long? = null
     ) : TxResult()
 
-    /** Transaction send failed after all retries. */
+    /**
+     * The transaction did not go through. [error] says why:
+     * a [TransactionExecutionException] means it landed and failed on chain,
+     * a [BlockhashExpiredException] means it expired without landing, and
+     * an [UnconfirmedSendException] means the RPC never acknowledged it.
+     */
     data class SendFailed(
         val error: Throwable,
         val attempts: Int
     ) : TxResult()
 
-    /** Transaction sent but confirmation timed out or failed. */
+    /**
+     * Transaction sent but its outcome is not known yet. It may still land
+     * until its blockhash expires, so check [signature] before sending the
+     * same action again.
+     */
     data class ConfirmationFailed(
         val signature: String,
         val attempts: Int
@@ -322,17 +434,44 @@ sealed class TxResult {
     }
 }
 
+/** The transaction was included in a block and its execution failed. Fees were charged. */
+class TransactionExecutionException(val signature: String, val err: String) :
+    RuntimeException("Transaction $signature failed on chain: $err")
+
+/** The blockhash expired before the transaction landed. It can no longer land. */
+class BlockhashExpiredException(val signature: String) :
+    RuntimeException("Transaction $signature expired before it was confirmed")
+
+/**
+ * The RPC did not acknowledge the send, so whether the transaction reached
+ * the cluster is unknown. [signature] identifies it if it did.
+ */
+class UnconfirmedSendException(val signature: String?, cause: Throwable?) :
+    RuntimeException("Could not confirm that transaction ${signature ?: "(unsigned)"} was accepted by the RPC", cause)
+
+/** The compiled transaction is larger than its format allows. */
+class TransactionTooLargeException(message: String) : IllegalArgumentException(message)
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // TxPipeline - Staged execution pipeline
 // ═══════════════════════════════════════════════════════════════════════════════
 
 internal class TxPipeline(private val engine: TxEngine) {
 
+    private sealed class Confirmation {
+        class Confirmed(val slot: Long?) : Confirmation()
+        class Failed(val err: String) : Confirmation()
+        object Expired : Confirmation()
+        object Unknown : Confirmation()
+    }
+
     suspend fun run(ctx: TxContext): TxResult {
         var lastError: Throwable? = null
 
         for (attempt in 1..ctx.config.retries + 1) {
             ctx.attempts = attempt
+            ctx.submitted = false
+            ctx.signature = null
             try {
                 prepare(ctx)
                 if (ctx.config.simulate) {
@@ -346,97 +485,247 @@ internal class TxPipeline(private val engine: TxEngine) {
                         )
                         return simResult
                     }
+                    applyMeasuredLimits(ctx)
                 }
                 sign(ctx)
                 send(ctx)
-                ArtemisEventBus.emit(ArtemisEvent.Tx.Sent(signature = ctx.requireSignature()))
+                val signature = ctx.requireSignature()
+                ArtemisEventBus.emit(ArtemisEvent.Tx.Sent(signature = signature))
+
                 if (ctx.config.awaitConfirmation) {
-                    confirm(ctx)
-                    ArtemisEventBus.emit(ArtemisEvent.Tx.Confirmed(signature = ctx.requireSignature()))
+                    when (val outcome = confirm(ctx)) {
+                        is Confirmation.Confirmed -> {
+                            ctx.confirmed = true
+                            ArtemisEventBus.emit(ArtemisEvent.Tx.Confirmed(signature = signature, slot = outcome.slot))
+                        }
+                        is Confirmation.Failed ->
+                            return fail(ctx, TransactionExecutionException(signature, outcome.err))
+                        Confirmation.Expired -> {
+                            // The blockhash is past its last valid height, so this
+                            // transaction can never land. Only now is it safe to
+                            // build and sign a replacement.
+                            lastError = BlockhashExpiredException(signature)
+                            if (attempt <= ctx.config.retries) {
+                                emitRetrying(ctx, attempt, lastError)
+                                ctx.needsFreshBlockhash = true
+                                continue
+                            }
+                            break
+                        }
+                        Confirmation.Unknown -> {
+                            ArtemisEventBus.emit(
+                                ArtemisEvent.Tx.Failed(signature = signature, message = "confirmation timed out")
+                            )
+                            return TxResult.ConfirmationFailed(signature = signature, attempts = attempt)
+                        }
+                    }
                 }
                 return TxResult.Success(
-                    signature = ctx.requireSignature(),
+                    signature = signature,
                     attempts = attempt,
-                    simulationLogs = ctx.logs
+                    simulationLogs = ctx.logs,
+                    version = ctx.transaction?.version
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 lastError = e
+                if (ctx.submitted) {
+                    // Something failed after the bytes may have reached the
+                    // cluster. Re-signing with a new blockhash here could run
+                    // the same action twice, so stop and report what we know.
+                    val signature = ctx.signature
+                    return if (signature != null && e !is UnconfirmedSendException) {
+                        TxResult.ConfirmationFailed(signature = signature, attempts = attempt)
+                    } else {
+                        fail(ctx, e)
+                    }
+                }
                 if (attempt <= ctx.config.retries && isRetryable(e)) {
-                    ArtemisEventBus.emit(
-                        ArtemisEvent.Tx.Retrying(
-                            signature = ctx.signature,
-                            attempt = attempt,
-                            reason = e.message ?: e::class.simpleName ?: "unknown"
-                        )
-                    )
-                    delay(300L * attempt)
+                    if (isBlockhashRejection(e)) ctx.needsFreshBlockhash = true
+                    emitRetrying(ctx, attempt, e)
+                    delay(RETRY_BACKOFF_MS * attempt)
                     continue
                 }
                 break
             }
         }
 
+        return fail(ctx, lastError ?: RuntimeException("Transaction failed"))
+    }
+
+    private suspend fun fail(ctx: TxContext, error: Throwable): TxResult {
         ArtemisEventBus.emit(
             ArtemisEvent.Tx.Failed(
                 signature = ctx.signature,
-                message = lastError?.message ?: "transaction failed"
+                message = error.message ?: "transaction failed"
             )
         )
-        return TxResult.SendFailed(
-            error = lastError ?: RuntimeException("Transaction failed"),
-            attempts = ctx.attempts
+        return TxResult.SendFailed(error = error, attempts = ctx.attempts)
+    }
+
+    private suspend fun emitRetrying(ctx: TxContext, attempt: Int, error: Throwable) {
+        ArtemisEventBus.emit(
+            ArtemisEvent.Tx.Retrying(
+                signature = ctx.signature,
+                attempt = attempt,
+                reason = error.message ?: error::class.simpleName ?: "unknown"
+            )
         )
     }
 
-    private suspend fun prepare(ctx: TxContext) {
-        val allInstructions = mutableListOf<Instruction>()
+    // ═══════════════════════════════════════════════════════════════════════
+    // Prepare: blockhash, format choice, compile
+    // ═══════════════════════════════════════════════════════════════════════
 
-        // Inject compute budget instructions if configured
-        ctx.config.computeUnitLimit?.let { limit ->
-            allInstructions.add(computeSetUnitLimit(limit))
-        }
-        ctx.config.computeUnitPrice?.let { price ->
-            allInstructions.add(computeSetUnitPrice(price))
-        }
+    internal suspend fun prepare(ctx: TxContext) {
+        val config = ctx.config
+        val lead = ArrayList<Instruction>(1)
 
-        // Handle durable nonce: use nonce value as blockhash and prepend AdvanceNonce ix
-        val nonceAccount = ctx.config.durableNonce
+        // Durable nonce: the nonce value stands in for the blockhash, and
+        // AdvanceNonceAccount has to be the very first instruction or the
+        // cluster does not treat the transaction as a nonce transaction.
+        val nonceAccount = config.durableNonce
         if (nonceAccount != null) {
-            val authority = ctx.config.nonceAuthority
+            val authority = config.nonceAuthority
                 ?: throw IllegalArgumentException("nonceAuthority is required when using durableNonce")
             ctx.blockhash = fetchNonceValue(nonceAccount)
-            allInstructions.add(advanceNonceInstruction(nonceAccount, authority))
+            ctx.lastValidBlockHeight = null
+            lead.add(advanceNonceInstruction(nonceAccount, authority))
         } else {
-            ctx.blockhash = engine.getBlockhash(ctx.config.commitment)
+            val lifetime = engine.getBlockhash(config.commitment, forceRefresh = ctx.needsFreshBlockhash)
+            ctx.needsFreshBlockhash = false
+            ctx.blockhash = lifetime.blockhash
+            ctx.lastValidBlockHeight = lifetime.lastValidBlockHeight
         }
 
-        allInstructions.addAll(ctx.instructions)
+        // Compute budget settings can come from the config and from
+        // instructions already in the list (a swap API response, say). Merge
+        // them so each setting appears once; the config wins.
+        val extraction = ComputeBudgetSettings.extract(ctx.instructions)
+        val body = lead + extraction.instructions
+        val requested = ComputeBudgetSettings(
+            computeUnitLimit = config.computeUnitLimit?.toLong(),
+            computeUnitPrice = config.computeUnitPrice,
+            loadedAccountsDataSizeLimit = config.loadedAccountsDataSizeLimit?.toLong()
+        ).orElse(extraction.settings)
 
-        // Use actual signer if available, otherwise dummy for building only (external signing)
-        val buildSigner = if (ctx.signers.isNotEmpty()) {
-            ctx.signers.first()
-        } else {
-            object : Signer {
-                override val publicKey: Pubkey = ctx.feePayer
-                override fun sign(message: ByteArray): ByteArray = ByteArray(64)
+        ctx.body = body
+        ctx.requestedBudget = requested
+
+        // A v1 build that will be simulated starts with the widest limits so
+        // the simulation can measure what the transaction really uses.
+        val provisional = config.simulate && config.autoResourceLimits
+        ctx.transaction = when (config.version) {
+            TxVersion.V0 -> buildV0(ctx, body, requested).also { requireFits(it) }
+            TxVersion.V1 -> buildV1(ctx, measured = null, provisional = provisional)
+            TxVersion.AUTO -> {
+                val v0 = buildV0(ctx, body, requested)
+                if (v0.fitsSizeLimit) v0 else buildV1(ctx, measured = null, provisional = provisional, v0Size = v0.serializedSize)
             }
         }
-
-        val builder = VersionedTransactionBuilder(buildSigner, ctx.requireBlockhash())
-            .addInstructions(allInstructions)
-
-        if (ctx.lookupTables.isNotEmpty()) {
-            builder.withLookupTables(*ctx.lookupTables.toTypedArray())
-        }
-
-        ctx.transaction = builder.build()
     }
 
+    private fun buildV0(ctx: TxContext, body: List<Instruction>, requested: ComputeBudgetSettings): WireTransaction {
+        var settings = requested
+        val fee = ctx.config.priorityFeeLamports
+        val limit = settings.computeUnitLimit
+        if (fee != null) {
+            require(limit != null && limit > 0) {
+                "priorityFeeLamports needs computeUnitLimit to be set for a v0 transaction; " +
+                    "v0 prices fees per compute unit"
+            }
+            settings = settings.copy(computeUnitPrice = V1TransactionConfig.priceFromPriorityFee(fee, limit))
+        }
+
+        // AdvanceNonceAccount, when present, stays ahead of the budget instructions.
+        val nonceCount = if (ctx.config.durableNonce != null) 1 else 0
+        val instructions = body.take(nonceCount) + settings.toInstructions() + body.drop(nonceCount)
+
+        val result = V0MessageCompiler.compile(
+            feePayer = PublicKeyOnly(ctx.feePayer),
+            recentBlockhash = ctx.requireBlockhash(),
+            instructions = instructions,
+            addressLookupTables = ctx.lookupTables
+        )
+        return WireTransaction.unsigned(result.message)
+    }
+
+    private fun buildV1(
+        ctx: TxContext,
+        measured: Measured?,
+        provisional: Boolean,
+        v0Size: Int? = null
+    ): WireTransaction {
+        val config = ctx.config
+        val body = ctx.body
+        val requested = ctx.requestedBudget
+        val margin = config.resourceLimitMarginPercent.coerceAtLeast(0)
+
+        // A limit the caller set is used as is. One they left out is taken
+        // from the simulation when there is one, and otherwise falls back to
+        // the legacy-equivalent default inside the compiler.
+        val computeUnitLimit = requested.computeUnitLimit
+            ?: measured?.unitsConsumed?.takeIf { it > 0 }?.let {
+                withMargin(it, margin).coerceIn(1, V1TransactionConfig.MAX_COMPUTE_UNIT_LIMIT)
+            }
+            ?: if (provisional) V1TransactionConfig.MAX_COMPUTE_UNIT_LIMIT else null
+        val loadedLimit = requested.loadedAccountsDataSizeLimit
+            ?: measured?.loadedAccountsDataSize?.takeIf { it > 0 }?.let {
+                // An account can grow between the simulation and the block
+                // the transaction lands in, so small totals get a fixed
+                // amount of room and not just a percentage.
+                maxOf(withMargin(it, margin), it + LOADED_SIZE_HEADROOM)
+                    .coerceIn(1, V1TransactionConfig.MAX_LOADED_ACCOUNTS_DATA_SIZE)
+            }
+            ?: if (provisional) V1TransactionConfig.MAX_LOADED_ACCOUNTS_DATA_SIZE else null
+        // A price bid is a fee per unit of the limit. Against the provisional
+        // maximum it would overstate the fee the payer has to cover in the
+        // simulation, so it is applied once the real limit is known.
+        val price = requested.computeUnitPrice
+            .takeUnless { provisional && requested.computeUnitLimit == null }
+
+        val message = try {
+            V1MessageCompiler.compile(
+                feePayer = ctx.feePayer,
+                recentBlockhash = ctx.requireBlockhash(),
+                instructions = body,
+                config = V1TransactionConfig(
+                    priorityFeeLamports = config.priorityFeeLamports,
+                    computeUnitLimit = computeUnitLimit,
+                    loadedAccountsDataSizeLimit = loadedLimit,
+                    heapSize = requested.heapSize
+                ),
+                computeUnitPrice = price,
+                liftComputeBudget = false
+            )
+        } catch (e: IllegalArgumentException) {
+            if (v0Size == null) throw e
+            throw TransactionTooLargeException(
+                "Transaction is $v0Size bytes as v0 (limit ${TransactionVersion.V0.maxTransactionSize}) " +
+                    "and cannot be sent as v1 either: ${e.message}"
+            )
+        }
+        return WireTransaction.unsigned(message)
+    }
+
+    private fun requireFits(tx: WireTransaction) {
+        if (tx.fitsSizeLimit) return
+        throw TransactionTooLargeException(
+            "Transaction is ${tx.serializedSize} bytes, over the ${tx.version.maxTransactionSize} byte limit " +
+                "for ${tx.version.name.lowercase()} transactions. Use TxVersion.V1 or TxVersion.AUTO " +
+                "(limit ${TransactionVersion.V1.maxTransactionSize} bytes) or add address lookup tables."
+        )
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // Simulate
+    // ═══════════════════════════════════════════════════════════════════════
+
     private suspend fun simulate(ctx: TxContext): TxResult? {
-        val tx = ctx.requireTransaction()
-        // Serialize for simulation (may have zero signatures, use replaceRecentBlockhash)
-        val base64 = tx.toBase64()
-        val result = engine.simulate(base64)
+        // Unsigned bytes with zeroed signature slots; the node replaces the
+        // blockhash and does not verify signatures.
+        val result = engine.simulate(ctx.requireTransaction().toBase64())
         ctx.simulationResult = result
         ctx.logs = result.logs
 
@@ -450,87 +739,183 @@ internal class TxPipeline(private val engine: TxEngine) {
         return null
     }
 
+    /**
+     * For v1, rebuild the message with limits sized from the simulation.
+     *
+     * The first build carries generous limits so the simulation can run at
+     * all. What gets signed carries what the transaction needs plus a
+     * margin, which keeps the fee and the block space it claims honest.
+     */
+    private fun applyMeasuredLimits(ctx: TxContext) {
+        if (ctx.transaction !is WireTransaction.V1) return
+        if (!ctx.config.autoResourceLimits) return
+        val requested = ctx.requestedBudget
+        if (requested.computeUnitLimit != null && requested.loadedAccountsDataSizeLimit != null) return
+
+        // A failed simulation the caller chose to ignore measured nothing
+        // useful; the compiler defaults apply in that case.
+        val result = ctx.simulationResult?.takeUnless { it.isError }
+        val measured = result?.let { Measured(it.unitsConsumed, it.loadedAccountsDataSize) }
+        ctx.transaction = buildV1(ctx, measured, provisional = false)
+    }
+
+    private class Measured(val unitsConsumed: Long?, val loadedAccountsDataSize: Long?)
+
+    private fun withMargin(value: Long, marginPercent: Int): Long =
+        value + (value * marginPercent + 99) / 100
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // Sign
+    // ═══════════════════════════════════════════════════════════════════════
+
     private suspend fun sign(ctx: TxContext) {
-        if (ctx.externalSign != null) {
+        val unsigned = ctx.requireTransaction()
+        val signed = if (ctx.externalSign != null) {
             // External / async signing path (MWA, Seed Vault).
             //
-            // The MWA 2.0 spec requires the unsigned payload to be laid out as
-            //   [compact-u16 signature_count] [zero-filled 64-byte slots]* [message_bytes]
-            // Upstream has a known bug (solana-mobile/mobile-wallet-adapter #1371)
-            // where callers accidentally serialize with `requireAllSignatures=true`
-            // and fail before the wallet UI even opens. Always emit the
-            // zero-filled layout so the wallet can apply the signatures and
-            // re-serialize the blob without any extra preconditions.
-            val tx = ctx.requireTransaction()
-            val numRequired = tx.message.header.numRequiredSignatures
-            val msgBytes = tx.message.serialize()
-            val buf = com.selenus.artemis.tx.ByteArrayBuilder(
-                initialCapacity = com.selenus.artemis.tx.ShortVec.MAX_BYTES + numRequired * 64 + msgBytes.size
-            )
-            buf.writeShortVec(numRequired)
-            repeat(numRequired) { buf.write(ByteArray(64)) }
-            buf.write(msgBytes)
-            val unsignedBytes = buf.toByteArray()
-
-            // Pass to external signer - returns fully signed tx bytes
-            val signedBytes = ctx.externalSign.invoke(unsignedBytes)
-
-            // Deserialize the signed transaction
-            ctx.transaction = VersionedTransaction.deserialize(signedBytes)
+            // The wallet is handed the full transaction with zero-filled
+            // signature slots. Upstream has a known bug
+            // (solana-mobile/mobile-wallet-adapter #1371) where callers
+            // serialize with `requireAllSignatures=true` and fail before the
+            // wallet UI even opens; emitting the zero-filled layout avoids
+            // that. The slots sit where the format puts them, which for v1
+            // is after the message.
+            val returned = ctx.externalSign.invoke(unsigned.serialize())
+            if (returned.size == WireTransaction.SIGNATURE_LENGTH) {
+                unsigned.withSignature(ctx.feePayer, returned)
+            } else {
+                WireTransaction.decode(returned)
+            }
         } else {
-            // Standard sync signing path
-            ctx.requireTransaction().sign(ctx.signers)
+            unsigned.signedBy(ctx.signers)
         }
-        ctx.txBase64 = ctx.requireTransaction().toBase64()
+
+        val missing = signed.missingSigners()
+        if (missing.isNotEmpty()) {
+            throw IllegalStateException(
+                "Transaction is missing signatures for: " + missing.joinToString { it.toBase58() }
+            )
+        }
+        ctx.transaction = signed
+        ctx.txBase64 = signed.toBase64()
     }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // Send
+    // ═══════════════════════════════════════════════════════════════════════
 
     private suspend fun send(ctx: TxContext) {
-        ctx.signature = engine.send(ctx.requireTxBase64(), ctx.config.skipPreflight)
-    }
+        val base64 = ctx.requireTxBase64()
+        // The id is known before sending: it is the fee payer's signature.
+        val expected = ctx.requireTransaction().signature
+        var lastError: Throwable? = null
 
-    private suspend fun confirm(ctx: TxContext) {
-        val sig = ctx.requireSignature()
-        val ok = engine.confirm(
-            sig,
-            ctx.config.confirmMaxAttempts,
-            ctx.config.confirmSleepMs
-        )
-        ctx.confirmed = ok
-        if (!ok) {
-            throw ConfirmationTimeoutException(sig)
+        for (i in 1..SAME_BYTES_SEND_ATTEMPTS) {
+            try {
+                ctx.signature = engine.send(base64, ctx.config.skipPreflight)
+                ctx.submitted = true
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // A rejection (bad blockhash, failed preflight) means the node
+                // refused the transaction; let the caller rebuild or give up.
+                if (!isTransient(e)) throw e
+                // A timeout or dropped connection says nothing about whether
+                // the node took it. Sending the identical bytes again is safe:
+                // the cluster deduplicates by signature.
+                ctx.submitted = true
+                ctx.signature = expected
+                lastError = e
+                if (i < SAME_BYTES_SEND_ATTEMPTS) delay(RETRY_BACKOFF_MS * i)
+            }
         }
+        throw UnconfirmedSendException(expected, lastError)
     }
 
-    private fun isRetryable(e: Throwable): Boolean {
+    // ═══════════════════════════════════════════════════════════════════════
+    // Confirm
+    // ═══════════════════════════════════════════════════════════════════════
+
+    private suspend fun confirm(ctx: TxContext): Confirmation {
+        val signature = ctx.requireSignature()
+        val base64 = ctx.requireTxBase64()
+        val lastValid = ctx.lastValidBlockHeight
+
+        for (poll in 1..ctx.config.confirmMaxAttempts) {
+            statusOf(signature)?.let { return it }
+
+            if (poll % REBROADCAST_EVERY_POLLS == 0) {
+                if (lastValid != null) {
+                    val height = try {
+                        engine.rpc.getBlockHeight("confirmed")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (height != null && height > lastValid) {
+                        // Past the last valid height. Look once more so a
+                        // transaction that landed in the final block is not
+                        // reported as expired.
+                        return statusOf(signature) ?: Confirmation.Expired
+                    }
+                }
+                // Same bytes, same signature: a resend cannot double-execute.
+                try {
+                    engine.send(base64, skipPreflight = true)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Best effort; the poll loop decides the outcome.
+                }
+            }
+            delay(ctx.config.confirmSleepMs)
+        }
+        return Confirmation.Unknown
+    }
+
+    /** Confirmed, failed on chain, or null when the cluster has no final word yet. */
+    private suspend fun statusOf(signature: String): Confirmation? {
+        val status = try {
+            engine.rpc.getSignatureStatusesTyped(listOf(signature), searchTransactionHistory = true).firstOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+        if (status.hasError) return Confirmation.Failed(status.err.toString())
+        if (status.isConfirmed) return Confirmation.Confirmed(status.slot)
+        return null
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // Error classification
+    // ═══════════════════════════════════════════════════════════════════════
+
+    private fun isRetryable(e: Throwable): Boolean = isBlockhashRejection(e) || isTransient(e)
+
+    /** The node refused the transaction because its blockhash is unknown or too old. */
+    private fun isBlockhashRejection(e: Throwable): Boolean {
         val msg = e.message?.lowercase() ?: return false
-        return msg.contains("blockhash") ||
-               msg.contains("timeout") ||
-               msg.contains("connection") ||
-               msg.contains("429") ||
-               e is ConfirmationTimeoutException
+        return msg.contains("blockhash not found") ||
+            msg.contains("blockhashnotfound") ||
+            msg.contains("block height exceeded") ||
+            (msg.contains("blockhash") && msg.contains("expired"))
     }
 
-    // ═══════════════════════════════════════════════════════════════════════
-    // Compute budget instruction helpers (inline to avoid circular dep)
-    // ═══════════════════════════════════════════════════════════════════════
-
-    private val COMPUTE_BUDGET_PROGRAM = Pubkey.fromBase58("ComputeBudget111111111111111111111111111111")
-
-    private fun computeSetUnitLimit(units: Int): Instruction {
-        val data = ByteArray(5)
-        data[0] = 0x02
-        data[1] = (units and 0xFF).toByte()
-        data[2] = ((units shr 8) and 0xFF).toByte()
-        data[3] = ((units shr 16) and 0xFF).toByte()
-        data[4] = ((units shr 24) and 0xFF).toByte()
-        return Instruction(COMPUTE_BUDGET_PROGRAM, emptyList(), data)
-    }
-
-    private fun computeSetUnitPrice(microLamports: Long): Instruction {
-        val data = ByteArray(9)
-        data[0] = 0x03
-        for (i in 0..7) data[i + 1] = ((microLamports shr (i * 8)) and 0xFF).toByte()
-        return Instruction(COMPUTE_BUDGET_PROGRAM, emptyList(), data)
+    /** A failure of the transport or the endpoint, not a verdict on the transaction. */
+    private fun isTransient(e: Throwable): Boolean {
+        if (e is RpcHttpException) return e.code == 429 || e.code in 500..599
+        if (isBlockhashRejection(e)) return false
+        val msg = e.message?.lowercase() ?: return false
+        return msg.contains("timeout") ||
+            msg.contains("timed out") ||
+            msg.contains("connection") ||
+            msg.contains("429") ||
+            msg.contains("too many requests") ||
+            msg.contains("node is behind") ||
+            msg.contains("unavailable")
     }
 
     // ═══════════════════════════════════════════════════════════════════════
@@ -538,12 +923,13 @@ internal class TxPipeline(private val engine: TxEngine) {
     // ═══════════════════════════════════════════════════════════════════════
 
     private val SYSTEM_PROGRAM = Pubkey.fromBase58("11111111111111111111111111111111")
-    private val SYSVAR_RECENT_BLOCKHASHES = Pubkey.fromBase58("SysvarRecentB1ockHashes11111111111111111111")// deprecated but required by AdvanceNonce
+    // Deprecated as a sysvar but still a required account of AdvanceNonceAccount.
+    private val SYSVAR_RECENT_BLOCKHASHES = Pubkey.fromBase58("SysvarRecentB1ockHashes11111111111111111111")
 
     /**
      * Fetch the stored nonce value from a nonce account.
-     * Nonce account layout: 4 version + 4 state + 32 authority + 32 nonce_hash = 72 bytes
-     * The nonce value (base58-encoded blockhash) is at offset 40.
+     * Nonce account layout: 4 version + 4 state + 32 authority + 32 nonce + 8 fee = 80 bytes.
+     * The nonce value (used as the blockhash) is at offset 40.
      */
     private suspend fun fetchNonceValue(nonceAccount: Pubkey): String {
         val data = engine.rpc.getAccountInfoBase64(nonceAccount.toBase58())
@@ -553,7 +939,7 @@ internal class TxPipeline(private val engine: TxEngine) {
         }
         // Extract 32 bytes at offset 40, encode as base58
         val nonceBytes = data.copyOfRange(40, 72)
-        return com.selenus.artemis.runtime.Base58.encode(nonceBytes)
+        return Base58.encode(nonceBytes)
     }
 
     /**
@@ -576,6 +962,20 @@ internal class TxPipeline(private val engine: TxEngine) {
             data = data
         )
     }
+
+    /** Stands in for a signer where only the fee payer's address is needed to compile. */
+    private class PublicKeyOnly(override val publicKey: Pubkey) : Signer {
+        override fun sign(message: ByteArray): ByteArray =
+            throw IllegalStateException("This placeholder cannot sign; it only carries the fee payer address")
+    }
+
+    private companion object {
+        const val RETRY_BACKOFF_MS = 300L
+        const val SAME_BYTES_SEND_ATTEMPTS = 3
+        const val REBROADCAST_EVERY_POLLS = 4
+        /** The most a single instruction may grow one account by. */
+        const val LOADED_SIZE_HEADROOM = 10_240L
+    }
 }
 
 internal class ConfirmationTimeoutException(val signature: String) :
@@ -597,9 +997,9 @@ internal class ConfirmationTimeoutException(val signature: String) :
  *     .send(signer)
  * ```
  */
-class TxBuilder internal constructor(private val engine: TxEngine) {
+class TxBuilder internal constructor(private val engine: TxEngine, defaultConfig: TxConfig = TxConfig()) {
     private val instructions = mutableListOf<Instruction>()
-    private var config = TxConfig()
+    private var config = defaultConfig
     private var feePayerPubkey: Pubkey? = null
     private val signerList = mutableListOf<Signer>()
     private val lookupTables = mutableListOf<AddressLookupTableAccount>()
@@ -649,6 +1049,12 @@ class TxBuilder internal constructor(private val engine: TxEngine) {
         return this
     }
 
+    /** Choose the transaction format. Shorthand for `config { version = ... }`. */
+    fun version(version: TxVersion): TxBuilder {
+        config = config.copy(version = version)
+        return this
+    }
+
     /** Add address lookup tables for v0 transaction optimization. */
     fun withLookupTables(vararg tables: AddressLookupTableAccount): TxBuilder {
         lookupTables.addAll(tables)
@@ -673,6 +1079,16 @@ class TxBuilder internal constructor(private val engine: TxEngine) {
         val feePayer = feePayerPubkey ?: signerList.first().publicKey
         return engine.execute(instructions, signerList, feePayer, config, lookupTables)
     }
+
+    /**
+     * Build the unsigned transaction without sending it. Needs a fee payer
+     * set through [feePayer] or a signer added through [sign].
+     */
+    suspend fun buildUnsigned(): WireTransaction {
+        val feePayer = feePayerPubkey ?: signerList.firstOrNull()?.publicKey
+            ?: throw IllegalArgumentException("A fee payer is required. Call feePayer(...) first.")
+        return engine.buildUnsigned(instructions, feePayer, config, lookupTables)
+    }
 }
 
 /**
@@ -691,6 +1107,11 @@ class TxConfigBuilder internal constructor(base: TxConfig) {
     var confirmSleepMs: Long = base.confirmSleepMs
     var durableNonce: Pubkey? = base.durableNonce
     var nonceAuthority: Pubkey? = base.nonceAuthority
+    var version: TxVersion = base.version
+    var priorityFeeLamports: Long? = base.priorityFeeLamports
+    var loadedAccountsDataSizeLimit: Int? = base.loadedAccountsDataSizeLimit
+    var autoResourceLimits: Boolean = base.autoResourceLimits
+    var resourceLimitMarginPercent: Int = base.resourceLimitMarginPercent
 
     internal fun build(): TxConfig = TxConfig(
         simulate = simulate,
@@ -704,6 +1125,11 @@ class TxConfigBuilder internal constructor(base: TxConfig) {
         confirmMaxAttempts = confirmMaxAttempts,
         confirmSleepMs = confirmSleepMs,
         durableNonce = durableNonce,
-        nonceAuthority = nonceAuthority
+        nonceAuthority = nonceAuthority,
+        version = version,
+        priorityFeeLamports = priorityFeeLamports,
+        loadedAccountsDataSizeLimit = loadedAccountsDataSizeLimit,
+        autoResourceLimits = autoResourceLimits,
+        resourceLimitMarginPercent = resourceLimitMarginPercent
     )
 }
