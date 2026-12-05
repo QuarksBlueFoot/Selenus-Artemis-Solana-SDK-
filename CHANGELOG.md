@@ -22,7 +22,10 @@ v1 transactions, a safer send pipeline, and a round of correctness fixes.
 - `WalletSession` sends through the wallet with `sign_and_send_transactions` when the adapter supports it, as MWA 2 recommends: the engine prepares and simulates, the wallet signs and submits with `minContextSlot`, and the outcome is confirmed by signature. `fromAdapter(adapter, engine, sendThroughWallet = false)` keeps signing only.
 - Jito block engine client: `sendBundle`, `sendTransaction` (with `bundleOnly`), `getTipAccounts`, `getInflightBundleStatuses` and `getBundleStatuses`; `JitoTips` builds and reads tips; `landBundle` raises the tip on each attempt and only rebuilds once the previous attempt can no longer land. `OkHttpTransport` for JVM and Android.
 - `Ecvrf` (RFC 9381 ECVRF-EDWARDS25519-SHA512-TAI, checked against the RFC's vectors) and edwards25519 arithmetic in `artemis-privacy`; the gaming VRF runs on it.
-- Devnet suites: `DevnetClusterTests` checks v1 encoding, measured limits, token programs, planning and fees by simulation and spends nothing (`ARTEMIS_DEVNET_LIVE=1`); `DevnetTransactionTests` sends real transactions from a funded key (`ARTEMIS_DEVNET_KEYPAIR` or `DEVNET_WALLET_SEED`); `JitoBlockEngineTests` makes read-only calls to the block engine (`ARTEMIS_JITO_LIVE=1`).
+- `RentSchedule` and `RpcApi.getRentSchedule()`: read the Rent sysvar once and price any account size locally, matching `getMinimumBalanceForRentExemption`.
+- `AdvancedNftOperations.planBatchMint` returns a batch of NFTs as an instruction plan, so the planner packs as many whole mints into each transaction as fit. A batch can mint into a sized or unsized collection and take its mint keypairs from the caller.
+- Token-2022: `GroupPointer` and `GroupMemberPointer` mint extensions, `rentExemptMinimum`, and `validateExtensions` refusing the extension pairings the program refuses (non-transferable or transfer fee with confidential transfer).
+- Devnet suites: `DevnetClusterTests` checks v1 encoding, measured limits, token programs, planning and fees by simulation and spends nothing (`ARTEMIS_DEVNET_LIVE=1`); `DevnetTransactionTests` sends real transactions from a funded key (`ARTEMIS_DEVNET_KEYPAIR` or `DEVNET_WALLET_SEED`); `JitoBlockEngineTests` makes read-only calls to the block engine (`ARTEMIS_JITO_LIVE=1`). `DevnetToken2022Tests` and `DevnetNftTests` simulate extension mints and NFT batches and decode the resulting accounts.
 
 ### Changed
 
@@ -31,6 +34,9 @@ v1 transactions, a safer send pipeline, and a round of correctness fixes.
 - `BlockhashCache` defaults: refresh every 5 seconds, maximum age 10 seconds (were 30 and 60). A blockhash is valid for 150 blocks, which is about 30 seconds at current slot times.
 - `Transaction.from`, the web3-solana compat `Message.from` / `Transaction.from` and the sol4k compat `Transaction.from` / `VersionedTransaction.from` refuse versions they do not read and name the version in the error. They used to read a v1 transaction with the legacy or v0 layout.
 - `TxEngine` reports a v0 transaction over 1232 bytes as `TransactionTooLargeException` before simulating or sending it.
+- Rent defaults follow mainnet's current 5,080 lamports per byte: `AdvancedNftOperations.MINT_RENT_EXEMPT_LAMPORTS` and the `Artemis.createMint` default are 1,066,800 (were 1,461,600), and `rentExemptMinimum` uses 5,080 per byte. Devnet charges 2,575; use `getRentSchedule()` to pay what a cluster asks.
+- `Token2022Extensions.setTransferFee` no longer takes an epoch, which the instruction does not carry. `configureConfidentialTransferAccount` takes the proof account and an optional record account.
+- `BatchMintResult.estimatedFee` is replaced by `mintSigners`, the mint keypairs that must sign. `updateDynamicMetadata` takes the current `DataV2` and changes only its URI.
 
 ### Fixed
 
@@ -44,6 +50,9 @@ v1 transactions, a safer send pipeline, and a round of correctness fixes.
 - `V0MessageCompiler` could order a readonly signer ahead of a writable signer, which the header counts then described incorrectly.
 - `AltPlanner` loaded an address twice when two selected lookup tables both contained it.
 - Program and sysvar ids that did not decode to 32 bytes or did not exist on chain: Memo v1, the RecentBlockhashes sysvar (in `SolanaPrograms`, `SystemProgram`, `TxEngine` and `DurableNonce`), the ComputeBudget id in `AdvancedTransactionBuilder`, Candy Guard, Bubblegum, MPL Core, and one Jito tip account. The invalid Memo v1 id made `SolanaPrograms` fail on first use.
+- Token-2022 extension instructions used wrong tags or left out the sub-instruction byte, so the program rejected them or ran a different instruction: transfer fee, memo transfer, CPI guard, interest-bearing, non-transferable, permanent delegate, default account state, immutable owner, close authority, the metadata and group pointers, and confidential transfer setup. Each is now checked on devnet. `InitializeMint2` no longer passes the rent sysvar, and `calculateMintSpace` adds the two bytes the program requires when a mint would be 355 bytes.
+- `Token2022Tlv.ExtensionType` numbered MetadataPointer as 16 rather than 18 and the group types two or three places off. It now matches the program through PausableAccount (27).
+- NFT batch mints could not be signed or run: each mint was a PDA, the token account was created before the mint was initialized, and the mint had no freeze authority, which a master edition requires. `updateDynamicMetadata` overwrote the name, symbol, royalty and creators when changing the URI.
 - `RpcEntityResolver` shipped a validator table whose entries were not real vote accounts. It now takes the table from the caller.
 
 ## 2.3.2 (2026-05-12)

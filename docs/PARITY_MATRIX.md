@@ -62,6 +62,7 @@ Feature-by-feature status of Artemis against the Kotlin/Android Solana SDK ecosy
 | Compute budget | `artemis-compute`, `artemis-programs` | Verified | instruction builder tests |
 | SPL Token | `artemis-programs` | Verified | native builders and compat tests |
 | Token-2022 transfer hook and TLV views | `artemis-token2022` | Verified | transfer hook builders, zero-copy TLV/account extension views |
+| Token-2022 extension instructions and mint sizing | `artemis-token2022` | Verified against devnet | `Token2022ProgramTest`, `Token2022ExtensionValidationTest`; `DevnetToken2022Tests` creates mints with up to nine extensions, runs the account and authority instructions, and decodes the resulting accounts |
 | Anchor enum args | `artemis-anchor` | Verified | enum IDL parse/serialize/deserialize tests |
 
 ## RPC and realtime
@@ -70,6 +71,7 @@ Feature-by-feature status of Artemis against the Kotlin/Android Solana SDK ecosy
 |---|---|---|---|
 | Typed JSON-RPC methods | `artemis-rpc` | Verified | typed method tests and compat shims |
 | Batch requests with per-item errors | `artemis-rpc` | Verified | batch result tests |
+| Rent schedule from the Rent sysvar | `artemis-rpc` | Verified against devnet | `RentScheduleTest`; `DevnetClusterTests` matches the node's prices for five sizes |
 | Endpoint pool and circuit breaker | `artemis-rpc` | Verified | `CircuitBreakerTest`, endpoint tests |
 | WebSocket account/signature/program/slot subscriptions | `artemis-ws` | Verified | realtime tests |
 | Deterministic reconnect/resubscribe | `artemis-ws` | Verified | reconnect tests |
@@ -110,6 +112,7 @@ Feature-by-feature status of Artemis against the Kotlin/Android Solana SDK ecosy
 | Area | Artemis module | Status |
 |---|---|---|
 | Token Metadata read/write selected flows | `artemis-metaplex`, `artemis-nft-compat` | Partial |
+| NFT batch mint into a sized or unsized collection, planned into v1 | `artemis-metaplex` | Verified by devnet simulation (`DevnetNftTests`) |
 | DAS asset lookup and fallback | `artemis-cnft` | Verified |
 | Compressed NFT transfers with proof resolution | `artemis-cnft` | Verified |
 | Candy Machine v3 mint_v2 builder and Metaplex compat bridge | `artemis-candy-machine`, `artemis-metaplex-android-compat` | Verified for mint_v2 path; broader lifecycle partial; unsupported query helpers return typed sentinels |
