@@ -1,10 +1,13 @@
 package com.selenus.artemis.metaplex
 
 import com.selenus.artemis.runtime.Crypto
+import com.selenus.artemis.runtime.Keypair
+import com.selenus.artemis.runtime.Pda
 import com.selenus.artemis.runtime.Pubkey
 import com.selenus.artemis.runtime.currentTimeMillis
 import com.selenus.artemis.tx.AccountMeta
 import com.selenus.artemis.tx.Instruction
+import com.selenus.artemis.vtx.InstructionPlan
 
 /**
  * Artemis Advanced NFT Operations
@@ -30,138 +33,162 @@ object AdvancedNftOperations {
     // ========================================================================
     
     /**
+     * Rent-exempt balance of an 82-byte SPL Token mint on mainnet as of
+     * December 2026 (5,080 lamports per byte). Devnet charges less, and rent
+     * can change; pass `rpc.getRentSchedule().minimumBalance(82)` as
+     * `mintRentLamports` to pay exactly what the cluster asks.
+     */
+    const val MINT_RENT_EXEMPT_LAMPORTS: Long = 1_066_800L
+
+    private const val MINT_SIZE = 82L
+
+    /**
      * Batch NFT mint configuration.
+     *
+     * @property mintsPerTransaction Mints grouped into each [BatchMintResult]
+     *   by [prepareBatchMint]. One always fits a v0 transaction; more may not.
+     *   [planBatchMint] sizes the transactions itself and ignores this.
+     * @property sizedCollection Whether [collection] is a sized collection,
+     *   as [createCollection] makes. Sized and unsized collections take
+     *   different verify instructions.
      */
     data class BatchMintConfig(
         val mints: List<MintConfig>,
         val collection: Pubkey?,
         val payer: Pubkey,
         val updateAuthority: Pubkey,
-        val verifyCollection: Boolean = true
+        val verifyCollection: Boolean = true,
+        val mintsPerTransaction: Int = 1,
+        val mintRentLamports: Long = MINT_RENT_EXEMPT_LAMPORTS,
+        val sizedCollection: Boolean = true
     ) {
+        init {
+            require(mintsPerTransaction >= 1) { "mintsPerTransaction must be at least 1" }
+        }
+
+        /**
+         * One NFT. [mint] is the new mint account; a fresh keypair is made
+         * when it is null. Either way it has to sign the transaction that
+         * creates it, so it is returned in the result's signers.
+         */
         data class MintConfig(
             val name: String,
             val symbol: String,
             val uri: String,
             val sellerFeeBasisPoints: Int,
             val creators: List<TokenMetadataInstructions.Creator>?,
-            val recipient: Pubkey
+            val recipient: Pubkey,
+            val mint: Keypair? = null
         )
     }
-    
+
     /**
-     * Result of a batch mint operation.
+     * Instructions for one group of mints.
+     *
+     * Sign with the payer, the update authority and every keypair in
+     * [mintSigners]: a new mint account has to sign its own creation.
      */
     data class BatchMintResult(
         val mints: List<Pubkey>,
         val metadatas: List<Pubkey>,
         val instructions: List<Instruction>,
-        val estimatedFee: Long
+        val mintSigners: List<Keypair>
     )
-    
+
     /**
-     * Prepares instructions for batch minting NFTs.
-     * 
-     * Optimizes for transaction packing by grouping related instructions.
-     * Returns multiple transaction sets if the batch is too large for one tx.
+     * All mints of a batch as an [InstructionPlan]: each NFT's instructions
+     * stay together in one transaction, and NFTs are independent of each
+     * other. Give [plan] to a planner and it packs as many NFTs into each
+     * transaction as fit:
+     *
+     * ```kotlin
+     * val batch = AdvancedNftOperations.planBatchMint(config)
+     * val transactions = engine.planner(payer.publicKey).plan(batch.plan)
+     * engine.execute(transactions, listOf(payer, authority) + batch.mintSigners)
+     * ```
      */
-    fun prepareBatchMint(config: BatchMintConfig): List<BatchMintResult> {
-        val results = mutableListOf<BatchMintResult>()
-        
-        // Max ~4 mints per transaction due to compute limits
-        val batchSize = 4
-        
-        config.mints.chunked(batchSize).forEach { batch ->
-            val mints = mutableListOf<Pubkey>()
-            val metadatas = mutableListOf<Pubkey>()
-            val instructions = mutableListOf<Instruction>()
-            
-            for (mintConfig in batch) {
-                // Generate mint keypair PDA
-                val mintKeypair = generateMintAddress(
-                    mintConfig.name,
-                    config.payer
-                )
-                mints.add(mintKeypair)
-                
-                // Derive metadata PDA
-                val metadataPda = MetadataPdas.metadataPda(mintKeypair)
-                metadatas.add(metadataPda)
-                
-                // Derive ATA for recipient
-                val ata = deriveAta(mintConfig.recipient, mintKeypair)
-                
-                // Create mint account
-                instructions.add(createMintAccountInstruction(
-                    mint = mintKeypair,
-                    payer = config.payer
-                ))
-                
-                // Create ATA
-                instructions.add(createAtaInstruction(
-                    ata = ata,
-                    owner = mintConfig.recipient,
-                    mint = mintKeypair,
-                    payer = config.payer
-                ))
-                
-                // Initialize mint
-                instructions.add(initializeMintInstruction(
-                    mint = mintKeypair,
-                    mintAuthority = config.updateAuthority
-                ))
-                
-                // Create metadata
-                instructions.add(TokenMetadataInstructions.createMetadataAccountV3(
-                    metadata = metadataPda,
-                    mint = mintKeypair,
-                    mintAuthority = config.updateAuthority,
-                    payer = config.payer,
-                    updateAuthority = config.updateAuthority,
-                    data = TokenMetadataInstructions.DataV2(
-                        name = mintConfig.name,
-                        symbol = mintConfig.symbol,
-                        uri = mintConfig.uri,
-                        sellerFeeBasisPoints = mintConfig.sellerFeeBasisPoints,
-                        creators = mintConfig.creators,
-                        collection = config.collection?.let { 
-                            TokenMetadataInstructions.Collection(false, it) 
-                        }
-                    )
-                ))
-                
-                // Mint to recipient
-                instructions.add(mintToInstruction(
-                    mint = mintKeypair,
-                    destination = ata,
-                    authority = config.updateAuthority,
-                    amount = 1
-                ))
-                
-                // Verify collection if needed
-                if (config.collection != null && config.verifyCollection) {
-                    instructions.add(verifyCollectionInstruction(
-                        metadata = metadataPda,
-                        collectionAuthority = config.updateAuthority,
-                        payer = config.payer,
-                        collectionMint = config.collection,
-                        collection = MetadataPdas.metadataPda(config.collection),
-                        collectionMasterEdition = MetadataPdas.masterEditionPda(config.collection)
-                    ))
-                }
-            }
-            
-            results.add(BatchMintResult(
-                mints = mints,
-                metadatas = metadatas,
-                instructions = instructions,
-                estimatedFee = batch.size * 10_000_000L // ~0.01 SOL per mint
-            ))
+    data class BatchMintPlan(
+        val plan: InstructionPlan,
+        val mints: List<Pubkey>,
+        val metadatas: List<Pubkey>,
+        val mintSigners: List<Keypair>
+    )
+
+    /**
+     * Instructions for minting [BatchMintConfig.mints], in groups of
+     * [BatchMintConfig.mintsPerTransaction]. Each NFT gets a mint account,
+     * an initialized mint with zero decimals, the recipient's associated
+     * token account, a metadata account, one token, and a collection
+     * verification when [BatchMintConfig.collection] is set.
+     */
+    fun prepareBatchMint(config: BatchMintConfig): List<BatchMintResult> =
+        mintsOf(config).chunked(config.mintsPerTransaction).map { group ->
+            BatchMintResult(
+                mints = group.map { it.mint.publicKey },
+                metadatas = group.map { it.metadata },
+                instructions = group.flatMap { it.instructions },
+                mintSigners = group.map { it.mint }
+            )
         }
-        
-        return results
+
+    /** [prepareBatchMint] as a plan whose transactions are sized when it is planned. */
+    fun planBatchMint(config: BatchMintConfig): BatchMintPlan {
+        val mints = mintsOf(config)
+        return BatchMintPlan(
+            plan = InstructionPlan.Parallel(mints.map { InstructionPlan.atomic(it.instructions) }),
+            mints = mints.map { it.mint.publicKey },
+            metadatas = mints.map { it.metadata },
+            mintSigners = mints.map { it.mint }
+        )
     }
-    
+
+    private class PreparedMint(val mint: Keypair, val metadata: Pubkey, val instructions: List<Instruction>)
+
+    private fun mintsOf(config: BatchMintConfig): List<PreparedMint> = config.mints.map { mintConfig ->
+        val mintKeypair = mintConfig.mint ?: Keypair.generate()
+        val mint = mintKeypair.publicKey
+        val metadataPda = MetadataPdas.metadataPda(mint)
+        val ata = deriveAta(mintConfig.recipient, mint)
+
+        // The mint has to exist and be initialized before a token account or
+        // metadata can refer to it.
+        val instructions = mutableListOf(
+            createMintAccountInstruction(mint = mint, payer = config.payer, lamports = config.mintRentLamports),
+            initializeMintInstruction(mint = mint, mintAuthority = config.updateAuthority),
+            createAtaInstruction(ata = ata, owner = mintConfig.recipient, mint = mint, payer = config.payer),
+            TokenMetadataInstructions.createMetadataAccountV3(
+                metadata = metadataPda,
+                mint = mint,
+                mintAuthority = config.updateAuthority,
+                payer = config.payer,
+                updateAuthority = config.updateAuthority,
+                data = TokenMetadataInstructions.DataV2(
+                    name = mintConfig.name,
+                    symbol = mintConfig.symbol,
+                    uri = mintConfig.uri,
+                    sellerFeeBasisPoints = mintConfig.sellerFeeBasisPoints,
+                    creators = mintConfig.creators,
+                    collection = config.collection?.let { TokenMetadataInstructions.Collection(false, it) }
+                )
+            ),
+            mintToInstruction(mint = mint, destination = ata, authority = config.updateAuthority, amount = 1)
+        )
+        if (config.collection != null && config.verifyCollection) {
+            instructions.add(
+                verifyCollectionInstruction(
+                    metadata = metadataPda,
+                    collectionAuthority = config.updateAuthority,
+                    payer = config.payer,
+                    collectionMint = config.collection,
+                    collection = MetadataPdas.metadataPda(config.collection),
+                    collectionMasterEdition = MetadataPdas.masterEditionPda(config.collection),
+                    sized = config.sizedCollection
+                )
+            )
+        }
+        PreparedMint(mintKeypair, metadataPda, instructions)
+    }
+
     // ========================================================================
     // Dynamic Metadata
     // ========================================================================
@@ -221,22 +248,22 @@ object AdvancedNftOperations {
     }
     
     /**
-     * Update metadata URI to reflect new dynamic state.
+     * Point the metadata URI at [dynamicMetadata]'s current state.
+     *
+     * The update replaces the whole data record, so [current] has to be the
+     * record as it is on chain now: everything but the URI is written back
+     * unchanged, keeping the name, symbol, royalties and creators.
      */
     fun updateDynamicMetadata(
         metadata: Pubkey,
         updateAuthority: Pubkey,
+        current: TokenMetadataInstructions.DataV2,
         dynamicMetadata: DynamicMetadata
     ): Instruction {
         return TokenMetadataInstructions.updateMetadataAccountV2(
             metadata = metadata,
             updateAuthority = updateAuthority,
-            data = TokenMetadataInstructions.DataV2(
-                name = "",  // Keep existing
-                symbol = "", // Keep existing
-                uri = dynamicMetadata.currentUri(),
-                sellerFeeBasisPoints = 0 // Keep existing
-            )
+            data = current.copy(uri = dynamicMetadata.currentUri())
         )
     }
     
@@ -269,13 +296,15 @@ object AdvancedNftOperations {
     )
     
     /**
-     * Creates a collection NFT.
+     * Creates a sized collection NFT. [collectionMint] is a new account and
+     * has to sign the transaction.
      */
     fun createCollection(
         config: CollectionConfig,
         payer: Pubkey,
         updateAuthority: Pubkey,
-        collectionMint: Pubkey
+        collectionMint: Pubkey,
+        mintRentLamports: Long = MINT_RENT_EXEMPT_LAMPORTS
     ): List<Instruction> {
         val instructions = mutableListOf<Instruction>()
         
@@ -283,10 +312,15 @@ object AdvancedNftOperations {
         val masterEditionPda = MetadataPdas.masterEditionPda(collectionMint)
         val ata = deriveAta(updateAuthority, collectionMint)
         
-        // Create mint account
+        // Create and initialize the mint before anything refers to it
         instructions.add(createMintAccountInstruction(
             mint = collectionMint,
-            payer = payer
+            payer = payer,
+            lamports = mintRentLamports
+        ))
+        instructions.add(initializeMintInstruction(
+            mint = collectionMint,
+            mintAuthority = updateAuthority
         ))
         
         // Create ATA
@@ -295,12 +329,6 @@ object AdvancedNftOperations {
             owner = updateAuthority,
             mint = collectionMint,
             payer = payer
-        ))
-        
-        // Initialize mint
-        instructions.add(initializeMintInstruction(
-            mint = collectionMint,
-            mintAuthority = updateAuthority
         ))
         
         // Create metadata
@@ -544,28 +572,16 @@ object AdvancedNftOperations {
     // Internal Helpers
     // ========================================================================
     
-    private fun generateMintAddress(name: String, payer: Pubkey): Pubkey {
-        // In production, use actual keypair generation
-        val seed = sha256(name.encodeToByteArray() + payer.bytes + currentTimeMillis().toByteArray())
-        return Pubkey(seed)
-    }
+    /** The associated token account of [owner] for [mint] under the SPL Token program. */
+    internal fun deriveAta(owner: Pubkey, mint: Pubkey): Pubkey =
+        Pda.findProgramAddress(listOf(owner.bytes, TOKEN_PROGRAM.bytes, mint.bytes), ASSOCIATED_TOKEN_PROGRAM).address
     
-    private fun deriveAta(owner: Pubkey, mint: Pubkey): Pubkey {
-        // Simplified ATA derivation
-        val seeds = owner.bytes + TOKEN_PROGRAM.bytes + mint.bytes
-        return Pubkey(sha256(seeds + ASSOCIATED_TOKEN_PROGRAM.bytes))
-    }
-    
-    private fun createMintAccountInstruction(mint: Pubkey, payer: Pubkey): Instruction {
-        // System program create account for mint
-        val space = 82L
-        val lamports = 1_461_600L // Rent exempt for mint
-        
+    private fun createMintAccountInstruction(mint: Pubkey, payer: Pubkey, lamports: Long): Instruction {
         val data = ByteArray(52)
-        // Instruction 0: CreateAccount
+        // System Program CreateAccount: lamports, space, owner
         writeU32LE(data, 0, 0)
         writeU64LE(data, 4, lamports)
-        writeU64LE(data, 12, space)
+        writeU64LE(data, 12, MINT_SIZE)
         TOKEN_PROGRAM.bytes.copyInto(data, 20)
         
         return Instruction(
@@ -598,12 +614,18 @@ object AdvancedNftOperations {
         )
     }
     
+    /**
+     * InitializeMint with zero decimals. The freeze authority is the mint
+     * authority: Token Metadata refuses to make a master edition for a mint
+     * without one, and moves both authorities to the edition when it does.
+     */
     private fun initializeMintInstruction(mint: Pubkey, mintAuthority: Pubkey): Instruction {
-        val data = ByteArray(35)
+        val data = ByteArray(67)
         data[0] = 0 // InitializeMint
         data[1] = 0 // Decimals = 0 for NFT
         mintAuthority.bytes.copyInto(data, 2)
-        data[34] = 0 // No freeze authority option
+        data[34] = 1 // Some(freeze authority)
+        mintAuthority.bytes.copyInto(data, 35)
         
         return Instruction(
             programId = TOKEN_PROGRAM,
@@ -637,15 +659,21 @@ object AdvancedNftOperations {
         )
     }
     
+    /**
+     * VerifySizedCollectionItem (30) for a sized collection, which also
+     * writes the collection's size, or VerifyCollection (18) for an
+     * unsized one. The program refuses the other combination.
+     */
     private fun verifyCollectionInstruction(
         metadata: Pubkey,
         collectionAuthority: Pubkey,
         payer: Pubkey,
         collectionMint: Pubkey,
         collection: Pubkey,
-        collectionMasterEdition: Pubkey
+        collectionMasterEdition: Pubkey,
+        sized: Boolean
     ): Instruction {
-        val body = byteArrayOf(18) // VerifyCollection
+        val body = byteArrayOf(if (sized) 30 else 18)
         
         return Instruction(
             programId = METAPLEX_PROGRAM,
@@ -654,7 +682,7 @@ object AdvancedNftOperations {
                 AccountMeta(collectionAuthority, isSigner = true, isWritable = false),
                 AccountMeta(payer, isSigner = true, isWritable = true),
                 AccountMeta(collectionMint, isSigner = false, isWritable = false),
-                AccountMeta(collection, isSigner = false, isWritable = false),
+                AccountMeta(collection, isSigner = false, isWritable = sized),
                 AccountMeta(collectionMasterEdition, isSigner = false, isWritable = false)
             ),
             data = body
@@ -728,10 +756,6 @@ object AdvancedNftOperations {
         for (i in 0 until 8) {
             buffer[offset + i] = ((value shr (i * 8)) and 0xFF).toByte()
         }
-    }
-    
-    private fun Long.toByteArray(): ByteArray {
-        return ByteArray(8) { i -> ((this shr (i * 8)) and 0xFF).toByte() }
     }
     
     private fun List<Byte>.toByteArray(): ByteArray {

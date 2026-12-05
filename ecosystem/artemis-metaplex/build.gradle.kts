@@ -12,6 +12,7 @@ kotlin {
       implementation(project(":artemis-core"))
       implementation(project(":artemis-rpc"))
       implementation(project(":artemis-tx"))
+      implementation(project(":artemis-vtx"))
       implementation(project(":artemis-nft-compat"))
       implementation(project(":artemis-candy-machine"))
       implementation(project(":artemis-candy-machine-presets"))
@@ -23,6 +24,7 @@ kotlin {
     }
     jvmTest.dependencies {
       implementation(kotlin("test"))
+      implementation(project(":artemis-programs"))
     }
   }
 }
