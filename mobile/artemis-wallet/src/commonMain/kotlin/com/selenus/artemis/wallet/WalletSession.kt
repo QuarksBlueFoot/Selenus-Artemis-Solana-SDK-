@@ -5,9 +5,13 @@ import com.selenus.artemis.runtime.Pubkey
 import com.selenus.artemis.runtime.Signer
 import com.selenus.artemis.tx.AccountMeta
 import com.selenus.artemis.tx.Instruction
+import com.selenus.artemis.vtx.TransactionExecutionException
 import com.selenus.artemis.vtx.TxConfig
 import com.selenus.artemis.vtx.TxEngine
+import com.selenus.artemis.vtx.TxPrepareResult
 import com.selenus.artemis.vtx.TxResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 
 /**
  * WalletSession - Unified signing session for any wallet type.
@@ -113,16 +117,86 @@ class WalletSession private constructor(
     ): TxResult {
         val engine = requireEngine()
         return when (strategy) {
-            is SignerStrategy.Adapter -> engine.execute(
-                instructions,
-                strategy.publicKey,
-                externalSign = { unsignedTx ->
-                    strategy.signTransaction(unsignedTx)
-                },
-                config
-            )
+            is SignerStrategy.Adapter ->
+                if (strategy.sendsThroughWallet()) {
+                    sendThroughWallet(engine, strategy, instructions, config)
+                } else {
+                    engine.execute(
+                        instructions,
+                        strategy.publicKey,
+                        externalSign = { unsignedTx -> strategy.signTransaction(unsignedTx) },
+                        config
+                    )
+                }
             else -> engine.execute(instructions, strategy.asSigner(), config)
         }
+    }
+
+    /**
+     * MWA 2 path: the engine builds, simulates and sizes the transaction,
+     * and the wallet signs and submits it with sign_and_send_transactions.
+     * The wallet is told the slot the transaction was built against, so its
+     * RPC does not reject a blockhash it has not seen yet. Confirmation is
+     * read back by signature, since the wallet may have changed the
+     * transaction before sending it.
+     */
+    private suspend fun sendThroughWallet(
+        engine: TxEngine,
+        strategy: SignerStrategy.Adapter,
+        instructions: List<Instruction>,
+        config: TxConfig
+    ): TxResult {
+        val prepared = when (val result = engine.prepare(instructions, strategy.publicKey, config)) {
+            is TxPrepareResult.SimulationFailed -> return TxResult.SimulationFailed(result.error, result.logs, result.unitsConsumed)
+            is TxPrepareResult.Ready -> result
+        }
+        val minContextSlot = try {
+            engine.rpc.getSlot("confirmed")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        val sent = try {
+            strategy.signAndSend(
+                prepared.transaction.serialize(),
+                SendTransactionOptions(
+                    minContextSlot = minContextSlot,
+                    skipPreflight = config.skipPreflight,
+                    waitForConfirmation = false
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return TxResult.SendFailed(e, attempts = 1)
+        }
+        if (sent.signature.isEmpty()) {
+            return TxResult.SendFailed(IllegalStateException("The wallet did not return a signature"), attempts = 1)
+        }
+        val logs = prepared.simulation?.logs
+        if (!config.awaitConfirmation) {
+            return TxResult.Success(sent.signature, attempts = 1, simulationLogs = logs, version = prepared.transaction.version)
+        }
+        repeat(config.confirmMaxAttempts) {
+            val status = try {
+                engine.rpc.getSignatureStatusesTyped(listOf(sent.signature)).firstOrNull()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (status != null) {
+                if (status.hasError) {
+                    return TxResult.SendFailed(TransactionExecutionException(sent.signature, status.err.toString()), attempts = 1)
+                }
+                if (status.isConfirmed) {
+                    return TxResult.Success(sent.signature, attempts = 1, simulationLogs = logs, version = prepared.transaction.version)
+                }
+            }
+            delay(config.confirmSleepMs)
+        }
+        return TxResult.ConfirmationFailed(sent.signature, attempts = 1)
     }
 
     private fun requireEngine(): TxEngine = requireNotNull(txEngine) {
@@ -142,6 +216,17 @@ class WalletSession private constructor(
          */
         fun fromAdapter(adapter: WalletAdapter, txEngine: TxEngine? = null): WalletSession {
             return WalletSession(SignerStrategy.Adapter(adapter), txEngine)
+        }
+
+        /**
+         * Like [fromAdapter], choosing how transactions reach the cluster.
+         * With [sendThroughWallet] (the default for [fromAdapter]) a wallet
+         * that supports sign_and_send_transactions submits them itself, as
+         * MWA 2 recommends; without it the wallet only signs and the engine
+         * sends.
+         */
+        fun fromAdapter(adapter: WalletAdapter, txEngine: TxEngine?, sendThroughWallet: Boolean): WalletSession {
+            return WalletSession(SignerStrategy.Adapter(adapter, sendThroughWallet), txEngine)
         }
 
         /**
@@ -186,8 +271,18 @@ sealed class SignerStrategy {
      * This bridges the WalletAdapter interface (async, request-based) to the
      * Signer interface (sync, direct) that TxEngine expects.
      */
-    class Adapter(private val adapter: WalletAdapter) : SignerStrategy() {
+    class Adapter(
+        private val adapter: WalletAdapter,
+        private val preferWalletSend: Boolean = true
+    ) : SignerStrategy() {
         override val publicKey: Pubkey = adapter.publicKey
+
+        /** Whether transactions go through the wallet's sign_and_send_transactions. */
+        internal suspend fun sendsThroughWallet(): Boolean =
+            preferWalletSend && adapter is WalletAdapterSignAndSend && adapter.getCapabilities().supportsSignAndSend
+
+        internal suspend fun signAndSend(transaction: ByteArray, options: SendTransactionOptions): SendTransactionResult =
+            (adapter as WalletAdapterSignAndSend).signAndSendTransaction(transaction, options)
 
         override fun asSigner(): Signer = object : Signer {
             override val publicKey: Pubkey = adapter.publicKey

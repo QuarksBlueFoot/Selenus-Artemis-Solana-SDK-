@@ -17,6 +17,7 @@ kotlin {
       implementation(project(":artemis-vtx"))
       implementation(project(":artemis-rpc"))
       implementation(project(":artemis-compute"))
+      implementation(libs.kotlinx.serialization.json)
     }
     commonTest.dependencies {
       implementation(kotlin("test"))
