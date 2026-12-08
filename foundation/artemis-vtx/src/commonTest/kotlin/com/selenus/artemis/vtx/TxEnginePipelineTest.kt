@@ -387,7 +387,7 @@ class TxEnginePipelineTest {
     val failure = assertIs<UnconfirmedSendException>(result.error)
     assertIs<RpcProtocolException>(failure.cause)
     assertEquals(rpc.sendAttempts.single().signature, result.signatureOrNull)
-    assertEquals(listOf(701L), rpc.sendContextSlots)
+    assertEquals(listOf<Long?>(701L), rpc.sendContextSlots)
     assertEquals(1, rpc.blockhashRequests)
   }
 
