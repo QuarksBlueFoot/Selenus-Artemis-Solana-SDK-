@@ -13,7 +13,8 @@
     "url": "https://github.com/QuarksBlueFoot/Selenus-Artemis-Solana-SDK-/issues"
   },
   "scripts": {
-    "test": "jest --runInBand"
+    "test": "npm run test:kit && jest --runInBand",
+    "test:kit": "node --test tests/kit.contract.cjs"
   },
   "files": [
     "android",
@@ -28,7 +29,9 @@
     "tests",
     "TROUBLESHOOTING.md",
     "package.json",
-    "README.md"
+    "README.md",
+    "kit.js",
+    "kit.d.ts"
   ],
   "keywords": [
     "react-native",

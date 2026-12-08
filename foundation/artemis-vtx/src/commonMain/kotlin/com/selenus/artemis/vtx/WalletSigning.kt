@@ -103,6 +103,59 @@ object WalletSigning {
     return merged
   }
 
+  /**
+   * Assemble a partially signed transaction directly from compiled message
+   * bytes and address-keyed signature slots. Every slot must be accounted for.
+   */
+  fun preparePartialSigning(
+    messageBytes: ByteArray,
+    signatures: Map<Pubkey, ByteArray?>,
+    signer: Pubkey
+  ): WireTransaction {
+    var transaction = WireTransaction.fromMessage(messageBytes)
+    val required = transaction.signerKeys
+    require(required.isNotEmpty() && required.size == transaction.header.numRequiredSignatures &&
+      required.toSet().size == required.size) { "Invalid signer layout" }
+    require(signer in required) { "Requested wallet is not a required signer" }
+    require(signatures.keys == required.toSet()) { "Signature slots do not match the compiled message" }
+    require(transaction.fitsSizeLimit) { "Transaction exceeds the active wire size limit" }
+    require(transaction.header.numReadonlySigned in 0 until required.size) { "Fee payer must be writable" }
+    require(transaction.header.numReadonlyUnsigned in 0..(transaction.staticAccountKeys.size - required.size)) {
+      "Invalid readonly account count"
+    }
+    for (key in required) {
+      val signature = signatures[key] ?: continue
+      require(signature.size == WireTransaction.SIGNATURE_LENGTH && signature.any { it != 0.toByte() }) {
+        "Use null for an empty signature slot"
+      }
+      transaction = transaction.withSignature(key, signature)
+    }
+    requireValidSignatures(transaction, "the input transaction")
+    return transaction
+  }
+
+  /**
+   * Extract only the requested wallet's signature from a strict response.
+   * A signature already present in the input does not count as a response,
+   * and signatures from another account cannot satisfy the requested slot.
+   */
+  fun signatureForSigner(unsigned: WireTransaction, response: ByteArray, signer: Pubkey): ByteArray {
+    val index = unsigned.signerKeys.indexOf(signer)
+    require(index >= 0) { "Requested wallet is not a required signer" }
+    val signature = if (response.size == WireTransaction.SIGNATURE_LENGTH) {
+      response
+    } else {
+      val returned = WireTransaction.decode(response)
+      if (!returned.messageBytes.contentEquals(unsigned.messageBytes)) throw WalletMessageChangedException()
+      requireValidSignatures(returned, "the returned transaction")
+      returned.signatures[index]
+    }
+    check(signature.any { it != 0.toByte() } && signer.verify(signature, unsigned.messageBytes)) {
+      "Wallet did not return a valid signature for the requested account"
+    }
+    return signature.copyOf()
+  }
+
   /** True when [response] carries a different message than [unsigned]: the signer changed the transaction. */
   fun wasModified(unsigned: WireTransaction, signed: WireTransaction): Boolean =
     !unsigned.messageBytes.contentEquals(signed.messageBytes)

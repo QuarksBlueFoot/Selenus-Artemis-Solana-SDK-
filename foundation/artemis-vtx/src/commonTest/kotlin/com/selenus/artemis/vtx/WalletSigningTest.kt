@@ -43,6 +43,43 @@ class WalletSigningTest {
   }
 
   @Test
+  fun `compiled messages preserve cosigner slots for every wire format`() {
+    val instructions = listOf(transfer(payer.publicKey), transfer(cosigner.publicKey))
+    val legacy = WireTransaction.unsigned(com.selenus.artemis.tx.Transaction(
+      payer.publicKey, blockhash, instructions
+    ).compileMessage())
+    for (message in listOf(legacy, v0(*instructions.toTypedArray()), v1(*instructions.toTypedArray()))) {
+      val prior = cosigner.sign(message.messageBytes)
+      val prepared = WalletSigning.preparePartialSigning(
+        message.messageBytes, mapOf(payer.publicKey to null, cosigner.publicKey to prior), payer.publicKey
+      )
+      assertContentEquals(message.messageBytes, prepared.messageBytes)
+      assertContentEquals(prior, prepared.signatures[prepared.signerKeys.indexOf(cosigner.publicKey)])
+      val response = prepared.signedBy(listOf(payer)).serialize()
+      assertContentEquals(payer.sign(message.messageBytes),
+        WalletSigning.signatureForSigner(prepared, response, payer.publicKey))
+      assertFailsWith<IllegalStateException> { WalletSigning.signatureForSigner(prepared, prior, payer.publicKey) }
+      assertFailsWith<IllegalStateException> { WalletSigning.signatureForSigner(prepared, prepared.serialize(), payer.publicKey) }
+    }
+  }
+
+  @Test
+  fun `partial signing rejects missing slots invalid cosignatures and message substitution`() {
+    val tx = v1(transfer(payer.publicKey), transfer(cosigner.publicKey))
+    assertFailsWith<IllegalArgumentException> {
+      WalletSigning.preparePartialSigning(tx.messageBytes, mapOf(payer.publicKey to null), payer.publicKey)
+    }
+    assertFailsWith<IllegalStateException> {
+      WalletSigning.preparePartialSigning(tx.messageBytes,
+        mapOf(payer.publicKey to null, cosigner.publicKey to ByteArray(64) { 3 }), payer.publicKey)
+    }
+    val replacement = v1(transfer(payer.publicKey, 100), transfer(cosigner.publicKey)).signedBy(listOf(payer))
+    assertFailsWith<WalletMessageChangedException> {
+      WalletSigning.signatureForSigner(tx, replacement.serialize(), payer.publicKey)
+    }
+  }
+
+  @Test
   fun `a bare signature is placed in the slot of the key it verifies for`() {
     val unsigned = v1(transfer(payer.publicKey), transfer(cosigner.publicKey))
     val afterCosigner = WalletSigning.accept(unsigned, cosigner.sign(unsigned.messageBytes))

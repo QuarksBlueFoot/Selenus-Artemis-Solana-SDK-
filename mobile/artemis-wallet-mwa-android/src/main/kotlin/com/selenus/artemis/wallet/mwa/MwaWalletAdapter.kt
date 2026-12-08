@@ -259,11 +259,13 @@ class MwaWalletAdapter(
       "MWA 2.0 makes this feature optional. Use signAndSendTransactions() instead.")
   }
 
-  val max = c.maxMessagesPerRequest ?: c.maxTransactionsPerRequest ?: messages.size
+  val max = c.maxTransactionsPerRequest ?: messages.size
   val chunks = chunk(messages, max)
   val out = ArrayList<ByteArray>(messages.size)
   for (part in chunks) {
-    out.addAll(client.signTransactions(s, part))
+    val signed = client.signTransactions(s, part)
+    check(signed.size == part.size) { "Wallet returned an unexpected signed transaction count" }
+    out.addAll(signed)
   }
   return out
 }

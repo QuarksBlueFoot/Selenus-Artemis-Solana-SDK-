@@ -51,6 +51,8 @@ import com.selenus.artemis.runtime.Pubkey
 import com.selenus.artemis.seedvault.SeedVaultManager
 import com.selenus.artemis.solanapay.SolanaPayUri
 import com.selenus.artemis.tx.Transaction
+import com.selenus.artemis.vtx.WalletSigning
+import com.selenus.artemis.tx.TransactionVersion
 import com.selenus.artemis.ws.ConnectionState
 import com.selenus.artemis.ws.RealtimeEngine
 import com.selenus.artemis.wallet.Commitment
@@ -343,6 +345,59 @@ class ArtemisModule(
                     promise.resolve(out)
                 } catch (e: Exception) {
                     promise.reject("SIGN_TXS_ERROR", e.message, e)
+                }
+            }
+        }
+    }
+
+    /**
+     * Kit-compatible partial signing boundary. The wire envelope is assembled
+     * in Artemis, not in a legacy JavaScript transaction implementation.
+     */
+    @ReactMethod
+    fun signCompiledMessages(expectedAddress: String, inputs: ReadableArray, promise: Promise) {
+        scope.launch {
+            mwaMutex.withLock {
+                try {
+                    val a = requireAdapter()
+                    val signer = Pubkey.fromBase58(expectedAddress)
+                    check(a.publicKey == signer) { "Wallet account changed" }
+                    val caps = a.getCapabilities()
+                    check(caps.supportsSignTransactions) { "Wallet does not support sign_transactions" }
+                    val prepared = (0 until inputs.size()).map { i ->
+                        val input = requireNotNull(inputs.getMap(i)) { "Missing compiled message at $i" }
+                        val message = Base64.getDecoder().decode(requireNotNull(input.getString("message")))
+                        require(message.size <= TransactionVersion.V1.maxTransactionSize) { "Message exceeds active size limit" }
+                        val slots = requireNotNull(input.getMap("signatures"))
+                        val iterator = slots.keySetIterator()
+                        val signatures = LinkedHashMap<Pubkey, ByteArray?>()
+                        while (iterator.hasNextKey()) {
+                            val address = iterator.nextKey()
+                            val key = Pubkey.fromBase58(address)
+                            require(key.toBase58() == address) { "Noncanonical signer address" }
+                            signatures[key] = if (slots.isNull(address)) null else
+                                Base64.getDecoder().decode(requireNotNull(slots.getString(address)))
+                        }
+                        WalletSigning.preparePartialSigning(message, signatures, signer).also { transaction ->
+                            require(transaction.version in caps.supportedTransactionVersions) {
+                                "Wallet does not support transaction version ${transaction.version}"
+                            }
+                        }
+                    }
+                    check(a === requireAdapter() && a.publicKey == signer) { "Wallet account changed" }
+                    @Suppress("DEPRECATION")
+                    val returned = if (prepared.isEmpty()) emptyList() else
+                        a.signMessages(prepared.map { it.serialize() }, SignTxRequest(purpose = "signCompiledMessages"))
+                    check(a === requireAdapter() && a.publicKey == signer) { "Wallet account changed" }
+                    check(returned.size == prepared.size) { "Wallet returned an unexpected signature count" }
+                    val out = Arguments.createArray()
+                    for (i in prepared.indices) {
+                        val signature = WalletSigning.signatureForSigner(prepared[i], returned[i], signer)
+                        out.pushString(Base64.getEncoder().encodeToString(signature))
+                    }
+                    promise.resolve(out)
+                } catch (e: Exception) {
+                    promise.reject("COMPILED_SIGN_ERROR", e.message, e)
                 }
             }
         }
@@ -1410,6 +1465,7 @@ class ArtemisModule(
         map.putBoolean("supportsSignIn", c.supportsSignIn())
         map.putBoolean("supportsLegacyTransactions", c.supportsLegacyTransactions())
         map.putBoolean("supportsVersionedTransactions", c.supportsVersionedTransactions())
+        map.putBoolean("supportsV1Transactions", c.supportsV1Transactions())
 
         val features = Arguments.createArray()
         c.allFeatures().forEach { features.pushString(it) }
@@ -1418,6 +1474,7 @@ class ArtemisModule(
         val versions = Arguments.createArray()
         if (c.supportsLegacyTransactions()) versions.pushString("legacy")
         if (c.supportsVersionedTransactions()) versions.pushInt(0)
+        if (c.supportsV1Transactions()) versions.pushInt(1)
         map.putArray("supportedTransactionVersions", versions)
         return map
     }

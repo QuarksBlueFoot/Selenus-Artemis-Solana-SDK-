@@ -48,6 +48,8 @@ export interface MwaCapabilities {
     supportsSignIn: boolean;
     supportsLegacyTransactions: boolean;
     supportsVersionedTransactions: boolean;
+    /** V1 support is independent of V0. Older native builds may omit this field. */
+    supportsV1Transactions?: boolean;
 }
 
 /**
