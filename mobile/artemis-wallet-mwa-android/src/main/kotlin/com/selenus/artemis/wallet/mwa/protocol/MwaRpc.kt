@@ -124,13 +124,17 @@ data class MwaCapabilities(
   /** Check if wallet supports versioned transactions (v0) */
   fun supportsVersionedTransactions(): Boolean = 
     supportedTransactionVersions?.any { it == 0 || it == "0" } == true
+
+  /** V1 support is independent of v0 and must be present in the wallet response. */
+  fun supportsV1Transactions(): Boolean =
+    supportedTransactionVersions?.any { it == 1 || it == "1" } == true
   
   /** Get all supported features as a set for easy checking */
   fun allFeatures(): Set<String> = features?.toSet() ?: emptySet()
 }
 
 /**
- * Custom serializer for transaction versions that can be "legacy" (String) or 0 (Int)
+ * Custom serializer for transaction versions represented as "legacy" or a numeric version.
  */
 object TransactionVersionSerializer : kotlinx.serialization.KSerializer<Any> {
   override val descriptor = kotlinx.serialization.descriptors.PrimitiveSerialDescriptor(

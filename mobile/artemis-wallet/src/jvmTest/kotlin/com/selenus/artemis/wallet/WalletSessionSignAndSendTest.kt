@@ -4,7 +4,10 @@ import com.selenus.artemis.rpc.RpcApi
 import com.selenus.artemis.rpc.RpcClient
 import com.selenus.artemis.runtime.Keypair
 import com.selenus.artemis.runtime.Pubkey
+import com.selenus.artemis.tx.TransactionVersion
 import com.selenus.artemis.vtx.TransactionExecutionException
+import com.selenus.artemis.vtx.TxVersion
+import com.selenus.artemis.vtx.UnsupportedTransactionVersionException
 import com.selenus.artemis.vtx.TxConfig
 import com.selenus.artemis.vtx.TxEngine
 import com.selenus.artemis.vtx.TxResult
@@ -32,11 +35,14 @@ class WalletSessionSignAndSendTest {
     private val recipient = Pubkey(ByteArray(32) { 9 })
     private val config = TxConfig(awaitConfirmation = true, confirmSleepMs = 1)
 
-    private class Wallet(private val key: Keypair) : WalletAdapter, WalletAdapterSignAndSend {
+    private class Wallet(
+        private val key: Keypair,
+        private val capabilities: WalletCapabilities = WalletCapabilities.defaultMobile()
+    ) : WalletAdapter, WalletAdapterSignAndSend {
         val sent = ArrayList<Pair<WireTransaction, SendTransactionOptions>>()
         var signed = 0
         override val publicKey: Pubkey = key.publicKey
-        override suspend fun getCapabilities() = WalletCapabilities()
+        override suspend fun getCapabilities() = capabilities
 
         override suspend fun signMessage(message: ByteArray, request: WalletRequest): ByteArray {
             signed++
@@ -103,6 +109,47 @@ class WalletSessionSignAndSendTest {
         assertTrue(wallet.sent.isEmpty())
         assertEquals(1, wallet.signed)
         assertEquals(1, rpc.calls.count { it == "sendTransaction" })
+    }
+
+    @Test
+    fun `auto uses legacy for a legacy only wallet`(): Unit = runBlocking {
+        val rpc = Chain()
+        val wallet = Wallet(key, WalletCapabilities())
+        val session = WalletSession.fromAdapter(wallet, TxEngine(RpcApi(rpc)))
+        assertIs<TxResult.Success>(session.sendSol(recipient, 1_000, config.copy(version = TxVersion.AUTO)))
+        assertEquals(TransactionVersion.LEGACY, wallet.sent.single().first.version)
+    }
+
+    @Test
+    fun `a v1 only wallet receives v1 in auto mode`(): Unit = runBlocking {
+        val rpc = Chain()
+        val wallet = Wallet(key, WalletCapabilities(supportsLegacyTransactions = false, supportsV1Transactions = true))
+        val session = WalletSession.fromAdapter(wallet, TxEngine(RpcApi(rpc)))
+        assertIs<TxResult.Success>(session.sendSol(recipient, 1_000, config.copy(version = TxVersion.AUTO)))
+        assertEquals(TransactionVersion.V1, wallet.sent.single().first.version)
+    }
+
+    @Test
+    fun `unsupported explicit versions stop before rpc and wallet approval`(): Unit = runBlocking {
+        val rpc = Chain()
+        val wallet = Wallet(key)
+        val session = WalletSession.fromAdapter(wallet, TxEngine(RpcApi(rpc)))
+        val result = assertIs<TxResult.SendFailed>(session.sendSol(recipient, 1_000, config.copy(version = TxVersion.V1)))
+        assertIs<UnsupportedTransactionVersionException>(result.error)
+        assertEquals(0, result.attempts)
+        assertTrue(rpc.calls.isEmpty())
+        assertTrue(wallet.sent.isEmpty())
+        assertEquals(0, wallet.signed)
+    }
+
+    @Test
+    fun `wallet with neither signing method fails before approval`(): Unit = runBlocking {
+        val rpc = Chain()
+        val wallet = Wallet(key, WalletCapabilities.defaultMobile().copy(supportsSignAndSend = false, supportsSignTransactions = false))
+        val session = WalletSession.fromAdapter(wallet, TxEngine(RpcApi(rpc)))
+        assertIs<TxResult.SendFailed>(session.sendSol(recipient, 1_000, config))
+        assertTrue(rpc.calls.isEmpty())
+        assertTrue(wallet.sent.isEmpty())
     }
 
     /** Just enough of a cluster for prepare, send and status checks. */

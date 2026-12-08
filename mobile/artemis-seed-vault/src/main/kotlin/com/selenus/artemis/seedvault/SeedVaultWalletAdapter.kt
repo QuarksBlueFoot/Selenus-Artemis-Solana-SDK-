@@ -31,7 +31,9 @@ class SeedVaultWalletAdapter(
             supportsPartialSign = false,
             supportsFeePayerSwap = false,
             supportsMultipleMessages = true,
-            supportsPreAuthorize = true
+            supportsPreAuthorize = true,
+            supportsVersionedTransactions = true,
+            supportsSignAndSend = false
         )
     }
 

@@ -206,6 +206,32 @@ class TxEnginePipelineTest {
     assertTrue(rpc.sent.isEmpty())
   }
 
+  @Test
+  fun `auto can build legacy for a legacy only signer`() = pipeline {
+    val rpc = ScriptedRpc()
+    val config = TxConfig(version = TxVersion.AUTO, allowedTransactionVersions = setOf(com.selenus.artemis.tx.TransactionVersion.LEGACY))
+    assertIs<TxResult.Success>(engine(rpc).execute(listOf(transfer(payer.publicKey, key(9), 5)), payer, config))
+    assertIs<WireTransaction.Legacy>(rpc.sent.single())
+    assertTrue(rpc.sent.single().verifySignatures())
+  }
+
+  @Test
+  fun `explicit unsupported formats fail before the rpc or signer`() = pipeline {
+    val rpc = ScriptedRpc()
+    val config = TxConfig(version = TxVersion.V1, allowedTransactionVersions = setOf(com.selenus.artemis.tx.TransactionVersion.V0))
+    val result = engine(rpc).execute(listOf(transfer(payer.publicKey, key(9), 5)), payer, config)
+    assertIs<UnsupportedTransactionVersionException>(assertIs<TxResult.SendFailed>(result).error)
+    assertTrue(rpc.sendAttempts.isEmpty())
+  }
+
+  @Test
+  fun `auto cannot promote an oversized transaction to an unsupported format`() = pipeline {
+    val rpc = ScriptedRpc()
+    val config = TxConfig(version = TxVersion.AUTO, allowedTransactionVersions = setOf(com.selenus.artemis.tx.TransactionVersion.V0))
+    assertIs<TransactionTooLargeException>(assertIs<TxResult.SendFailed>(engine(rpc).execute(manyTransfers(35), payer, config)).error)
+    assertTrue(rpc.sendAttempts.isEmpty())
+  }
+
   // ── External signing ────────────────────────────────────────────────────
 
   @Test

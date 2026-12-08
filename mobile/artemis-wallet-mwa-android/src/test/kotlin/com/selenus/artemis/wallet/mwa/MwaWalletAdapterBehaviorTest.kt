@@ -22,6 +22,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Assert.fail
 import org.junit.Test
 import java.security.KeyPair
@@ -188,7 +189,7 @@ class MwaWalletAdapterBehaviorTest {
         val caps = MwaCapabilities(
             maxTransactionsPerRequest = 5,
             maxMessagesPerRequest = 10,
-            supportedTransactionVersions = listOf("legacy", 0),
+            supportedTransactionVersions = listOf("legacy", 0, 1),
             features = listOf(
                 MwaCapabilities.FEATURE_SIGN_AND_SEND_TRANSACTIONS,
                 MwaCapabilities.FEATURE_SIGN_MESSAGES,
@@ -208,6 +209,9 @@ class MwaWalletAdapterBehaviorTest {
         assertEquals(10, exposed.maxMessagesPerRequest)
         assertTrue(exposed.supportsLegacyTransactions)
         assertTrue(exposed.supportsVersionedTransactions)
+        assertTrue(exposed.supportsV1Transactions)
+        assertFalse(MwaCapabilities(supportedTransactionVersions = listOf("legacy", 0)).supportsV1Transactions())
+        assertTrue(MwaCapabilities(supportedTransactionVersions = listOf("1")).supportsV1Transactions())
     }
 
     /**

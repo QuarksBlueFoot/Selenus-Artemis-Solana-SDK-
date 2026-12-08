@@ -42,6 +42,7 @@ class TransactionPlanner internal constructor(
 
   /** Plan [plan] into transactions. */
   fun plan(plan: InstructionPlan): TransactionPlan {
+    config.requireSupportedVersion()
     val out = when (plan) {
       is InstructionPlan.Parallel -> planParallel(plan)
       else -> planSequence(listOf(plan))
@@ -206,8 +207,10 @@ class TransactionPlanner internal constructor(
 
   private fun tooLarge(what: String): IllegalArgumentException {
     val limits = when (config.version) {
+      TxVersion.LEGACY -> "${TransactionVersion.LEGACY.maxTransactionSize} bytes (legacy)"
       TxVersion.V0 -> "${TransactionVersion.V0.maxTransactionSize} bytes (v0). TxVersion.V1 allows ${TransactionVersion.V1.maxTransactionSize}"
-      else -> "${TransactionVersion.V1.maxTransactionSize} bytes and ${V1Limits.CURRENT.maxAccounts} accounts (v1)"
+      TxVersion.V1 -> "${TransactionVersion.V1.maxTransactionSize} bytes and ${V1Limits.CURRENT.maxAccounts} accounts (v1)"
+      TxVersion.AUTO -> config.allowedTransactionVersions.joinToString { "${it.maxTransactionSize} bytes (${it.rpcValue})" }
     }
     return TransactionTooLargeException("$what does not fit in a single transaction: the limit is $limits")
   }

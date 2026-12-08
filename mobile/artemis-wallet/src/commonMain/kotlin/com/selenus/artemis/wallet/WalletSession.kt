@@ -10,6 +10,8 @@ import com.selenus.artemis.vtx.TxConfig
 import com.selenus.artemis.vtx.TxEngine
 import com.selenus.artemis.vtx.TxPrepareResult
 import com.selenus.artemis.vtx.TxResult
+import com.selenus.artemis.vtx.TxVersion
+import com.selenus.artemis.vtx.UnsupportedTransactionVersionException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
@@ -45,7 +47,7 @@ class WalletSession private constructor(
      */
     suspend fun send(
         ix: Instruction,
-        config: TxConfig = TxConfig()
+        config: TxConfig = TxConfig(version = TxVersion.AUTO)
     ): TxResult {
         requireEngine()
         return executeWithStrategy(listOf(ix), config)
@@ -56,7 +58,7 @@ class WalletSession private constructor(
      */
     suspend fun sendBatch(
         instructions: List<Instruction>,
-        config: TxConfig = TxConfig()
+        config: TxConfig = TxConfig(version = TxVersion.AUTO)
     ): TxResult {
         requireEngine()
         return executeWithStrategy(instructions, config)
@@ -85,7 +87,7 @@ class WalletSession private constructor(
     suspend fun sendSol(
         to: Pubkey,
         lamports: Long,
-        config: TxConfig = TxConfig()
+        config: TxConfig = TxConfig(version = TxVersion.AUTO)
     ): TxResult {
         requireEngine()
         val ix = systemTransfer(publicKey, to, lamports)
@@ -104,7 +106,7 @@ class WalletSession private constructor(
         source: Pubkey,
         destination: Pubkey,
         amount: Long,
-        config: TxConfig = TxConfig()
+        config: TxConfig = TxConfig(version = TxVersion.AUTO)
     ): TxResult {
         requireEngine()
         val ix = tokenTransfer(source, destination, publicKey, amount)
@@ -117,17 +119,29 @@ class WalletSession private constructor(
     ): TxResult {
         val engine = requireEngine()
         return when (strategy) {
-            is SignerStrategy.Adapter ->
-                if (strategy.sendsThroughWallet()) {
-                    sendThroughWallet(engine, strategy, instructions, config)
-                } else {
+            is SignerStrategy.Adapter -> {
+                val capabilities = strategy.capabilities()
+                val negotiated = config.copy(
+                    allowedTransactionVersions = config.allowedTransactionVersions intersect capabilities.supportedTransactionVersions
+                )
+                try {
+                    negotiated.requireSupportedVersion()
+                } catch (e: UnsupportedTransactionVersionException) {
+                    return TxResult.SendFailed(e, attempts = 0)
+                }
+                if (strategy.sendsThroughWallet(capabilities)) {
+                    sendThroughWallet(engine, strategy, instructions, negotiated)
+                } else if (capabilities.supportsSignTransactions) {
                     engine.execute(
                         instructions,
                         strategy.publicKey,
                         externalSign = { unsignedTx -> strategy.signTransaction(unsignedTx) },
-                        config
+                        negotiated
                     )
+                } else {
+                    TxResult.SendFailed(IllegalStateException("Wallet does not support an enabled transaction signing method"), attempts = 0)
                 }
+            }
             else -> engine.execute(instructions, strategy.asSigner(), config)
         }
     }
@@ -146,9 +160,15 @@ class WalletSession private constructor(
         instructions: List<Instruction>,
         config: TxConfig
     ): TxResult {
-        val prepared = when (val result = engine.prepare(instructions, strategy.publicKey, config)) {
-            is TxPrepareResult.SimulationFailed -> return TxResult.SimulationFailed(result.error, result.logs, result.unitsConsumed)
-            is TxPrepareResult.Ready -> result
+        val prepared = try {
+            when (val result = engine.prepare(instructions, strategy.publicKey, config)) {
+                is TxPrepareResult.SimulationFailed -> return TxResult.SimulationFailed(result.error, result.logs, result.unitsConsumed)
+                is TxPrepareResult.Ready -> result
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IllegalArgumentException) {
+            return TxResult.SendFailed(e, attempts = 0)
         }
         val minContextSlot = try {
             engine.rpc.getSlot("confirmed")
@@ -278,8 +298,10 @@ sealed class SignerStrategy {
         override val publicKey: Pubkey = adapter.publicKey
 
         /** Whether transactions go through the wallet's sign_and_send_transactions. */
-        internal suspend fun sendsThroughWallet(): Boolean =
-            preferWalletSend && adapter is WalletAdapterSignAndSend && adapter.getCapabilities().supportsSignAndSend
+        internal suspend fun capabilities(): WalletCapabilities = adapter.getCapabilities()
+
+        internal fun sendsThroughWallet(capabilities: WalletCapabilities): Boolean =
+            preferWalletSend && adapter is WalletAdapterSignAndSend && capabilities.supportsSignAndSend
 
         internal suspend fun signAndSend(transaction: ByteArray, options: SendTransactionOptions): SendTransactionResult =
             (adapter as WalletAdapterSignAndSend).signAndSendTransaction(transaction, options)

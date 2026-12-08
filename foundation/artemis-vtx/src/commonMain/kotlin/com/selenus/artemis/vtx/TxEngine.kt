@@ -12,6 +12,7 @@ import com.selenus.artemis.runtime.Pubkey
 import com.selenus.artemis.runtime.Signer
 import com.selenus.artemis.tx.AccountMeta
 import com.selenus.artemis.tx.Instruction
+import com.selenus.artemis.tx.Transaction
 import com.selenus.artemis.tx.TransactionVersion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -300,12 +301,29 @@ enum class TxVersion {
     V1,
 
     /**
-     * v0 when the transaction fits in a v0 packet, otherwise v1. Lets a
-     * transaction that outgrows 1232 bytes go through without the caller
-     * first creating and warming up a lookup table.
+     * Prefer v0 when supported and it fits, otherwise choose a permitted
+     * format. A legacy-only wallet can use legacy; a v1-capable wallet can
+     * send larger transactions without lookup tables.
      */
-    AUTO
+    AUTO,
+
+    /** Legacy transaction with no version prefix or address lookup tables. */
+    LEGACY;
+
+    val wireVersion: TransactionVersion?
+        get() = when (this) {
+            V0 -> TransactionVersion.V0
+            V1 -> TransactionVersion.V1
+            LEGACY -> TransactionVersion.LEGACY
+            AUTO -> null
+        }
 }
+
+/** No permitted wire format matches the requested transaction format. */
+class UnsupportedTransactionVersionException(
+    val requested: TxVersion,
+    val permitted: Set<TransactionVersion>
+) : IllegalArgumentException("Transaction format $requested is not supported; permitted formats: $permitted")
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // TxConfig - Transaction execution configuration
@@ -372,8 +390,20 @@ data class TxConfig(
      * Headroom added on top of measured resource usage, in percent. The
      * loaded-accounts limit always gets at least 10 KiB of room as well.
      */
-    val resourceLimitMarginPercent: Int = 10
-)
+    val resourceLimitMarginPercent: Int = 10,
+    /** Wire formats permitted by the signer, cluster and application policy. */
+    val allowedTransactionVersions: Set<TransactionVersion> = TransactionVersion.entries.toSet()
+) {
+    /** Validate before RPC, simulation or signing. AUTO must have at least one candidate. */
+    fun requireSupportedVersion() {
+        val requested = version.wireVersion
+        if (allowedTransactionVersions.isEmpty() ||
+            (requested != null && requested !in allowedTransactionVersions)
+        ) {
+            throw UnsupportedTransactionVersionException(version, allowedTransactionVersions)
+        }
+    }
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // TxContext - Mutable state machine for the pipeline
@@ -663,6 +693,7 @@ internal class TxPipeline(private val engine: TxEngine) {
 
     internal suspend fun prepare(ctx: TxContext) {
         val config = ctx.config
+        config.requireSupportedVersion()
         val nonceAccount = config.durableNonce
         if (nonceAccount != null) {
             requireNotNull(config.nonceAuthority) { "nonceAuthority is required when using durableNonce" }
@@ -684,6 +715,7 @@ internal class TxPipeline(private val engine: TxEngine) {
      */
     internal fun compile(ctx: TxContext, provisional: Boolean) {
         val config = ctx.config
+        config.requireSupportedVersion()
         val lead = ArrayList<Instruction>(1)
 
         // Durable nonce: AdvanceNonceAccount has to be the very first
@@ -714,29 +746,70 @@ internal class TxPipeline(private val engine: TxEngine) {
         ctx.transaction = when (config.version) {
             TxVersion.V0 -> buildV0(ctx, body, requested).also { requireFits(it) }
             TxVersion.V1 -> buildV1(ctx, measured = null, provisional = provisional)
-            TxVersion.AUTO -> {
-                val v0 = buildV0(ctx, body, requested)
-                if (v0.fitsSizeLimit) v0 else buildV1(ctx, measured = null, provisional = provisional, v0Size = v0.serializedSize)
-            }
+            TxVersion.LEGACY -> buildLegacy(ctx, body, requested).also { requireFits(it) }
+            TxVersion.AUTO -> buildAdaptive(ctx, body, requested, provisional)
         }
     }
 
-    private fun buildV0(ctx: TxContext, body: List<Instruction>, requested: ComputeBudgetSettings): WireTransaction {
+    private fun buildAdaptive(
+        ctx: TxContext,
+        body: List<Instruction>,
+        requested: ComputeBudgetSettings,
+        provisional: Boolean
+    ): WireTransaction {
+        val allowed = ctx.config.allowedTransactionVersions
+        if (TransactionVersion.V0 in allowed) {
+            val v0 = buildV0(ctx, body, requested)
+            if (v0.fitsSizeLimit) return v0
+            if (TransactionVersion.V1 in allowed) {
+                return buildV1(ctx, measured = null, provisional = provisional, v0Size = v0.serializedSize)
+            }
+            if (TransactionVersion.LEGACY !in allowed) {
+                requireFits(v0)
+                return v0
+            }
+        }
+        if (TransactionVersion.LEGACY in allowed) {
+            val legacy = buildLegacy(ctx, body, requested)
+            if (legacy.fitsSizeLimit) return legacy
+            if (TransactionVersion.V1 !in allowed) {
+                requireFits(legacy)
+                return legacy
+            }
+        }
+        return buildV1(ctx, measured = null, provisional = provisional)
+    }
+
+    private fun budgetInstructions(
+        ctx: TxContext,
+        body: List<Instruction>,
+        requested: ComputeBudgetSettings
+    ): List<Instruction> {
         var settings = requested
         val fee = ctx.config.priorityFeeLamports
         val limit = settings.computeUnitLimit
         if (fee != null) {
             require(limit != null && limit > 0) {
-                "priorityFeeLamports needs computeUnitLimit to be set for a v0 transaction; " +
-                    "v0 prices fees per compute unit"
+                "priorityFeeLamports needs computeUnitLimit to be set for legacy or v0; " +
+                    "these formats price fees per compute unit"
             }
             settings = settings.copy(computeUnitPrice = V1TransactionConfig.priceFromPriorityFee(fee, limit))
         }
 
         // AdvanceNonceAccount, when present, stays ahead of the budget instructions.
         val nonceCount = if (ctx.config.durableNonce != null) 1 else 0
-        val instructions = body.take(nonceCount) + settings.toInstructions() + body.drop(nonceCount)
+        return body.take(nonceCount) + settings.toInstructions() + body.drop(nonceCount)
+    }
 
+    private fun buildLegacy(ctx: TxContext, body: List<Instruction>, requested: ComputeBudgetSettings): WireTransaction {
+        val instructions = budgetInstructions(ctx, body, requested)
+        require(instructions.isNotEmpty()) { "instructions must not be empty" }
+        val message = Transaction(ctx.feePayer, ctx.requireBlockhash(), instructions).compileMessage()
+        return WireTransaction.unsigned(message)
+    }
+
+    private fun buildV0(ctx: TxContext, body: List<Instruction>, requested: ComputeBudgetSettings): WireTransaction {
+        val instructions = budgetInstructions(ctx, body, requested)
         val result = V0MessageCompiler.compile(
             feePayer = PublicKeyOnly(ctx.feePayer),
             recentBlockhash = ctx.requireBlockhash(),
@@ -1207,6 +1280,7 @@ class TxConfigBuilder internal constructor(base: TxConfig) {
     var loadedAccountsDataSizeLimit: Int? = base.loadedAccountsDataSizeLimit
     var autoResourceLimits: Boolean = base.autoResourceLimits
     var resourceLimitMarginPercent: Int = base.resourceLimitMarginPercent
+    var allowedTransactionVersions: Set<TransactionVersion> = base.allowedTransactionVersions
 
     internal fun build(): TxConfig = TxConfig(
         simulate = simulate,
@@ -1225,6 +1299,7 @@ class TxConfigBuilder internal constructor(base: TxConfig) {
         priorityFeeLamports = priorityFeeLamports,
         loadedAccountsDataSizeLimit = loadedAccountsDataSizeLimit,
         autoResourceLimits = autoResourceLimits,
-        resourceLimitMarginPercent = resourceLimitMarginPercent
+        resourceLimitMarginPercent = resourceLimitMarginPercent,
+        allowedTransactionVersions = allowedTransactionVersions
     )
 }

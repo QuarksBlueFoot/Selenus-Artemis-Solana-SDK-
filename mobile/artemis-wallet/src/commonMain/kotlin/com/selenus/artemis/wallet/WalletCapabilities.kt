@@ -1,5 +1,7 @@
 package com.selenus.artemis.wallet
 
+import com.selenus.artemis.tx.TransactionVersion
+
 /**
  * WalletCapabilities
  *
@@ -62,8 +64,18 @@ data class WalletCapabilities(
    * set this to true after detecting the `solana:signMessage` feature on the
    * authorized account record.
    */
-  val supportsSignArbitraryMessage: Boolean = false
+  val supportsSignArbitraryMessage: Boolean = false,
+
+  /** V1 must be advertised explicitly; v0 support does not imply v1 support. */
+  val supportsV1Transactions: Boolean = false
 ) {
+  val supportedTransactionVersions: Set<TransactionVersion>
+    get() = buildSet {
+      if (supportsLegacyTransactions) add(TransactionVersion.LEGACY)
+      if (supportsVersionedTransactions) add(TransactionVersion.V0)
+      if (supportsV1Transactions) add(TransactionVersion.V1)
+    }
+
   companion object {
     /** Default capabilities for mobile wallets */
     fun defaultMobile(): WalletCapabilities = WalletCapabilities(

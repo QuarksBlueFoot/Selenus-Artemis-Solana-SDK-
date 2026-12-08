@@ -102,6 +102,7 @@ class MwaWalletAdapter(
       supportsSignIn = c.supportsSignIn(),
       supportsLegacyTransactions = c.supportsLegacyTransactions(),
       supportsVersionedTransactions = c.supportsVersionedTransactions(),
+      supportsV1Transactions = c.supportsV1Transactions(),
       maxTransactionsPerRequest = c.maxTransactionsPerRequest,
       maxMessagesPerRequest = c.maxMessagesPerRequest,
       supportedFeatures = c.allFeatures()

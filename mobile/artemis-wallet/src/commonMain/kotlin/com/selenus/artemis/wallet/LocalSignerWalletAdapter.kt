@@ -22,7 +22,10 @@ class LocalSignerWalletAdapter(
       supportsPartialSign = true,
       supportsFeePayerSwap = true,
       supportsMultipleMessages = true,
-      supportsPreAuthorize = false
+      supportsPreAuthorize = false,
+      supportsVersionedTransactions = true,
+      supportsV1Transactions = true,
+      supportsSignAndSend = false
     )
   }
 
