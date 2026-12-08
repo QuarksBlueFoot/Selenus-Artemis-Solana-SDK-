@@ -72,6 +72,7 @@ Feature-by-feature source and evidence matrix for the Kotlin/Android Solana SDK 
 | Compute budget | `artemis-compute`, `artemis-programs` | Verified | instruction builder tests |
 | SPL Token | `artemis-programs` | Verified | native builders and compat tests |
 | Token-2022 transfer hook and TLV views | `artemis-token2022` | Verified | transfer hook builders, zero-copy TLV/account extension views |
+| Bounded borrowed mint/holding state | `artemis-core`, `artemis-token2022` | Implemented; isolated JVM reference checks passed | `WireView`, `WireCursor`, `TokenStateViewsTest`; direct extension lookup and complete suite qualification pending |
 | Token-2022 extension instructions and mint sizing | `artemis-token2022` | Verified against devnet | `Token2022ProgramTest`, `Token2022ExtensionValidationTest`; `DevnetToken2022Tests` creates mints with up to nine extensions, runs the account and authority instructions, and decodes the resulting accounts |
 | Anchor enum args | `artemis-anchor` | Verified | enum IDL parse/serialize/deserialize tests |
 
@@ -80,6 +81,7 @@ Feature-by-feature source and evidence matrix for the Kotlin/Android Solana SDK 
 | Capability | Artemis module | Status | Evidence |
 |---|---|---|---|
 | Typed JSON-RPC methods | `artemis-rpc` | Verified | typed method tests and compat shims |
+| Full-width unsigned RPC account values | `artemis-rpc`, `artemis-sol4k-compat` | Implemented; full CI pending | `UnsignedAccountModelsTest`, `Sol4kTransportParityTest`; exact balance, rent epoch, supply, token amounts, account-data tags and missing-account cardinality |
 | RPC envelope correlation | `artemis-rpc` | Implemented; full CI pending | `RpcEnvelopeTest`: strict IDs, versions, batch cardinality and error shape; no replay on malformed responses |
 | Native send context and uncertain acknowledgement | `artemis-rpc`, `artemis-vtx` | Implemented; full CI pending | `TxEnginePipelineTest`: context slot forwarding and expected signature retained on invalid acknowledgements |
 | Batch requests with per-item errors | `artemis-rpc` | Verified | batch result tests |

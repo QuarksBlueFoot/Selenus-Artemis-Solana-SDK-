@@ -6,6 +6,10 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Native bounded `WireView` / `WireCursor`, borrowed SPL Token and Token-2022 mint and holding views, full u64 field reads, and direct TLV extension lookup without building a list. Isolated JVM reference comparisons and truncation checks passed.
+- Exact unsigned RPC account, balance, token amount and mint-supply APIs. Legacy signed monetary APIs reject overflow, the rent epoch sentinel retains its raw bits, and account equality includes payload and metadata. Base58/base64 data tags are respected.
+- Sol4k account and balance adapters share the native unsigned parser instead of duplicating decoding. Core and Token-2022 JVM tests are included in normal CI and the publish gate. Full RPC and compatibility qualification is pending.
+
 - Optional React Native `/kit` partial and sending signers for Kit 8: native compiled-message assembly, exact signature-slot validation, signer identity checks, strict response validation and independent legacy/V0/V1 capability negotiation. Correct MWA transaction batch limit and response cardinality checks.
 - Compiled submission validates the full batch before broadcast and forwards the minimum RPC context slot as a decimal string across the bridge. Outcomes preserve locally known transaction IDs; stop after uncertain acknowledgement, do not rebuild the transaction or discard recovery inputs. Nine Node bridge contract tests pass; native and Kit type conformance remain pending.
 - Native `V0Migration.toV1` remaps resolved lookup-table indexes into inline V1 account groups, retains original signer and account roles, lifts supported compute-budget instructions, rejects ambiguous implicit limits and requires a caller-selected lifetime and new signatures.

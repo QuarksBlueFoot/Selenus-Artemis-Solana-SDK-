@@ -15,6 +15,8 @@ Use this table when writing README copy, release notes, marketing copy, or Maven
 | Artemis supports Mobile Wallet Adapter | Yes | native MWA modules, compat modules, MWA tests, API snapshots | "integrates with MWA 2.1.0 and provides source-compatible client shims" | "fixes every wallet bug" |
 | Artemis replaces Seed Vault | No | Seed Vault is a platform custody service | "uses Seed Vault through native and compat APIs" | "bypasses Seed Vault" |
 | Artemis supports Token-2022 | Yes for shipped extensions | Token-2022 tests and TLV/zero-copy views | "supports Token-2022 flows including transfer hooks and TLV extension views" | "complete confidential transfer replacement" |
+| Borrowed account state | Implemented; isolated wire and base-token checks passed | `TokenStateViewsTest`, `Token2022TlvTest` | "bounded borrowed reads with explicit ownership and exact unsigned amounts" | "zero allocations across all RPC decoding" |
+| Unsigned account values | Implemented; full qualification pending | `UnsignedAccountModelsTest`, `Sol4kTransportParityTest` | "lossless u64 account and token numeric APIs" | "complete unsigned coverage across every RPC method" |
 | Artemis supports Metaplex | Selected flows | NFT/DAS/Candy Machine bridge tests | "selected Metaplex, DAS, cNFT, and Candy Machine flows" | "full Metaplex replacement" |
 | Artemis replaces `multimult` Base58 imports | Yes for Base58 | `artemis-multimult-compat` tests and API snapshot | "source-compatible Base58 shim for multimult" | "complete multimult multibase implementation" |
 | Artemis is Maven-ready | Local staging configured; current build unqualified | root publish config, `artemis-bom`, local staging script | "development artifacts prepared for local staging" | "new version published" |

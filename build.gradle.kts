@@ -22,8 +22,8 @@ allprojects{
 // noisy in the staging repo rather than silent in Central.
 val artemisModuleDescriptions: Map<String, String> = mapOf(
     // Foundation
-    "artemis-core" to "Core Solana primitives: PublicKey, Keypair, base58, Ed25519, commitment levels, and shared types used by every Artemis module.",
-    "artemis-rpc" to "Coroutine-first Solana JSON-RPC with strict response correlation, injectable HTTP transport, typed batching, endpoint routing, and context-aware blockhash caching.",
+    "artemis-core" to "Core Solana primitives: public keys, signing, Base58, bounded borrowed byte views, little-endian cursors, and shared runtime types.",
+    "artemis-rpc" to "Coroutine-first Solana JSON-RPC with strict response correlation, lossless unsigned account values, injectable transport, typed batching, endpoint routing, and context-aware blockhash caching.",
     "artemis-ws" to "Solana WebSocket subscriptions (accountSubscribe, signatureSubscribe, programLogsSubscribe) with deterministic reconnect, replay, and epoch counters.",
     "artemis-tx" to "Legacy transaction compilation, canonical compact-u16 encoding, signed layout preservation, and native transaction primitives.",
     "artemis-vtx" to "Native legacy, v0 and v1 execution engine with structural transaction planning, bounded dependency-aware admission, adaptive wallet formats, signature verification, and submission recovery.",
@@ -519,7 +519,7 @@ val artemisModuleDescriptions: Map<String, String> = mapOf(
     "artemis-wallet-mwa-walletlib-android" to "Wallet-role Mobile Wallet Adapter 2.0 library for Android: parses association URIs, runs the wallet end of the HELLO handshake, dispatches authorize / sign / send requests to the wallet's UI.",
 
     // Ecosystem
-    "artemis-token2022" to "SPL Token-2022 client with extensions: transfer fee, interest bearing, default account state, metadata pointer, and confidential transfer scaffolding.",
+    "artemis-token2022" to "SPL Token and Token-2022 borrowed state views, bounded TLV extension lookup, transfer fee and other supported extension instruction builders.",
     "artemis-metaplex" to "Metaplex Token Metadata client: create and update metadata accounts, verify collections, master-edition instructions, and fetch on-chain + off-chain JSON metadata.",
     "artemis-mplcore" to "Metaplex MPL-Core asset client: create, update, transfer, burn, and plugin management for the new core NFT standard.",
     "artemis-cnft" to "Compressed NFT support: DAS (Digital Asset Standard) API client, Merkle proof verification, and transfer instruction builders.",

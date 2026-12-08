@@ -295,6 +295,35 @@ A configured durable nonce forces serial execution in every policy; a non-succes
 
 The dispatcher passed an isolated JVM smoke harness with a 1,000-task plan capped at five live operations, nested dependencies, account admission, nonce failure, empty barriers and cancellation. Full module CI and live-network performance qualification remain outstanding.
 
+### Borrowed account state and exact unsigned amounts
+
+```kotlin
+import com.selenus.artemis.runtime.Pubkey
+import com.selenus.artemis.tx.SolanaPrograms
+import com.selenus.artemis.token2022.TokenMintView
+import com.selenus.artemis.token2022.TokenStateFormat
+import com.selenus.artemis.token2022.Token2022Tlv
+
+val account = requireNotNull(rpc.getAccountInfoUnsigned(mintAddress))
+val format = when (account.owner) {
+    SolanaPrograms.TOKEN_PROGRAM -> TokenStateFormat.SPL_TOKEN
+    SolanaPrograms.TOKEN_2022_PROGRAM -> TokenStateFormat.TOKEN_2022
+    else -> error("Unexpected mint program")
+}
+val mint = TokenMintView.open(account.data, format)
+val supply: ULong = mint.supply
+val authority = mint.mintAuthority?.let { Pubkey(it.copyBytes()) }
+val fee = mint.extensions?.let {
+    Token2022Tlv.findValue(it, Token2022Tlv.ExtensionType.TRANSFER_FEE_CONFIG)
+}
+```
+
+`WireView` and `WireCursor` are bounded little-endian readers over a caller-owned buffer. Slices and token address fields borrow the existing bytes; use `copyBytes()` for an owned array or `snapshot()` to isolate a view. Keep borrowed backing bytes stable during use. Opening a mint or holding view checks the base layout, option tags, account type and padding; it does not validate extension-specific semantics or verify the RPC program owner. The caller must check the owner. `findValue` validates only the scanned prefix through the selected extension; use `decodeViews` to scan the complete initialized TLV sequence. Unknown extension values can still be inspected.
+
+Native RPC exposes `getBalanceUnsigned`, `getAccountInfoUnsigned`, `getMultipleAccountsUnsigned`, `getTokenAccountInfoUnsigned` and `getMintInfoUnsigned`. Monetary values are read as `ULong` without floating-point conversion. Missing accounts remain null; malformed values raise `RpcProtocolException`. Legacy monetary `Long` methods throw `RpcUnsignedRangeException` when the amount cannot fit. Legacy `AccountInfo.rentEpoch` retains the raw unsigned bits for source compatibility; use `rentEpochUnsigned` (the rent-exempt sentinel is `ULong.MAX_VALUE`, or -1 as a signed Long). Account equality now includes data, executable state and rent epoch. Encoded data honors its base58/base64 tag, and a bare string follows the RPC binary/base58 convention; unsupported compressed data is rejected. The sol4k shim delegates these account reads to the same native parser and adapts to its BigInteger result shape.
+
+The isolated JVM wire/token-state harness passed 100,000 randomized comparisons against little-endian ByteBuffer reads, all 247 truncated mint/holding base sizes, invalid ranges, token tags and borrowed/snapshot checks. Full TLV, RPC and compatibility regression execution remains a release gate.
+
 ### RPC response integrity
 
 The native HTTP client correlates response IDs to requests, verifies the JSON-RPC version and result/error shape, and checks batch cardinality and duplicate/unknown IDs before returning any batch result. A valid null result stays null. An explicit null error alongside a result is tolerated for provider compatibility. Valid application errors preserve their structured fields and do not penalize a healthy endpoint; the node-unhealthy error is tracked separately.
