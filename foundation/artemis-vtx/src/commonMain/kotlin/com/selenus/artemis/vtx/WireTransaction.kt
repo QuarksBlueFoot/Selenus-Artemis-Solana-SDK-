@@ -136,6 +136,12 @@ sealed class WireTransaction {
 
   val fitsSizeLimit: Boolean get() = serializedSize <= version.maxTransactionSize
 
+  /** Internal fast path: the caller owns a complete, validated set of slots. */
+  internal fun withOwnedSignatureSlots(slots: List<ByteArray>): WireTransaction {
+    require(slots.size == header.numRequiredSignatures && slots.all { it.size == SIGNATURE_LENGTH })
+    return withSignatures(slots)
+  }
+
   protected abstract fun withSignatures(signatures: List<ByteArray>): WireTransaction
 
   private fun paddedSignatures(): MutableList<ByteArray> {

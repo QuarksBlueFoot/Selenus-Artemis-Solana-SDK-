@@ -185,7 +185,18 @@ open class RpcApi(private val client: RpcClient) {
     return TransactionSimulationResult.fromJson(value)
   }
 
-  suspend fun sendTransaction(base64Tx: String, skipPreflight: Boolean = false, maxRetries: Int? = null, preflightCommitment: String = "processed"): String {
+  suspend fun sendTransaction(base64Tx: String, skipPreflight: Boolean = false, maxRetries: Int? = null, preflightCommitment: String = "processed"): String =
+    sendTransactionAtContext(base64Tx, null, skipPreflight, maxRetries, preflightCommitment)
+
+  /** Submit already-signed bytes with an optional minimum RPC context slot. */
+  suspend fun sendTransactionAtContext(
+    base64Tx: String,
+    minContextSlot: Long?,
+    skipPreflight: Boolean = false,
+    maxRetries: Int? = null,
+    preflightCommitment: String = "processed"
+  ): String {
+    require(minContextSlot == null || minContextSlot >= 0) { "minContextSlot must not be negative" }
     val params = buildJsonArray {
       add(JsonPrimitive(base64Tx))
       add(buildJsonObject {
@@ -193,6 +204,7 @@ open class RpcApi(private val client: RpcClient) {
         put("skipPreflight", skipPreflight)
         put("preflightCommitment", preflightCommitment)
         if (maxRetries != null) put("maxRetries", maxRetries)
+        if (minContextSlot != null) put("minContextSlot", minContextSlot)
       })
     }
     val res = client.call("sendTransaction", params)

@@ -21,6 +21,8 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -624,6 +626,7 @@ internal class ScriptedRpc : RpcClient {
 
   /** Every sendTransaction call, including the ones scripted to fail. */
   val sendAttempts = ArrayList<WireTransaction>()
+  val sendContextSlots = ArrayList<Long?>()
 
   /** Transactions the endpoint accepted, without repeats of the same signature. */
   val sent = ArrayList<WireTransaction>()
@@ -668,6 +671,7 @@ internal class ScriptedRpc : RpcClient {
     "sendTransaction" -> {
       val tx = decodeFirstParam(params)
       sendAttempts.add(tx)
+      sendContextSlots.add(params!!.jsonArray[1].jsonObject["minContextSlot"]?.jsonPrimitive?.longOrNull)
       onSend(tx)
       sendFailures.removeFirstOrNull()?.let { throw it }
       if (sent.none { it.signature == tx.signature }) sent.add(tx)

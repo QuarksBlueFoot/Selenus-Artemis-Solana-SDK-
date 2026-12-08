@@ -112,26 +112,67 @@ object WalletSigning {
     signatures: Map<Pubkey, ByteArray?>,
     signer: Pubkey
   ): WireTransaction {
-    var transaction = WireTransaction.fromMessage(messageBytes)
+    require(messageBytes.size <= V1Limits.CURRENT.maxTransactionSize) { "Message exceeds active wire size limit" }
+    val transaction = WireTransaction.fromMessage(messageBytes)
+    requireValidSigningLayout(transaction)
     val required = transaction.signerKeys
-    require(required.isNotEmpty() && required.size == transaction.header.numRequiredSignatures &&
-      required.toSet().size == required.size) { "Invalid signer layout" }
     require(signer in required) { "Requested wallet is not a required signer" }
     require(signatures.keys == required.toSet()) { "Signature slots do not match the compiled message" }
-    require(transaction.fitsSizeLimit) { "Transaction exceeds the active wire size limit" }
-    require(transaction.header.numReadonlySigned in 0 until required.size) { "Fee payer must be writable" }
-    require(transaction.header.numReadonlyUnsigned in 0..(transaction.staticAccountKeys.size - required.size)) {
-      "Invalid readonly account count"
-    }
-    for (key in required) {
-      val signature = signatures[key] ?: continue
+
+    val slots = required.map { key ->
+      val signature = signatures[key] ?: return@map ByteArray(WireTransaction.SIGNATURE_LENGTH)
       require(signature.size == WireTransaction.SIGNATURE_LENGTH && signature.any { it != 0.toByte() }) {
         "Use null for an empty signature slot"
       }
-      transaction = transaction.withSignature(key, signature)
+      check(key.verify(signature, transaction.messageBytes)) {
+        "The signature for ${key.toBase58()} in the input transaction does not verify against its message"
+      }
+      signature.copyOf()
     }
-    requireValidSignatures(transaction, "the input transaction")
-    return transaction
+    return transaction.withOwnedSignatureSlots(slots)
+  }
+
+  /**
+   * Validate structural signing constraints separately from historical
+   * decoding. V0 addresses loaded from tables still require on-chain
+   * resolution; this checks only their declared index layout.
+   */
+  private fun requireValidSigningLayout(transaction: WireTransaction) {
+    require(transaction.fitsSizeLimit) { "Transaction exceeds the active wire size limit" }
+    if (transaction is WireTransaction.V1) {
+      transaction.message.validate(V1Limits.CURRENT)
+      return
+    }
+    val static = transaction.staticAccountKeys
+    val required = transaction.header.numRequiredSignatures
+    require(required in 1..minOf(127, static.size)) { "Invalid signer layout" }
+    require(static.toSet().size == static.size) { "Duplicate static account" }
+    require(transaction.header.numReadonlySigned in 0 until required) { "Fee payer must be writable" }
+    require(transaction.header.numReadonlyUnsigned in 0..(static.size - required)) {
+      "Invalid readonly account count"
+    }
+    var accountCount = static.size
+    val lookupIndexes = HashSet<Pair<Pubkey, Int>>()
+    for (lookup in transaction.addressTableLookups) {
+      require(lookup.writableIndexes.isNotEmpty() || lookup.readonlyIndexes.isNotEmpty()) {
+        "Empty lookup descriptor"
+      }
+      for (indexes in listOf(lookup.writableIndexes, lookup.readonlyIndexes)) {
+        accountCount += indexes.size
+        for (index in indexes) {
+          require(lookupIndexes.add(lookup.accountKey to (index.toInt() and 255))) {
+            "Duplicate lookup index"
+          }
+        }
+      }
+    }
+    require(accountCount <= TransactionPlanner.DEFAULT_MAX_ACCOUNTS) { "Account lock limit exceeded" }
+    for (instruction in transaction.instructions) {
+      require(instruction.programIdIndex in 1 until static.size) { "Invalid program index" }
+      require(instruction.accountIndexes.all { (it.toInt() and 255) < accountCount }) {
+        "Instruction account index out of range"
+      }
+    }
   }
 
   /**
