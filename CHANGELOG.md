@@ -32,6 +32,8 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 - External signer responses reject unauthorized message changes; a deliberate validation overload supports application-approved changes.
 - RPC acknowledgements must match the locally known signature. Wallet-controlled submission can opt into confirmed receipt verification with `TxConfig.verifyWalletSubmission`; signature, exact message bytes and execution status are checked before success, and integrity failures retain the known signature without resubmitting.
 - Sol4k 0.9.0 migration work: transport and headers, simulation error logs, structured JSON-RPC errors, blockhash context, nullable fees and full-width account balance/rent epoch values. Full parity remains unqualified.
+- `CompiledSubmissionOutcome.error` carries why a submission is uncertain: the node's answer, the transport failure, or a mismatched acknowledgement. The state stays `UNCERTAIN`, since an earlier delivery of the same bytes may have been accepted.
+- A JSON-RPC error answered with a null ID, as servers send for a request they could not read, is raised as `RpcResponseException` with the server's code and message when it answers a single request. A null ID with a result, and any null ID inside a batch, are still protocol errors.
 - Maven and npm development version aligned at `2.4.0-dev.0`; native bridge reads the npm manifest. Local staging is non-publishing and remote publication requires an explicitly approved stable version.
 
 ### Existing V1 development changes
