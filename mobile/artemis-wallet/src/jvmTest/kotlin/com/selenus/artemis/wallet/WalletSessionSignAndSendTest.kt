@@ -122,6 +122,15 @@ class WalletSessionSignAndSendTest {
     }
 
     @Test
+    fun `default session prefers v1 when both versions are advertised`(): Unit = runBlocking {
+        val rpc = Chain()
+        val wallet = Wallet(key, WalletCapabilities(supportsVersionedTransactions = true, supportsV1Transactions = true))
+        val session = WalletSession.fromAdapter(wallet, TxEngine(RpcApi(rpc)))
+        assertIs<TxResult.Success>(session.sendSol(recipient, 1_000))
+        assertEquals(TransactionVersion.V1, wallet.sent.single().first.version)
+    }
+
+    @Test
     fun `a v1 only wallet receives v1 in auto mode`(): Unit = runBlocking {
         val rpc = Chain()
         val wallet = Wallet(key, WalletCapabilities(supportsLegacyTransactions = false, supportsV1Transactions = true))

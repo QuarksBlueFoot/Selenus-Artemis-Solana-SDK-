@@ -7,11 +7,9 @@ import com.selenus.artemis.tx.TransactionVersion
 /**
  * Splits an [InstructionPlan] into the fewest transactions that fit.
  *
- * Every candidate is sized by compiling it with the same code [TxEngine]
- * uses to send it, with the same compute budget, durable nonce and lookup
- * tables, so a planned transaction fits when it is built for real. The
- * limits are those of [TxConfig.version]: 1232 bytes for v0, 4096 bytes
- * and 64 accounts for v1, and either for [TxVersion.AUTO].
+ * Candidates use the execution compiler's structural footprint without
+ * serializing intermediate messages. The same configured protocol limits,
+ * compute budget, nonce and lookup tables apply to planning and execution.
  *
  * Packing is greedy and keeps order: an instruction joins the open
  * transaction when it fits there and starts the next one when it does
@@ -31,11 +29,6 @@ class TransactionPlanner internal constructor(
   private val feePayer: Pubkey,
   private val config: TxConfig,
   private val lookupTables: List<AddressLookupTableAccount>,
-  /**
-   * Most accounts one transaction may reference, lookup table entries
-   * included. 64 is the account lock limit every cluster enforces today.
-   */
-  private val maxAccounts: Int = DEFAULT_MAX_ACCOUNTS,
   /** Byte limit per transaction, below the format's own limit. Null for the format limit. */
   private val maxTransactionSize: Int? = null
 ) {
@@ -60,8 +53,12 @@ class TransactionPlanner internal constructor(
    * Serialized size of [instructions] as one transaction, or null when they
    * do not fit. The format is the one the engine would pick.
    */
-  fun measure(instructions: List<Instruction>): Int? {
-    if (instructions.isEmpty()) return 0
+  fun measure(instructions: List<Instruction>): Int? =
+    if (instructions.isEmpty()) 0 else footprint(instructions)?.serializedBytes
+
+  /** Exact wire size and account, signature and instruction counts without a serialized message. */
+  fun footprint(instructions: List<Instruction>): TransactionFootprint? {
+    if (instructions.isEmpty()) return null
     val ctx = TxContext(
       instructions = instructions,
       signers = emptyList(),
@@ -70,18 +67,15 @@ class TransactionPlanner internal constructor(
       lookupTables = lookupTables,
       blockhash = PLACEHOLDER_BLOCKHASH
     )
-    val tx = try {
-      TxPipeline(engine).compile(ctx, provisional = false)
-      ctx.requireTransaction()
+    val footprint = try {
+      TxPipeline(engine).measure(ctx)
     } catch (_: IllegalArgumentException) {
       return null
     } catch (_: IllegalStateException) {
       return null
     }
-    if (!tx.fitsSizeLimit) return null
-    if (maxTransactionSize != null && tx.serializedSize > maxTransactionSize) return null
-    if (accountCount(tx) > maxAccounts) return null
-    return tx.serializedSize
+    if (maxTransactionSize != null && footprint.serializedBytes > maxTransactionSize) return null
+    return footprint
   }
 
   // ── Sequential ──────────────────────────────────────────────────────────
@@ -202,15 +196,15 @@ class TransactionPlanner internal constructor(
     )
   }
 
-  private fun accountCount(tx: WireTransaction): Int =
-    tx.staticAccountKeys.size + tx.addressTableLookups.sumOf { it.writableIndexes.size + it.readonlyIndexes.size }
-
   private fun tooLarge(what: String): IllegalArgumentException {
     val limits = when (config.version) {
       TxVersion.LEGACY -> "${TransactionVersion.LEGACY.maxTransactionSize} bytes (legacy)"
-      TxVersion.V0 -> "${TransactionVersion.V0.maxTransactionSize} bytes (v0). TxVersion.V1 allows ${TransactionVersion.V1.maxTransactionSize}"
-      TxVersion.V1 -> "${TransactionVersion.V1.maxTransactionSize} bytes and ${V1Limits.CURRENT.maxAccounts} accounts (v1)"
-      TxVersion.AUTO -> config.allowedTransactionVersions.joinToString { "${it.maxTransactionSize} bytes (${it.rpcValue})" }
+      TxVersion.V0 -> "${TransactionVersion.V0.maxTransactionSize} bytes (v0). TxVersion.V1 allows ${config.v1Limits.maxTransactionSize}"
+      TxVersion.V1 -> "${config.v1Limits.maxTransactionSize} bytes and ${config.v1Limits.maxAccounts} accounts (v1)"
+      TxVersion.AUTO -> config.allowedTransactionVersions.joinToString {
+        val size = if (it == TransactionVersion.V1) config.v1Limits.maxTransactionSize else it.maxTransactionSize
+        "$size bytes (${it.rpcValue})"
+      }
     }
     return TransactionTooLargeException("$what does not fit in a single transaction: the limit is $limits")
   }

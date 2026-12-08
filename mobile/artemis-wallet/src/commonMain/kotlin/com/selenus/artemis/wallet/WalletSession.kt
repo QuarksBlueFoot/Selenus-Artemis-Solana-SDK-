@@ -47,7 +47,7 @@ class WalletSession private constructor(
      */
     suspend fun send(
         ix: Instruction,
-        config: TxConfig = TxConfig(version = TxVersion.AUTO)
+        config: TxConfig = TxConfig(version = TxVersion.AUTO, preferV1 = true)
     ): TxResult {
         requireEngine()
         return executeWithStrategy(listOf(ix), config)
@@ -58,7 +58,7 @@ class WalletSession private constructor(
      */
     suspend fun sendBatch(
         instructions: List<Instruction>,
-        config: TxConfig = TxConfig(version = TxVersion.AUTO)
+        config: TxConfig = TxConfig(version = TxVersion.AUTO, preferV1 = true)
     ): TxResult {
         requireEngine()
         return executeWithStrategy(instructions, config)
@@ -87,7 +87,7 @@ class WalletSession private constructor(
     suspend fun sendSol(
         to: Pubkey,
         lamports: Long,
-        config: TxConfig = TxConfig(version = TxVersion.AUTO)
+        config: TxConfig = TxConfig(version = TxVersion.AUTO, preferV1 = true)
     ): TxResult {
         requireEngine()
         val ix = systemTransfer(publicKey, to, lamports)
@@ -106,7 +106,7 @@ class WalletSession private constructor(
         source: Pubkey,
         destination: Pubkey,
         amount: Long,
-        config: TxConfig = TxConfig(version = TxVersion.AUTO)
+        config: TxConfig = TxConfig(version = TxVersion.AUTO, preferV1 = true)
     ): TxResult {
         requireEngine()
         val ix = tokenTransfer(source, destination, publicKey, amount)
