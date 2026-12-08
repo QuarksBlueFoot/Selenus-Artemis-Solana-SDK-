@@ -2,6 +2,7 @@ package com.selenus.artemis.rpc
 
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Common RPC client interface.
@@ -72,5 +73,12 @@ sealed class BatchItemResult {
     val isError: Boolean get() = this is Err
 }
 
-class RpcException(message: String) : RuntimeException(message)
+open class RpcException(message: String) : RuntimeException(message)
+
+/** JSON-RPC failure with its structured error and exact response envelope intact. */
+class RpcResponseException(val error: JsonObject, val rawResponse: String) : RpcException(error.toString()) {
+    val code: Int = (error["code"] as? JsonPrimitive)?.content?.toIntOrNull() ?: -32000
+    val rpcMessage: String = (error["message"] as? JsonPrimitive)?.content ?: error.toString()
+    val data: JsonElement? = error["data"]
+}
 class RpcHttpException(val code: Int) : RuntimeException("HTTP $code")

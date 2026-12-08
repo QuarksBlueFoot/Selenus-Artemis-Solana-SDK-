@@ -1,6 +1,7 @@
 package com.selenus.artemis.rpc
 
 import kotlinx.serialization.json.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -85,11 +86,16 @@ class JsonRpcClient(
       try {
         val bodyText = withContext(Dispatchers.IO) { doPost(payload.toString(), target) }
         val json = Json.parseToJsonElement(bodyText).jsonObject
-        json["error"]?.let { throw RpcException(it.toString()) }
+        json["error"]?.takeUnless { it is JsonNull }?.let {
+          if (it is JsonObject) throw RpcResponseException(it, bodyText)
+          throw RpcException("Malformed JSON-RPC error: $it")
+        }
         val latency = System.currentTimeMillis() - start
         if (router != null) router.reportSuccess(method, target, latency)
         else endpointPool?.reportSuccess(target, latency)
         return json
+      } catch (e: CancellationException) {
+        throw e
       } catch (t: Throwable) {
         lastErr = t
         if (router != null) router.reportFailure(method, target)
@@ -168,6 +174,8 @@ class JsonRpcClient(
         }
         endpointPool?.reportSuccess(target, System.currentTimeMillis() - start)
         return mapped
+      } catch (e: CancellationException) {
+        throw e
       } catch (t: Throwable) {
         lastErr = t
         endpointPool?.reportFailure(target)
@@ -205,6 +213,7 @@ class JsonRpcClient(
 
   private fun shouldRetry(t: Throwable, attempt: Int): Boolean {
     if (attempt >= config.maxAttempts) return false
+    if (t is RpcResponseException) return false
     if (t is RpcHttpException) {
       if (t.code == 429) return config.retryOnHttp429
       if (t.code >= 500) return config.retryOnHttp5xx

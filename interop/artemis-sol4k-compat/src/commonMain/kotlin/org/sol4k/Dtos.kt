@@ -7,38 +7,8 @@
  */
 package org.sol4k
 
-/**
- * Typed account information returned by `Connection.getAccountInfo`.
- *
- * sol4k exposes this as a data class. `null` means the account does not exist
- * on-chain.
- */
-data class AccountInfo(
-    val lamports: Long,
-    val owner: PublicKey,
-    val data: ByteArray,
-    val executable: Boolean,
-    val rentEpoch: Long
-) {
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is AccountInfo) return false
-        return lamports == other.lamports &&
-            owner == other.owner &&
-            data.contentEquals(other.data) &&
-            executable == other.executable &&
-            rentEpoch == other.rentEpoch
-    }
-
-    override fun hashCode(): Int {
-        var result = lamports.hashCode()
-        result = 31 * result + owner.hashCode()
-        result = 31 * result + data.contentHashCode()
-        result = 31 * result + executable.hashCode()
-        result = 31 * result + rentEpoch.hashCode()
-        return result
-    }
-}
+/** Source-compatible top-level name for the canonical sol4k API account type. */
+typealias AccountInfo = org.sol4k.api.AccountInfo
 
 /**
  * Solana cluster epoch info as returned by `getEpochInfo`.
@@ -57,8 +27,12 @@ data class EpochInfo(
  */
 data class Blockhash(
     val blockhash: String,
+    val slot: Long,
     val lastValidBlockHeight: Long
-)
+) {
+    /** Older callers did not supply a context slot. */
+    constructor(blockhash: String, lastValidBlockHeight: Long) : this(blockhash, 0L, lastValidBlockHeight)
+}
 
 /**
  * `getHealth` response. Matches upstream sol4k's enum shape so `when(health)`
@@ -83,6 +57,10 @@ data class TokenAccountBalance(
     val value: TokenAmount
 ) {
     data class Context(val slot: Long)
+
+    val amount: java.math.BigInteger get() = java.math.BigInteger(value.amount)
+    val decimals: Int get() = value.decimals
+    val uiAmount: String get() = value.uiAmountString
 }
 
 /** A single prioritization fee record from `getRecentPrioritizationFees`. */
@@ -102,7 +80,10 @@ sealed class TransactionSimulation {
     data class ReturnData(val programId: String, val data: String)
 }
 
-data class TransactionSimulationError(val error: String) : TransactionSimulation()
+data class TransactionSimulationError @JvmOverloads constructor(
+    val error: String,
+    val logs: List<String>? = null
+) : TransactionSimulation()
 
 data class TransactionSimulationSuccess(
     val logs: List<String>,
@@ -120,4 +101,6 @@ data class TransactionSignature(
     val memo: String?,
     val blockTime: Long?,
     val confirmationStatus: String?
-)
+) {
+    val isError: Boolean get() = err != null
+}

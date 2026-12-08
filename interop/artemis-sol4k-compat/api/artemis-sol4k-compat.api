@@ -29,70 +29,68 @@
   L37  class SetComputeUnitPriceInstruction(val microLamports: Long) : Instruction {
 
 ## commonMain/kotlin/org/sol4k/Connection.kt (package org.sol4k)
-  L46  class Connection @JvmOverloads constructor(
-  L48  val commitment: Commitment = Commitment.FINALIZED
-  L67  fun asArtemis(): RpcApi = rpc
-  L70  fun getBalance(walletAddress: PublicKey): BigInteger = runBlocking {
-  L76  fun getTokenAccountBalance(accountAddress: PublicKey, commitment: Commitment = this.commitment): TokenAccountBalance = runBlocking {
-  L77  val json = rpc.getTokenAccountBalance(accountAddress.toBase58(), commitment.value)
-  L78  val context = json["context"]?.jsonObject
-  L80  val value = json["value"]?.jsonObject
-  L82  val slot = context["slot"]?.jsonPrimitive?.long
-  L92  fun getLatestBlockhash(commitment: Commitment = this.commitment): String = runBlocking {
-  L98  fun getLatestBlockhashExtended(commitment: Commitment = this.commitment): Blockhash = runBlocking {
-  L99  val result = rpc.getLatestBlockhash(commitment.value)
-  L108  fun isBlockhashValid(blockhash: String, commitment: Commitment = this.commitment): Boolean = runBlocking {
-  L113  fun getHealth(): Health = runBlocking {
-  L118  fun getEpochInfo(): EpochInfo = runBlocking {
-  L119  val typed = rpc.getEpochInfoTyped(commitment.value)
-  L131  fun getIdentity(): PublicKey = runBlocking {
-  L136  fun getVersion(): Version = runBlocking {
-  L137  val typed = rpc.getVersionTyped()
-  L142  fun getTransactionCount(): Long = runBlocking {
-  L147  fun getAccountInfo(accountAddress: PublicKey): AccountInfo? = runBlocking {
-  L148  val parsed = rpc.getAccountInfoParsed(accountAddress.toBase58(), commitment.value) ?: return@runBlocking null
-  L159  fun getMultipleAccounts(accountAddresses: List<PublicKey>): List<AccountInfo?> = runBlocking {
-  L160  val json = rpc.getMultipleAccounts(accountAddresses.map { it.toBase58() }, commitment.value)
-  L161  val values = json["value"]?.jsonArray ?: return@runBlocking emptyList<AccountInfo?>()
-  L166  val obj = entry.jsonObject
-  L167  val lamports = obj["lamports"]?.jsonPrimitive?.long ?: 0L
-  L168  val ownerStr = obj["owner"]?.jsonPrimitive?.content ?: return@map null
-  L169  val executable = obj["executable"]?.jsonPrimitive?.content?.toBoolean() ?: false
-  L170  val rentEpoch = obj["rentEpoch"]?.jsonPrimitive?.long ?: 0L
-  L171  val dataArr = obj["data"]?.jsonArray
-  L172  val data = if (dataArr != null && dataArr.isNotEmpty()) {
-  L189  fun getMinimumBalanceForRentExemption(space: Int): Long = runBlocking {
-  L194  fun getTokenSupply(tokenPubkey: String): TokenAmount = runBlocking {
-  L195  val typed = rpc.getTokenSupplyTyped(tokenPubkey, commitment.value)
-  L205  fun requestAirdrop(pubkey: PublicKey, amount: Long): String = runBlocking {
-  L210  fun sendTransaction(rawTransaction: ByteArray): String = runBlocking {
-  L215  fun sendTransaction(transaction: Transaction): String = sendTransaction(transaction.serialize())
-  L218  fun sendTransaction(transaction: VersionedTransaction): String =
-  L222  fun simulateTransaction(rawTransaction: ByteArray): TransactionSimulation = runBlocking {
-  L223  val json = rpc.simulateTransaction(
-  L231  fun simulateTransaction(transaction: Transaction): TransactionSimulation =
-  L235  fun simulateTransaction(transaction: VersionedTransaction): TransactionSimulation =
-  L243  fun getFeeForMessage(message: TransactionMessage): Long? = getFeeForMessage(message.serialize())
-  L245  fun getFeeForMessage(serializedMessage: ByteArray): Long? = runBlocking {
-  L246  val encoded = PlatformBase64.encode(serializedMessage)
-  L247  val fee = rpc.getFeeForMessage(encoded, commitment.value)
-  L253  fun getRecentPrioritizationFees(accountAddresses: List<PublicKey> = emptyList()): List<PrioritizationFee> = runBlocking {
-  L254  val addresses = if (accountAddresses.isEmpty()) null else accountAddresses.map { it.toBase58() }
-  L255  val array = rpc.getRecentPrioritizationFees(addresses)
-  L257  val obj = element.jsonObject
-  L273  fun getSignaturesForAddress(
-  L280  val array = rpc.getSignaturesForAddress(
-  L288  val obj = entry.jsonObject
-  L305  val amount = obj["amount"]?.jsonPrimitive?.content
-  L307  val decimals = obj["decimals"]?.jsonPrimitive?.content?.toIntOrNull()
-  L318  val value = json["value"]?.jsonObject
-  L320  val err = value["err"]?.takeUnless { it is JsonNull }?.toString()
-  L322  val logs = value["logs"]?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList()
-  L323  val unitsConsumed = value["unitsConsumed"]?.jsonPrimitive?.long
-  L324  val returnData = value["returnData"]?.takeUnless { it is JsonNull }?.jsonObject?.let { rd ->
-  L325  val programId = rd["programId"]?.jsonPrimitive?.content
-  L327  val dataArr = rd["data"]?.jsonArray
-  L328  val dataStr = dataArr?.firstOrNull()?.jsonPrimitive?.content ?: ""
+  L52  class Connection @JvmOverloads constructor(
+  L54  val commitment: Commitment = Commitment.FINALIZED,
+  L87  fun asArtemis(): RpcApi = rpc
+  L90  fun getBalance(walletAddress: PublicKey): BigInteger = blocking {
+  L91  val params = buildJsonArray {
+  L95  val response = rpc.callRaw("getBalance", params)
+  L101  fun getTokenAccountBalance(accountAddress: PublicKey, commitment: Commitment = this.commitment): TokenAccountBalance = blocking {
+  L102  val json = rpc.getTokenAccountBalance(accountAddress.toBase58(), commitment.value)
+  L103  val context = json["context"]?.jsonObject
+  L105  val value = json["value"]?.jsonObject
+  L107  val slot = context["slot"]?.jsonPrimitive?.long
+  L117  fun getLatestBlockhash(commitment: Commitment = this.commitment): String = blocking {
+  L123  fun getLatestBlockhashExtended(commitment: Commitment = this.commitment): Blockhash = blocking {
+  L124  val result = rpc.getLatestBlockhash(commitment.value)
+  L134  fun isBlockhashValid(blockhash: String, commitment: Commitment = this.commitment): Boolean = blocking {
+  L139  fun getHealth(): Health = blocking {
+  L144  fun getEpochInfo(): EpochInfo = blocking {
+  L145  val typed = rpc.getEpochInfoTyped(commitment.value)
+  L157  fun getIdentity(): PublicKey = blocking {
+  L162  fun getVersion(): Version = blocking {
+  L163  val typed = rpc.getVersionTyped()
+  L168  fun getTransactionCount(): Long = blocking {
+  L173  fun getAccountInfo(accountAddress: PublicKey): AccountInfo? = blocking {
+  L174  val response = rpc.getAccountInfo(accountAddress.toBase58(), commitment.value)
+  L179  fun getMultipleAccounts(accountAddresses: List<PublicKey>): List<AccountInfo?> = blocking {
+  L180  val json = rpc.getMultipleAccounts(accountAddresses.map { it.toBase58() }, commitment.value)
+  L181  val values = requireNotNull(json["value"]) { "Missing account values" }.jsonArray
+  L187  fun getMinimumBalanceForRentExemption(space: Int): Long = blocking {
+  L192  fun getTokenSupply(tokenPubkey: String): TokenAmount = blocking {
+  L193  val typed = rpc.getTokenSupplyTyped(tokenPubkey, commitment.value)
+  L203  fun requestAirdrop(pubkey: PublicKey, amount: Long): String = blocking {
+  L208  fun sendTransaction(rawTransaction: ByteArray): String = blocking {
+  L213  fun sendTransaction(transaction: Transaction): String = sendTransaction(transaction.serialize())
+  L216  fun sendTransaction(transaction: VersionedTransaction): String =
+  L220  fun simulateTransaction(rawTransaction: ByteArray): TransactionSimulation = blocking {
+  L221  val json = rpc.simulateTransaction(
+  L229  fun simulateTransaction(transaction: Transaction): TransactionSimulation =
+  L233  fun simulateTransaction(transaction: VersionedTransaction): TransactionSimulation =
+  L241  fun getFeeForMessage(message: TransactionMessage): Long? = getFeeForMessage(message.serialize())
+  L243  fun getFeeForMessage(serializedMessage: ByteArray): Long? = blocking {
+  L244  val encoded = PlatformBase64.encode(serializedMessage)
+  L250  fun getRecentPrioritizationFees(accountAddresses: List<PublicKey> = emptyList()): List<PrioritizationFee> = blocking {
+  L251  val addresses = if (accountAddresses.isEmpty()) null else accountAddresses.map { it.toBase58() }
+  L252  val array = rpc.getRecentPrioritizationFees(addresses)
+  L254  val obj = element.jsonObject
+  L270  fun getSignaturesForAddress(
+  L278  val array = rpc.getSignaturesForAddress(
+  L286  val obj = entry.jsonObject
+  L303  val number = BigInteger(requireNotNull(obj[key]) { "Missing $key" }.jsonPrimitive.content)
+  L310  val account = entry.jsonObject
+  L311  val payload = requireNotNull(account["data"]) { "Missing account data" }.jsonArray
+  L313  val data = PlatformBase64.decode(payload[0].jsonPrimitive.content)
+  L325  val amount = obj["amount"]?.jsonPrimitive?.content
+  L327  val decimals = obj["decimals"]?.jsonPrimitive?.content?.toIntOrNull()
+  L338  val value = requireNotNull(json["value"]) { "Missing simulation value" }.jsonObject
+  L339  val err = value["err"]?.takeUnless { it is JsonNull }
+  L340  val logs = (value["logs"] as? JsonArray)?.map { it.jsonPrimitive.content }
+  L347  val unitsConsumed = value["unitsConsumed"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.long
+  L348  val returnData = value["returnData"]?.takeUnless { it is JsonNull }?.jsonObject?.let { rd ->
+  L349  val programId = rd["programId"]?.jsonPrimitive?.content
+  L351  val dataArr = rd["data"]?.jsonArray
+  L352  val dataStr = dataArr?.firstOrNull()?.jsonPrimitive?.content ?: ""
 
 ## commonMain/kotlin/org/sol4k/Constants.kt (package org.sol4k)
   L12  object Constants {
@@ -122,51 +120,52 @@
   L79  inline fun transaction(block: TransactionBuilder.() -> Unit): Transaction =
 
 ## commonMain/kotlin/org/sol4k/Dtos.kt (package org.sol4k)
-  L16  data class AccountInfo(
-  L17  val lamports: Long,
-  L18  val owner: PublicKey,
-  L19  val data: ByteArray,
-  L20  val executable: Boolean,
-  L21  val rentEpoch: Long
-  L34  var result = lamports.hashCode()
-  L46  data class EpochInfo(
-  L47  val absoluteSlot: Long,
-  L48  val blockHeight: Long,
-  L49  val epoch: Long,
-  L50  val slotIndex: Long,
-  L51  val slotsInEpoch: Long,
-  L52  val transactionCount: Long?
-  L58  data class Blockhash(
-  L59  val blockhash: String,
-  L60  val lastValidBlockHeight: Long
-  L67  enum class Health { OK, ERROR }
-  L70  data class Version(val solanaCore: String, val featureSet: Long?)
-  L73  data class TokenAmount(
-  L74  val amount: String,
-  L75  val decimals: Int,
-  L76  val uiAmount: Double?,
-  L77  val uiAmountString: String
-  L81  data class TokenAccountBalance(
-  L82  val context: Context,
-  L83  val value: TokenAmount
-  L85  data class Context(val slot: Long)
-  L89  data class PrioritizationFee(
-  L90  val slot: Long,
-  L91  val prioritizationFee: Long
-  L101  sealed class TransactionSimulation {
-  L102  data class ReturnData(val programId: String, val data: String)
-  L105  data class TransactionSimulationError(val error: String) : TransactionSimulation()
-  L107  data class TransactionSimulationSuccess(
-  L108  val logs: List<String>,
-  L109  val unitsConsumed: Long? = null,
-  L110  val returnData: TransactionSimulation.ReturnData? = null
-  L116  data class TransactionSignature(
-  L117  val signature: String,
-  L118  val slot: Long,
-  L119  val err: String?,
-  L120  val memo: String?,
-  L121  val blockTime: Long?,
-  L122  val confirmationStatus: String?
+  L11  typealias AccountInfo = org.sol4k.api.AccountInfo
+  L16  data class EpochInfo(
+  L17  val absoluteSlot: Long,
+  L18  val blockHeight: Long,
+  L19  val epoch: Long,
+  L20  val slotIndex: Long,
+  L21  val slotsInEpoch: Long,
+  L22  val transactionCount: Long?
+  L28  data class Blockhash(
+  L29  val blockhash: String,
+  L30  val slot: Long,
+  L31  val lastValidBlockHeight: Long
+  L41  enum class Health { OK, ERROR }
+  L44  data class Version(val solanaCore: String, val featureSet: Long?)
+  L47  data class TokenAmount(
+  L48  val amount: String,
+  L49  val decimals: Int,
+  L50  val uiAmount: Double?,
+  L51  val uiAmountString: String
+  L55  data class TokenAccountBalance(
+  L56  val context: Context,
+  L57  val value: TokenAmount
+  L59  data class Context(val slot: Long)
+  L61  val amount: java.math.BigInteger get() = java.math.BigInteger(value.amount)
+  L62  val decimals: Int get() = value.decimals
+  L63  val uiAmount: String get() = value.uiAmountString
+  L67  data class PrioritizationFee(
+  L68  val slot: Long,
+  L69  val prioritizationFee: Long
+  L79  sealed class TransactionSimulation {
+  L80  data class ReturnData(val programId: String, val data: String)
+  L83  data class TransactionSimulationError @JvmOverloads constructor(
+  L84  val error: String,
+  L85  val logs: List<String>? = null
+  L88  data class TransactionSimulationSuccess(
+  L89  val logs: List<String>,
+  L90  val unitsConsumed: Long? = null,
+  L91  val returnData: TransactionSimulation.ReturnData? = null
+  L97  data class TransactionSignature(
+  L98  val signature: String,
+  L99  val slot: Long,
+  L100  val err: String?,
+  L101  val memo: String?,
+  L102  val blockTime: Long?,
+  L103  val confirmationStatus: String?
+  L105  val isError: Boolean get() = err != null
 
 ## commonMain/kotlin/org/sol4k/Instructions.kt (package org.sol4k)
   L32  data class AccountMeta @JvmOverloads constructor(
@@ -266,7 +265,7 @@
   L43  val result = d.await()
 
 ## commonMain/kotlin/org/sol4k/RpcUrl.kt (package org.sol4k)
-  L17  enum class RpcUrl(val value: String) {
+  L4  enum class RpcUrl(val value: String) {
 
 ## commonMain/kotlin/org/sol4k/SendAndWatch.kt (package org.sol4k)
   L24  sealed class ConfirmationState {
@@ -404,24 +403,27 @@
   L464  val byte = bytes[offset + read].toInt() and 0xFF
 
 ## commonMain/kotlin/org/sol4k/api/ApiTypes.kt (package org.sol4k.api)
-  L25  typealias Commitment = org.sol4k.Commitment
-  L28  data class AccountInfo(
-  L29  val lamports: Long,
-  L30  val owner: org.sol4k.PublicKey,
-  L31  val data: ByteArray,
-  L32  val executable: Boolean,
-  L33  val rentEpoch: Long
-  L46  var result = lamports.hashCode()
-  L56  data class IsBlockhashValidResult(val valid: Boolean, val slot: Long)
-  L58  typealias Blockhash = TopBlockhash
-  L59  typealias EpochInfo = TopEpochInfo
-  L60  typealias Health = TopHealth
-  L61  typealias PrioritizationFee = TopPrioritizationFee
-  L62  typealias TokenAmount = TopTokenAmount
-  L63  typealias TokenAccountBalance = TopTokenAccountBalance
-  L64  typealias TransactionSignature = TopTransactionSignature
-  L65  typealias TransactionSimulation = TopTransactionSimulation
-  L66  typealias Version = TopVersion
+  L26  typealias Commitment = org.sol4k.Commitment
+  L29  data class AccountInfo(
+  L30  val data: ByteArray,
+  L31  val executable: Boolean,
+  L32  val lamports: BigInteger,
+  L33  val owner: org.sol4k.PublicKey,
+  L34  val rentEpoch: BigInteger,
+  L35  val space: Int
+  L52  var result = data.contentHashCode()
+  L62  data class IsBlockhashValidResult(val valid: Boolean, val slot: Long)
+  L64  typealias Blockhash = TopBlockhash
+  L65  typealias EpochInfo = TopEpochInfo
+  L66  typealias Health = TopHealth
+  L67  typealias PrioritizationFee = TopPrioritizationFee
+  L68  typealias TokenAmount = TopTokenAmount
+  L69  typealias TokenAccountBalance = TopTokenAccountBalance
+  L70  typealias TransactionSignature = TopTransactionSignature
+  L71  typealias TransactionSimulation = TopTransactionSimulation
+  L72  typealias TransactionSimulationError = org.sol4k.TransactionSimulationError
+  L73  typealias TransactionSimulationSuccess = org.sol4k.TransactionSimulationSuccess
+  L74  typealias Version = TopVersion
 
 ## commonMain/kotlin/org/sol4k/exception/Exceptions.kt (package org.sol4k.exception)
   L25  data class RpcException(
@@ -440,6 +442,20 @@
   L19  typealias SetComputeUnitLimitInstruction = org.sol4k.SetComputeUnitLimitInstruction
   L20  typealias SetComputeUnitPriceInstruction = org.sol4k.SetComputeUnitPriceInstruction
   L21  typealias Instruction = org.sol4k.Instruction
+
+## commonMain/kotlin/org/sol4k/rpc/TokenAmount.kt (package org.sol4k.rpc)
+  L4  typealias TokenAmount = org.sol4k.TokenAmount
+
+## commonMain/kotlin/org/sol4k/transport/HttpUrlConnectionTransport.kt (package org.sol4k.transport)
+  L8  class HttpUrlConnectionTransport : RpcTransport {
+  L10  val endpoint = URI(url).toURL()
+  L12  val connection = endpoint.openConnection() as HttpURLConnection
+  L21  val bytes = body.toByteArray(Charsets.UTF_8)
+  L24  val status = connection.responseCode
+
+## commonMain/kotlin/org/sol4k/transport/RpcTransport.kt (package org.sol4k.transport)
+  L4  interface RpcTransport {
+  L5  fun post(url: String, body: String, headers: Map<String, String> = emptyMap()): String
 
 ## jvmTest/kotlin/org/sol4k/Sol4kCompatExtraTest.kt (package org.sol4k)
   L26  class Sol4kCompatExtraTest {
@@ -526,6 +542,38 @@
   L93  val bytes = original.serialize()
   L94  val restored = TransactionMessage.deserialize(bytes)
   L102  fun `Commitment value matches wire string`() {
+
+## jvmTest/kotlin/org/sol4k/Sol4kTransportParityTest.kt (package org.sol4k)
+  L25  class Sol4kTransportParityTest {
+  L29  var calls = 0
+  L30  var lastUrl = ""
+  L31  var lastHeaders: Map<String, String> = emptyMap()
+  L32  var lastRequest = JsonObject(emptyMap())
+  L47  fun customTransportReceivesHeadersAndSupportsNativeRpc() {
+  L48  val transport = Transport { request ->
+  L55  val headers = mutableMapOf("Authorization" to "test-token", "X-Client" to "example")
+  L56  val connection = Connection(RpcUrl.MAINNET, transport = transport, headers = headers)
+  L66  fun mainnetIsAnEnumConstantAndOldSpellingIsAnAlias() {
+  L73  fun preservesRpcErrorsWithoutReplayingTheRequest() {
+  L74  var calls = 0
+  L75  val response = """{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"invalid params","data":{"reason":"test"}}}"""
+  L76  val transport = object : RpcTransport {
+  L82  val connection = Connection("https://rpc.example", transport = transport)
+  L83  val failure = assertFailsWith<RpcException> { connection.getHealth() }
+  L91  fun simulationPreservesErrorLogsAndOriginalBlockhash() {
+  L92  val transport = Transport {
+  L95  val result = assertIs<TransactionSimulationError>(
+  L100  val options = transport.lastRequest["params"]!!.jsonArray[1].jsonObject
+  L105  fun preservesBlockhashSlotAndZeroFee() {
+  L106  val transport = Transport { request ->
+  L112  val connection = Connection("https://rpc.example", transport = transport)
+  L115  val expired = Connection("https://rpc.example", transport = Transport { buildJsonObject { put("value", JsonNull) } })
+  L120  fun accountValuesDoNotOverflowSignedLong() {
+  L121  val account = Json.parseToJsonElement("""{"lamports":18446744073709551615,"owner":"11111111111111111111111111111111","executable":false,"rentEpoch":18446744073709551615,"data":["AQI=","base64"],"space":2}""")
+  L122  val transport = Transport { request ->
+  L129  val connection = Connection("https://rpc.example", transport = transport)
+  L130  val info: AccountInfo = requireNotNull(connection.getAccountInfo(key))
+  L131  val max = BigInteger("18446744073709551615")
 
 ## jvmTest/kotlin/org/sol4k/TransactionVersionGuardTest.kt (package org.sol4k)
   L14  class TransactionVersionGuardTest {
