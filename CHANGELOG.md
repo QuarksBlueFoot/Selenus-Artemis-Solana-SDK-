@@ -6,6 +6,9 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- V1 footprint analysis shares configuration and structural validation with compilation, measuring candidates without ordering keys or constructing compiled instructions/index buffers. The isolated scan passed 10,000 randomized equivalence checks; full compiler/engine regression and an opt-in JVM allocation/latency workload are included.
+- Sol4k transaction compatibility now uses retained native wire snapshots, canonical decoding and signer-address slots. `TransactionMessage.newMessage` builds V0 as upstream does; `newV1Message` and `VersionedTransaction` cover native V1. V0 lookup contents are required for an editable projection, not for round-trip serialization. Legacy `Transaction` remains legacy-only. The API snapshot and focused regression fixtures were updated; full conformance is pending.
+
 - Dependency-free Codama 1.x fixed-layout Kotlin renderer: typed native instruction builders, exact-size instruction encoding, checked borrowed account views, multi-byte field discriminators and deterministic schema digests. Compatible with the supported subset of Hopper Codama exports. Seven generator tests passed; generated Kotlin integration coverage is added to the existing native JVM gate. Unsupported schema nodes fail explicitly.
 
 - Native bounded `WireView` / `WireCursor`, borrowed SPL Token and Token-2022 mint and holding views, full u64 field reads, and direct TLV extension lookup without building a list. Isolated JVM reference comparisons and truncation checks passed.

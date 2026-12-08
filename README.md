@@ -269,7 +269,13 @@ val outcome = engine.execute(plan, listOf(keypair),
     config = TxConfig(version = TxVersion.AUTO, preferV1 = true))
 ```
 
-`TransactionFootprint` reports bytes, accounts, signatures and instructions without serializing intermediate candidates. Parallel packing favors shared account layouts through marginal wire-cost scoring. Packed writes use bounded exponential probes and binary refinement. Packing is heuristic; it does not guarantee globally minimal transaction count.
+`TransactionFootprint` reports bytes, accounts, signatures and instructions without serializing intermediate candidates. For V1, the planner calls `V1MessageCompiler.measure`, which shares configuration resolution and structural validation with the compiler without constructing ordered account lists, compiled instruction objects or account-index buffers. Parallel packing favors shared account layouts through marginal wire-cost scoring. Packed writes use bounded exponential probes and binary refinement. Packing is heuristic; it does not guarantee globally minimal transaction count.
+
+### Measurement qualification
+
+The V1 structural scan passed 10,000 randomized isolated JVM comparisons against the previous layout and index construction algorithm. In a 24-instruction shared-account workload, five alternating 100,000-operation rounds on Kotlin/JVM 1.9 and Java 21 reported median 6.68 µs / 5,712 allocated bytes for the earlier algorithm and 4.23 µs / 2,848 bytes for the structural scan. The isolated harness used test dependencies: these are not full-SDK or competitor benchmarks. The new compiler and planner integration has its own regression tests and remains subject to full build qualification.
+
+Run the opt-in full native JVM workload described in [V1 measurement benchmark](docs/V1_MEASUREMENT_BENCHMARK.md) to compare current native measurement with compiled-message construction.
 
 ### Bounded, dependency-aware plan execution
 
@@ -492,7 +498,7 @@ the native surface (`ArtemisMobile.create`, `WalletSession`, `TxEngine`, `RpcApi
 
 ### SMS-client-compat ready
 
-Use the matching compatibility artifact to preserve supported upstream imports. Source and runtime conformance vary by upstream version. The sol4k 0.9.0 target includes new transport, header, response and unsigned-account-value support, but complete upstream parity is not yet qualified. MWA client and walletlib shims still target 2.1.0; modern upstream 2.2.1 behavior is not certified. See [PARITY_MATRIX.md](docs/PARITY_MATRIX.md) for evidence and limitations. The optional React Native `/kit` entry point provides Kit 8 partial and sending signers backed by native compiled-message signing and RPC submission. It is a development integration, not a claim of full JavaScript SDK parity or official adoption.
+Use the matching compatibility artifact to preserve supported upstream imports. Source and runtime conformance vary by upstream version. The sol4k 0.9.0 target includes transport, headers, response types, unsigned account values and a native compiled-message adapter, but complete upstream parity is not yet qualified. The compatibility `TransactionMessage.newMessage` now constructs V0 even without lookup tables, matching upstream. Use `Transaction` for legacy and `VersionedTransaction` for V0 or V1. Decoded layouts preserve the exact original message and signature slots; editing uses an explicit rebuild. V0 inspection of loaded accounts requires supplying the lookup table contents with `withResolvedLookupTables`. V1 construction uses `newV1Message` with an explicit configuration; V1 edits require that native construction path. Signature lists contain one slot per required signer, including empty slots. These are deliberate changes from the previous shim, not a claim of binary compatibility. MWA client and walletlib shims still target 2.1.0; modern upstream 2.2.1 behavior is not certified. See [PARITY_MATRIX.md](docs/PARITY_MATRIX.md) for evidence and limitations. The optional React Native `/kit` entry point provides Kit 8 partial and sending signers backed by native compiled-message signing and RPC submission. It is a development integration, not a claim of full JavaScript SDK parity or official adoption.
 
 ### Solana Kit on React Native (development)
 
