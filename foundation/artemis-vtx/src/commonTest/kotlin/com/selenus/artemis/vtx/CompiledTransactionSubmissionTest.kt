@@ -2,6 +2,7 @@ package com.selenus.artemis.vtx
 
 import com.selenus.artemis.rpc.RpcApi
 import com.selenus.artemis.rpc.RpcHttpException
+import com.selenus.artemis.rpc.RpcProtocolException
 import com.selenus.artemis.runtime.Keypair
 import com.selenus.artemis.runtime.Pubkey
 import com.selenus.artemis.tx.AccountMeta
@@ -12,6 +13,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 
 class CompiledTransactionSubmissionTest {
     private val payer = Keypair.fromSeed(ByteArray(32) { 1 })
@@ -37,7 +39,7 @@ class CompiledTransactionSubmissionTest {
         val result = CompiledTransactionSubmission(RpcApi(rpc)).submit(txs.map(::input), cosigner.publicKey, 777)
         assertEquals(txs.map { it.signature }, result.map { it.signature })
         assertEquals(List(3) { CompiledSubmissionState.ACKNOWLEDGED }, result.map { it.state })
-        assertEquals(List(3) { 777L }, rpc.sendContextSlots)
+        assertEquals(List<Long?>(3) { 777L }, rpc.sendContextSlots)
         assertEquals(0, rpc.blockhashRequests)
         txs.zip(rpc.sendAttempts).forEach { (original, sent) -> assertContentEquals(original.serialize(), sent.serialize()) }
     }
@@ -63,6 +65,8 @@ class CompiledTransactionSubmissionTest {
             CompiledSubmissionState.NOT_ATTEMPTED), result.map { it.state })
         assertEquals(txs.map { it.signature }, result.map { it.signature })
         assertEquals(1, rpc.sendAttempts.size)
+        assertIs<RpcProtocolException>(result.first().error)
+        assertEquals(listOf(null, null), result.drop(1).map { it.error })
     }
 
     @Test
@@ -71,6 +75,7 @@ class CompiledTransactionSubmissionTest {
         rpc.sendFailures.add(RpcHttpException(503))
         val result = CompiledTransactionSubmission(RpcApi(rpc)).submit(inputs().map(::input), payer.publicKey)
         assertEquals(CompiledSubmissionState.UNCERTAIN, result.first().state)
+        assertEquals(503, assertIs<RpcHttpException>(result.first().error).code)
         assertEquals(1, rpc.sendAttempts.size)
         assertEquals(0, rpc.blockhashRequests)
     }
