@@ -15,13 +15,11 @@ import com.selenus.artemis.rpc.HttpTransport
 import com.selenus.artemis.rpc.JsonRpcClient
 import com.selenus.artemis.rpc.RpcResponseException
 import com.selenus.artemis.rpc.RpcApi
+import com.selenus.artemis.rpc.UnsignedAccountInfo
 import com.selenus.artemis.runtime.PlatformBase64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.boolean
-import kotlinx.serialization.json.buildJsonObject
 import org.sol4k.exception.RpcException
 import org.sol4k.transport.HttpUrlConnectionTransport
 import org.sol4k.transport.RpcTransport
@@ -88,12 +86,7 @@ class Connection @JvmOverloads constructor(
 
     /** Return the balance of [walletAddress] in lamports. */
     fun getBalance(walletAddress: PublicKey): BigInteger = blocking {
-        val params = buildJsonArray {
-            add(JsonPrimitive(walletAddress.toBase58()))
-            add(buildJsonObject { put("commitment", JsonPrimitive(commitment.value)) })
-        }
-        val response = rpc.callRaw("getBalance", params)
-        unsigned64(requireNotNull(response["result"]).jsonObject, "value")
+        BigInteger(rpc.getBalanceUnsigned(walletAddress.toBase58(), commitment.value).toString())
     }
 
     /** Return the token account balance of [accountAddress]. */
@@ -171,16 +164,13 @@ class Connection @JvmOverloads constructor(
 
     /** Return the [AccountInfo] for [accountAddress], or `null` if it does not exist. */
     fun getAccountInfo(accountAddress: PublicKey): AccountInfo? = blocking {
-        val response = rpc.getAccountInfo(accountAddress.toBase58(), commitment.value)
-        parseAccount(requireNotNull(response["value"]) { "Missing account value" })
+        rpc.getAccountInfoUnsigned(accountAddress.toBase58(), commitment.value)?.let(::adaptAccount)
     }
 
     /** Return [AccountInfo] records for each pubkey in [accountAddresses]. */
     fun getMultipleAccounts(accountAddresses: List<PublicKey>): List<AccountInfo?> = blocking {
-        val json = rpc.getMultipleAccounts(accountAddresses.map { it.toBase58() }, commitment.value)
-        val values = requireNotNull(json["value"]) { "Missing account values" }.jsonArray
-        require(values.size == accountAddresses.size) { "Account response count does not match request" }
-        values.map(::parseAccount)
+        rpc.getMultipleAccountsUnsigned(accountAddresses.map { it.toBase58() }, commitment.value)
+            .map { it?.let(::adaptAccount) }
     }
 
     /** Return the minimum lamports required to make a [space]-byte account rent-exempt. */
@@ -299,25 +289,16 @@ class Connection @JvmOverloads constructor(
 
     // ─── helpers ────────────────────────────────────────────────────────────
 
-    private fun unsigned64(obj: JsonObject, key: String): BigInteger {
-        val number = BigInteger(requireNotNull(obj[key]) { "Missing $key" }.jsonPrimitive.content)
-        require(number.signum() >= 0 && number.bitLength() <= 64) { "$key is not an unsigned 64-bit integer" }
-        return number
-    }
-
-    private fun parseAccount(entry: JsonElement): AccountInfo? {
-        if (entry is JsonNull) return null
-        val account = entry.jsonObject
-        val payload = requireNotNull(account["data"]) { "Missing account data" }.jsonArray
-        require(payload.size == 2 && payload[1].jsonPrimitive.content == "base64") { "Expected base64 account data" }
-        val data = PlatformBase64.decode(payload[0].jsonPrimitive.content)
+    private fun adaptAccount(account: UnsignedAccountInfo): AccountInfo {
+        val space = account.space ?: account.data.size.toULong()
+        require(space <= Int.MAX_VALUE.toULong()) { "Account space exceeds sol4k Int range" }
         return AccountInfo(
-            data = data,
-            executable = requireNotNull(account["executable"]).jsonPrimitive.boolean,
-            lamports = unsigned64(account, "lamports"),
-            owner = PublicKey(requireNotNull(account["owner"]).jsonPrimitive.content),
-            rentEpoch = unsigned64(account, "rentEpoch"),
-            space = account["space"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.content?.toInt() ?: data.size
+            data = account.data,
+            executable = account.executable,
+            lamports = BigInteger(account.lamports.toString()),
+            owner = PublicKey(account.owner.bytes),
+            rentEpoch = BigInteger(account.rentEpoch.toString()),
+            space = space.toInt()
         )
     }
 

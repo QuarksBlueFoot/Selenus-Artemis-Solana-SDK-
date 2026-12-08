@@ -44,6 +44,8 @@ jobs:
       - name: Unit tests (foundation + wallet + MWA + Seed Vault)
         run: |
           ./gradlew --no-daemon \
+            :artemis-core:jvmTest \
+            :artemis-token2022:jvmTest \
             :artemis-tx:jvmTest \
             :artemis-vtx:jvmTest \
             :artemis-programs:jvmTest \

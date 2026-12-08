@@ -134,5 +134,9 @@ class Sol4kTransportParityTest {
         assertEquals(2, info.space)
         assertTrue(info.data.contentEquals(byteArrayOf(1, 2)))
         assertEquals(listOf(info, null), connection.getMultipleAccounts(listOf(key, key)))
+        assertEquals(max, kotlinx.coroutines.runBlocking { connection.asArtemis().getAccountInfoUnsigned(key.toBase58()) }?.lamports?.toString()?.let(::BigInteger))
+        val before = transport.calls
+        assertTrue(connection.getMultipleAccounts(emptyList()).isEmpty())
+        assertEquals(before, transport.calls)
     }
 }

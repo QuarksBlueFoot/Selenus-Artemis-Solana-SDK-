@@ -17,10 +17,10 @@ class Token2022TlvTest {
     )
     val entries = Token2022Tlv.decode(tlv)
     assertEquals(2, entries.size)
-    assertEquals(1u, entries[0].type)
+    assertEquals(1u.toUShort(), entries[0].type)
     assertEquals(3, entries[0].length)
     assertEquals(listOf(0x01, 0x02, 0x03), entries[0].value.map { it.toInt() and 0xFF })
-    assertEquals(2u, entries[1].type)
+    assertEquals(2u.toUShort(), entries[1].type)
     assertEquals(1, entries[1].length)
     assertEquals(0xFF, entries[1].value[0].toInt() and 0xFF)
   }
@@ -34,7 +34,7 @@ class Token2022TlvTest {
     val owned = Token2022Tlv.decode(tlv).single()
     val view = Token2022Tlv.decodeViews(tlv).single()
 
-    assertEquals(1u, view.type)
+    assertEquals(1u.toUShort(), view.type)
     assertEquals(3, view.length)
     assertEquals(0x02, view.valueAt(1).toInt() and 0xFF)
     assertContentEquals(byteArrayOf(0x01, 0x02, 0x03), view.copyValue())
@@ -72,7 +72,7 @@ class Token2022TlvTest {
     val decoded = Token2022Extensions.decode(ok, baseLen)!!
     assertEquals(Token2022StateLayout.AccountType.Mint, decoded.accountType)
     assertEquals(1, decoded.entries.size)
-    assertEquals(1u, decoded.entries[0].type)
+    assertEquals(1u.toUShort(), decoded.entries[0].type)
 
     val bad = ok.copyOf()
     // break padding byte (between base and 165)

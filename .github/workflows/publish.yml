@@ -68,6 +68,8 @@ jobs:
       - name: Core unit tests
         run: |
           ./gradlew --no-daemon \
+            :artemis-core:jvmTest \
+            :artemis-token2022:jvmTest \
             :artemis-tx:jvmTest \
             :artemis-vtx:jvmTest \
             :artemis-programs:jvmTest \
