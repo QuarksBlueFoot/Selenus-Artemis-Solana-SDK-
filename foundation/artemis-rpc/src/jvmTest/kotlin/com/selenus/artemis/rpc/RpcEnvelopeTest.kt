@@ -35,7 +35,11 @@ class RpcEnvelopeTest {
             """{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":7}}""",
             """{"jsonrpc":"2.0","id":1,"error":"timeout"}""",
             """["not an envelope"]""",
-            """{"jsonrpc":"""
+            """{"jsonrpc":""",
+            """{"jsonrpc":"2.0","id":null,"result":7}""",
+            """{"jsonrpc":"2.0","id":null}""",
+            """{"jsonrpc":"1.0","id":null,"error":{"code":-32700,"message":"Parse error"}}""",
+            """{"jsonrpc":"2.0","id":null,"error":"Parse error"}"""
         )
         for (body in invalid) {
             val transport = Transport { body }
@@ -43,6 +47,26 @@ class RpcEnvelopeTest {
             assertFailsWith<RpcProtocolException> { rpc.call("getHealth") }
             assertEquals(1, transport.calls)
         }
+    }
+
+    @Test
+    fun anErrorWithANullIdKeepsTheServersCodeAndMessage(): Unit = runBlocking {
+        val transport = Transport { """{"jsonrpc":"2.0","id":null,"error":{"code":-32005,"message":"Too many requests"}}""" }
+        val rpc = JsonRpcClient("https://rpc.example", transport = transport)
+        val error = assertFailsWith<RpcResponseException> { rpc.call("getHealth") }
+        assertEquals(-32005, error.code)
+        assertEquals("Too many requests", error.rpcMessage)
+        assertEquals(1, transport.calls)
+    }
+
+    @Test
+    fun aNullIdIsNeverAcceptedInsideABatch(): Unit = runBlocking {
+        val transport = Transport {
+            """[{"jsonrpc":"2.0","id":1,"result":1},{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}]"""
+        }
+        val rpc = JsonRpcClient("https://rpc.example", transport = transport)
+        assertFailsWith<RpcProtocolException> { rpc.callBatch(List(2) { "getSlot" to null }) }
+        assertEquals(1, transport.calls)
     }
 
     @Test

@@ -14,8 +14,22 @@ internal object RpcEnvelope {
     fun single(body: String, expectedId: Long): JsonObject {
         val response = parse(body) as? JsonObject
             ?: throw RpcProtocolException("Expected a JSON-RPC response object")
+        if (response["id"] is JsonNull) return unidentifiedError(response)
         if (responseId(response) != expectedId) throw RpcProtocolException("Response ID mismatch")
         validate(response)
+        return response
+    }
+
+    /**
+     * A server that cannot read a request's ID answers with a null ID and an
+     * error (JSON-RPC 2.0, section 5). One request per HTTP exchange makes
+     * that error this request's, so the server's code and message are kept.
+     * A null ID never carries a result, and is never accepted inside a batch.
+     */
+    private fun unidentifiedError(response: JsonObject): JsonObject {
+        requireVersion(response)
+        validate(response)
+        if (response["error"] !is JsonObject) throw RpcProtocolException("Invalid JSON-RPC response ID")
         return response
     }
 
@@ -44,11 +58,15 @@ internal object RpcEnvelope {
             throw RpcProtocolException("Invalid JSON-RPC response JSON")
         }
 
-    private fun responseId(response: JsonObject): Long {
+    private fun requireVersion(response: JsonObject) {
         val version = response["jsonrpc"] as? JsonPrimitive
         if (version == null || !version.isString || version.content != "2.0") {
             throw RpcProtocolException("Invalid JSON-RPC response version")
         }
+    }
+
+    private fun responseId(response: JsonObject): Long {
+        requireVersion(response)
         val id = response["id"] as? JsonPrimitive
         if (id == null || id.isString) throw RpcProtocolException("Invalid JSON-RPC response ID")
         return id.longOrNull ?: throw RpcProtocolException("Invalid JSON-RPC response ID")
