@@ -30,6 +30,36 @@ data class Message(
     get() = 3 + ShortVec.encodedSize(accountKeys.size) + 32 * accountKeys.size +
       32 + ShortVec.encodedSize(instructions.size) + instructions.sumOf { it.serializedSize }
 
+  /** Whether the static account at [index] has writable privileges. */
+  fun isWritable(index: Int): Boolean {
+    require(index in accountKeys.indices) { "Account index out of range: $index" }
+    val signed = header.numRequiredSignatures
+    return if (index < signed) index < signed - header.numReadonlySigned
+      else index < accountKeys.size - header.numReadonlyUnsigned
+  }
+
+  /**
+   * Project compiled instructions into editable instructions. This is not
+   * a round-trip representation: unused accounts and original order belong
+   * to the compiled message. Keys and data are copied for caller ownership.
+   */
+  fun decompileInstructions(): List<Instruction> {
+    val required = header.numRequiredSignatures
+    require(required in 1..minOf(127, accountKeys.size)) { "Invalid legacy signer count" }
+    require(header.numReadonlySigned in 0 until required) { "Fee payer must be writable" }
+    require(header.numReadonlyUnsigned in 0..(accountKeys.size - required)) { "Invalid readonly account count" }
+    return instructions.map { instruction ->
+      require(instruction.programIdIndex in accountKeys.indices) { "Program index out of range" }
+      val program = Pubkey(accountKeys[instruction.programIdIndex].bytes.copyOf())
+      val accounts = instruction.accountIndexes.map { octet ->
+        val index = octet.toInt() and 0xff
+        require(index in accountKeys.indices) { "Instruction account index out of range" }
+        AccountMeta(Pubkey(accountKeys[index].bytes.copyOf()), index < required, isWritable(index))
+      }
+      Instruction(program, accounts, instruction.data.copyOf())
+    }
+  }
+
   companion object {
     /** Decode a legacy message. Rejects versioned messages, truncated input and trailing bytes. */
     fun deserialize(bytes: ByteArray): Message = deserialize(bytes, 0, bytes.size)

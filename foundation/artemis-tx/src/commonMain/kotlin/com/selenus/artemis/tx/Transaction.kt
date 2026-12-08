@@ -1,6 +1,5 @@
 package com.selenus.artemis.tx
 
-import com.selenus.artemis.runtime.Base58
 import com.selenus.artemis.runtime.Pubkey
 import com.selenus.artemis.runtime.Signer
 
@@ -12,17 +11,61 @@ class Transaction(
   val instructions = ArrayList(instructions)
   val signatures = LinkedHashMap<Pubkey, ByteArray>()
 
+  private data class WireLayout(val message: Message, val bytes: ByteArray)
+  private var originalLayout: WireLayout? = null
+
+  /**
+   * A decoded transaction retains its original account order, unused accounts
+   * and signer slots. Editing its intent invalidates that layout and every
+   * signature over it; callers can then sign the newly compiled message.
+   */
+  private fun retainedLayout(): WireLayout? {
+    val original = originalLayout ?: return null
+    val message = original.message
+    if (feePayer == message.accountKeys.firstOrNull() &&
+      recentBlockhash == message.recentBlockhash &&
+      instructions.size == message.instructions.size &&
+      instructions.indices.all { i ->
+        val instruction = instructions[i]
+        val compiled = message.instructions[i]
+        instruction.programId == message.accountKeys[compiled.programIdIndex] &&
+          instruction.data.contentEquals(compiled.data) &&
+          instruction.accounts.size == compiled.accountIndexes.size &&
+          instruction.accounts.indices.all { j ->
+            val account = instruction.accounts[j]
+            val index = compiled.accountIndexes[j].toInt() and 0xff
+            account.pubkey == message.accountKeys[index] &&
+              account.isSigner == (index < message.header.numRequiredSignatures) &&
+              account.isWritable == message.isWritable(index)
+          }
+      }
+    ) return original
+
+    originalLayout = null
+    signatures.clear()
+    return null
+  }
+
+  private fun wireLayout(): WireLayout {
+    retainedLayout()?.let { return it }
+    val compiled = compileNewMessage()
+    return WireLayout(compiled, compiled.serialize())
+  }
+
   fun addInstruction(instruction: Instruction) {
     instructions.add(instruction)
   }
 
-  fun compileMessage(): Message {
+  fun compileMessage(): Message =
+    retainedLayout()?.let { Message.deserialize(it.bytes) } ?: compileNewMessage()
+
+  private fun compileNewMessage(): Message {
     val currentFeePayer = requireNotNull(feePayer) { "feePayer must be set before compiling" }
     val currentRecentBlockhash = requireNotNull(recentBlockhash) { "recentBlockhash must be set before compiling" }
 
-    val metas = LinkedHashMap<String, AccountMeta>()
+    val metas = LinkedHashMap<Pubkey, AccountMeta>()
     fun upsert(meta: AccountMeta) {
-      val k = meta.pubkey.toString()
+      val k = meta.pubkey
       val existing = metas[k]
       if (existing == null) metas[k] = meta
       else metas[k] = existing.copy(
@@ -47,6 +90,7 @@ class Transaction(
     // 5. Non-signers, Read-only
     val sortedMetas = metas.values.sortedWith(Comparator { a, b ->
       // Fee payer always first
+      if (a.pubkey == b.pubkey) return@Comparator 0
       if (a.pubkey == currentFeePayer) return@Comparator -1
       if (b.pubkey == currentFeePayer) return@Comparator 1
 
@@ -71,16 +115,20 @@ class Transaction(
 
     val accountKeys = sortedMetas.map { it.pubkey }
     val signerCount = sortedMetas.count { it.isSigner }
+    require(accountKeys.size <= 256) { "Legacy message has more than 256 addressable accounts" }
+    require(signerCount in 1..127) { "Invalid legacy signer count" }
     val readonlySigned = sortedMetas.take(signerCount).count { !it.isWritable }
     val readonlyUnsigned = sortedMetas.drop(signerCount).count { !it.isWritable }
 
     val header = MessageHeader(signerCount, readonlySigned, readonlyUnsigned)
 
+    val indexes = HashMap<Pubkey, Int>(accountKeys.size * 2)
+    accountKeys.forEachIndexed { index, key -> indexes[key] = index }
     val compiledIxs = instructions.map { ix ->
-      val programIndex = accountKeys.indexOfFirst { it.bytes.contentEquals(ix.programId.bytes) }
-      val accIdx = ix.accounts.map { m ->
-        accountKeys.indexOfFirst { it.bytes.contentEquals(m.pubkey.bytes) }.toByte()
-      }.toByteArray()
+      val programIndex = indexes.getValue(ix.programId)
+      val accIdx = ByteArray(ix.accounts.size) { i ->
+        indexes.getValue(ix.accounts[i].pubkey).toByte()
+      }
       CompiledInstruction(programIndex, accIdx, ix.data)
     }
 
@@ -88,11 +136,14 @@ class Transaction(
   }
 
   fun sign(signers: List<Signer>): SignedTransaction {
-    val msg = compileMessage()
-    val msgBytes = msg.serialize()
-    
+    val layout = wireLayout()
+    val msg = layout.message
+    val msgBytes = layout.bytes.copyOf()
+
     for (signer in signers) {
-      signatures[signer.publicKey] = signer.sign(msgBytes)
+      val signature = signer.sign(msgBytes.copyOf())
+      require(signature.size == 64) { "Signature must be 64 bytes" }
+      signatures[signer.publicKey] = signature.copyOf()
     }
 
     val signerKeys = msg.accountKeys.take(msg.header.numRequiredSignatures)
@@ -104,10 +155,11 @@ class Transaction(
   }
 
   fun partialSign(signers: List<Signer>) {
-    val msg = compileMessage()
-    val msgBytes = msg.serialize()
+    val msgBytes = wireLayout().bytes
     for (signer in signers) {
-      signatures[signer.publicKey] = signer.sign(msgBytes)
+      val signature = signer.sign(msgBytes.copyOf())
+      require(signature.size == 64) { "Signature must be 64 bytes" }
+      signatures[signer.publicKey] = signature.copyOf()
     }
   }
 
@@ -121,12 +173,14 @@ class Transaction(
 
   fun addSignature(pubkey: Pubkey, signature: ByteArray) {
     require(signature.size == 64) { "Signature must be 64 bytes" }
-    signatures[pubkey] = signature
+    retainedLayout()
+    signatures[pubkey] = signature.copyOf()
   }
 
   fun serialize(): ByteArray {
-    val msg = compileMessage()
-    val msgBytes = msg.serialize()
+    val layout = wireLayout()
+    val msg = layout.message
+    val msgBytes = layout.bytes
     val requiredSigners = msg.accountKeys.take(msg.header.numRequiredSignatures)
 
     // Pre-size the builder for the exact wire length so the hot signing path
@@ -135,6 +189,7 @@ class Transaction(
     out.writeShortVec(requiredSigners.size)
     for (pk in requiredSigners) {
       val sig = signatures[pk] ?: ByteArray(64)
+      require(sig.size == 64) { "Signature must be 64 bytes" }
       out.write(sig)
     }
     out.write(msgBytes)
@@ -142,101 +197,31 @@ class Transaction(
   }
 
   companion object {
+    /** Decode the signed wire layout without reconstructing its account order. */
     fun from(bytes: ByteArray): Transaction {
-      var offset = 0
-
-      // A v1 transaction starts with its message (0x81), not a signature
-      // count. Read as a compact-u16 that byte would be the first half of a
-      // huge length, so reject it here with a pointer to the right decoder.
       require(bytes.isNotEmpty()) { "Transaction is empty" }
-      if (bytes[0].toInt() and 0x80 != 0) {
-        throw IllegalArgumentException(
-          "Versioned transaction (v${bytes[0].toInt() and 0x7F}); this decoder reads legacy transactions only"
-        )
+      require(bytes[0].toInt() and 0x80 == 0) {
+        "Versioned transaction (v${bytes[0].toInt() and 0x7f}); this decoder reads legacy transactions only"
       }
-
-      val (numSigs, sigLenBytes) = ShortVec.decodeLen(bytes)
-      offset += sigLenBytes
-      require(offset + numSigs * 64 < bytes.size) { "Transaction is truncated in signatures" }
-      
-      val rawSignatures = ArrayList<ByteArray>()
-      for (i in 0 until numSigs) {
-        rawSignatures.add(bytes.copyOfRange(offset, offset + 64))
-        offset += 64
+      val (count, prefixSize) = ShortVec.decodeLen(bytes)
+      require(count in 1..127 && count <= (bytes.size - prefixSize) / 64) {
+        "Invalid or truncated legacy signature count"
       }
-
-      // The high bit of the first message byte signals a versioned tx
-      // (v0 sets 0x80). Reject so callers route to VersionedTransaction.from.
-      // Without this guard, a v0 tx parses with numRequiredSignatures=128
-      // and produces nonsense.
-      val firstMsgByte = bytes[offset].toInt() and 0xFF
-      if (firstMsgByte and 0x80 != 0) {
-        throw IllegalArgumentException(
-          "Versioned transaction (v${firstMsgByte and 0x7F}); use VersionedTransaction.from(bytes)"
-        )
+      val messageOffset = prefixSize + count * 64
+      require(messageOffset < bytes.size) { "Transaction is missing its message" }
+      val messageBytes = bytes.copyOfRange(messageOffset, bytes.size)
+      val message = Message.deserialize(messageBytes)
+      require(count == message.header.numRequiredSignatures) { "Signature count does not match the message header" }
+      val instructions = message.decompileInstructions()
+      val payer = Pubkey(message.accountKeys.first().bytes.copyOf())
+      val transaction = Transaction(payer, message.recentBlockhash, instructions)
+      transaction.originalLayout = WireLayout(message, messageBytes)
+      for (i in 0 until count) {
+        val key = Pubkey(message.accountKeys[i].bytes.copyOf())
+        val start = prefixSize + i * 64
+        transaction.signatures[key] = bytes.copyOfRange(start, start + 64)
       }
-      val numRequiredSignatures = firstMsgByte
-      val numReadonlySigned = bytes[offset + 1].toInt() and 0xFF
-      val numReadonlyUnsigned = bytes[offset + 2].toInt() and 0xFF
-      offset += 3
-
-      val (numKeys, keysLenBytes) = ShortVec.decodeLen(bytes.copyOfRange(offset, bytes.size))
-      offset += keysLenBytes
-
-      val accountKeys = ArrayList<Pubkey>()
-      for (i in 0 until numKeys) {
-        accountKeys.add(Pubkey(bytes.copyOfRange(offset, offset + 32)))
-        offset += 32
-      }
-
-      val recentBlockhash = Base58.encode(bytes.copyOfRange(offset, offset + 32))
-      offset += 32
-
-      val (numIxs, ixsLenBytes) = ShortVec.decodeLen(bytes.copyOfRange(offset, bytes.size))
-      offset += ixsLenBytes
-
-      val instructions = ArrayList<Instruction>()
-      for (i in 0 until numIxs) {
-        val programIdIndex = bytes[offset].toInt() and 0xFF
-        offset += 1
-
-        val (numAccounts, accLenBytes) = ShortVec.decodeLen(bytes.copyOfRange(offset, bytes.size))
-        offset += accLenBytes
-
-        val accounts = ArrayList<AccountMeta>()
-        for (j in 0 until numAccounts) {
-          val accountIndex = bytes[offset].toInt() and 0xFF
-          offset += 1
-
-          val pubkey = accountKeys[accountIndex]
-          val isSigner = accountIndex < numRequiredSignatures
-          val isWritable = if (isSigner) {
-            accountIndex < (numRequiredSignatures - numReadonlySigned)
-          } else {
-            accountIndex < (accountKeys.size - numReadonlyUnsigned)
-          }
-          accounts.add(AccountMeta(pubkey, isSigner, isWritable))
-        }
-
-        val (dataLen, dataLenBytes) = ShortVec.decodeLen(bytes.copyOfRange(offset, bytes.size))
-        offset += dataLenBytes
-
-        val data = bytes.copyOfRange(offset, offset + dataLen)
-        offset += dataLen
-
-        instructions.add(Instruction(accountKeys[programIdIndex], accounts, data))
-      }
-
-      val feePayer = accountKeys.firstOrNull() ?: throw IllegalArgumentException("Transaction has no accounts")
-      val tx = Transaction(feePayer, recentBlockhash, instructions)
-      
-      for (i in 0 until numSigs) {
-        if (i < accountKeys.size) {
-          tx.signatures[accountKeys[i]] = rawSignatures[i]
-        }
-      }
-      
-      return tx
+      return transaction
     }
   }
 }
