@@ -33,7 +33,8 @@ open class RpcApi(private val client: RpcClient) {
     val value = res.reqObject("value")
     return BlockhashResult(
       blockhash = value.reqString("blockhash"),
-      lastValidBlockHeight = value.reqLong("lastValidBlockHeight")
+      lastValidBlockHeight = value.reqLong("lastValidBlockHeight"),
+      contextSlot = (res["context"] as? JsonObject)?.get("slot")?.jsonPrimitive?.longOrNull
     )
   }
 
@@ -260,14 +261,18 @@ open class RpcApi(private val client: RpcClient) {
     return client.call("getRecentPrioritizationFees", params).resultArr()
   }
 
-  suspend fun getFeeForMessage(base64Message: String, commitment: String = "processed"): Long {
+  suspend fun getFeeForMessage(base64Message: String, commitment: String = "processed"): Long =
+    getFeeForMessageOrNull(base64Message, commitment) ?: 0L
+
+  /** Unlike [getFeeForMessage], preserves an expired or unpriceable message as null. */
+  suspend fun getFeeForMessageOrNull(base64Message: String, commitment: String = "processed"): Long? {
     val params = buildJsonArray {
       add(JsonPrimitive(base64Message))
       add(buildJsonObject { put("commitment", commitment) })
     }
     val res = client.call("getFeeForMessage", params).resultObj()
     val v = res["value"]
-    if (v == null || v is JsonNull) return 0L
+    if (v == null || v is JsonNull) return null
     return v.jsonPrimitive.long
   }
 

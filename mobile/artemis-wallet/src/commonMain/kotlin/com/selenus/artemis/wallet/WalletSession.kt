@@ -170,18 +170,11 @@ class WalletSession private constructor(
         } catch (e: IllegalArgumentException) {
             return TxResult.SendFailed(e, attempts = 0)
         }
-        val minContextSlot = try {
-            engine.rpc.getSlot("confirmed")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        }
         val sent = try {
             strategy.signAndSend(
                 prepared.transaction.serialize(),
                 SendTransactionOptions(
-                    minContextSlot = minContextSlot,
+                    minContextSlot = prepared.minContextSlot,
                     skipPreflight = config.skipPreflight,
                     waitForConfirmation = false
                 )

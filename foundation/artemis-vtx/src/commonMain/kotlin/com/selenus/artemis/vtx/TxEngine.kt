@@ -201,12 +201,12 @@ class TxEngine(
      * Get a fresh blockhash, using cache if available.
      */
     internal suspend fun getBlockhash(commitment: String = "finalized", forceRefresh: Boolean = false): Lifetime {
-        blockhashCache?.let { cache ->
+        blockhashCache?.takeIf { it.commitment == commitment }?.let { cache ->
             val entry = if (forceRefresh) cache.refresh() else cache.get()
-            return Lifetime(entry.blockhash, entry.lastValidBlockHeight)
+            return Lifetime(entry.blockhash, entry.lastValidBlockHeight, entry.contextSlot)
         }
         val latest = rpc.getLatestBlockhash(commitment)
-        return Lifetime(latest.blockhash, latest.lastValidBlockHeight)
+        return Lifetime(latest.blockhash, latest.lastValidBlockHeight, latest.contextSlot)
     }
 
     /**
@@ -276,7 +276,7 @@ class TxEngine(
     }
 
     /** A blockhash and the last block height at which it is still accepted. */
-    internal data class Lifetime(val blockhash: String, val lastValidBlockHeight: Long?)
+    internal data class Lifetime(val blockhash: String, val lastValidBlockHeight: Long?, val contextSlot: Long?)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -419,6 +419,7 @@ internal data class TxContext(
 
     var blockhash: String? = null,
     var lastValidBlockHeight: Long? = null,
+    var minContextSlot: Long? = null,
     var transaction: WireTransaction? = null,
     var txBase64: String? = null,
     var signature: String? = null,
@@ -475,7 +476,9 @@ sealed class TxPrepareResult {
     data class Ready(
         val transaction: WireTransaction,
         val simulation: TransactionSimulationResult?,
-        val lastValidBlockHeight: Long?
+        val lastValidBlockHeight: Long?,
+        /** Context of the selected blockhash, not a later unrelated slot query. */
+        val minContextSlot: Long? = null
     ) : TxPrepareResult()
 
     /** The simulation failed; nothing should be signed. */
@@ -688,7 +691,7 @@ internal class TxPipeline(private val engine: TxEngine) {
             }
             applyMeasuredLimits(ctx)
         }
-        return TxPrepareResult.Ready(ctx.requireTransaction(), ctx.simulationResult, ctx.lastValidBlockHeight)
+        return TxPrepareResult.Ready(ctx.requireTransaction(), ctx.simulationResult, ctx.lastValidBlockHeight, ctx.minContextSlot)
     }
 
     internal suspend fun prepare(ctx: TxContext) {
@@ -699,11 +702,13 @@ internal class TxPipeline(private val engine: TxEngine) {
             requireNotNull(config.nonceAuthority) { "nonceAuthority is required when using durableNonce" }
             ctx.blockhash = fetchNonceValue(nonceAccount)
             ctx.lastValidBlockHeight = null
+            ctx.minContextSlot = null
         } else {
             val lifetime = engine.getBlockhash(config.commitment, forceRefresh = ctx.needsFreshBlockhash)
             ctx.needsFreshBlockhash = false
             ctx.blockhash = lifetime.blockhash
             ctx.lastValidBlockHeight = lifetime.lastValidBlockHeight
+            ctx.minContextSlot = lifetime.contextSlot
         }
         compile(ctx, provisional = config.simulate && config.autoResourceLimits)
     }

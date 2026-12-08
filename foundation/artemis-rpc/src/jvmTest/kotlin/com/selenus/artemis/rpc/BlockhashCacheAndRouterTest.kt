@@ -1,5 +1,10 @@
 package com.selenus.artemis.rpc
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.*
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -179,6 +184,40 @@ class BlockhashCacheAndRouterTest {
         val config = BlockhashCache.Config()
         assertTrue(config.maxAgeMs * 2 < lifetimeMs, "leave time to sign and land")
         assertTrue(config.refreshIntervalMs < config.maxAgeMs)
+    }
+
+    @Test
+    fun `concurrent cache misses share one request and preserve its context`(): Unit = runBlocking {
+        var calls = 0
+        val rpc = RpcApi(object : RpcClient {
+            override suspend fun call(method: String, params: JsonElement?): JsonObject {
+                assertEquals("getLatestBlockhash", method)
+                calls++
+                delay(20)
+                return buildJsonObject {
+                    put("result", buildJsonObject {
+                        put("context", buildJsonObject { put("slot", 123) })
+                        put("value", buildJsonObject {
+                            put("blockhash", "hash")
+                            put("lastValidBlockHeight", 456)
+                        })
+                    })
+                }
+            }
+            override suspend fun callBatch(requests: List<Pair<String, JsonElement?>>): List<JsonObject> =
+                error("not used")
+        })
+        val cache = BlockhashCache(rpc)
+        try {
+            val entries = List(32) { async { cache.get() } }.awaitAll()
+            assertEquals(1, calls)
+            assertTrue(entries.all { it.contextSlot == 123L && it.lastValidBlockHeight == 456L })
+            assertEquals("finalized", cache.commitment)
+            cache.refresh()
+            assertEquals(2, calls)
+        } finally {
+            cache.close()
+        }
     }
 
     @Test

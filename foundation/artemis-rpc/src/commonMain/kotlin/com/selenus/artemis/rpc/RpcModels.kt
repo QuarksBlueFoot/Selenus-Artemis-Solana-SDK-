@@ -6,7 +6,9 @@ import kotlinx.serialization.json.*
 @Serializable
 data class BlockhashResult(
   val blockhash: String,
-  val lastValidBlockHeight: Long
+  val lastValidBlockHeight: Long,
+  /** Slot of the RPC context that supplied this blockhash, when present. */
+  val contextSlot: Long? = null
 )
 
 @Serializable

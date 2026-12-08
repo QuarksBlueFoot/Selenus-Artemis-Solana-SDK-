@@ -512,6 +512,16 @@ class TxEnginePipelineTest {
   }
 
   @Test
+  fun `prepare preserves the slot of the blockhash it used`() = pipeline {
+    val rpc = ScriptedRpc()
+    val engine = engine(rpc)
+    val first = assertIs<TxPrepareResult.Ready>(engine.prepare(listOf(transfer(payer.publicKey, key(9), 5)), payer.publicKey))
+    val second = assertIs<TxPrepareResult.Ready>(engine.prepare(listOf(transfer(payer.publicKey, key(9), 5)), payer.publicKey))
+    assertEquals(701L, first.minContextSlot)
+    assertEquals(702L, second.minContextSlot)
+  }
+
+  @Test
   fun `prepare reports a failed simulation`() = pipeline {
     val rpc = ScriptedRpc()
     rpc.simulationError = JsonPrimitive("AccountNotFound")
@@ -620,6 +630,7 @@ internal class ScriptedRpc : RpcClient {
       blockhashRequests++
       val n = blockhashRequests
       result(buildJsonObject {
+        put("context", buildJsonObject { put("slot", 700L + n) })
         put("value", buildJsonObject {
           put("blockhash", Base58.encode(ByteArray(32) { n.toByte() }))
           put("lastValidBlockHeight", FIRST_LAST_VALID + 150L * (n - 1))

@@ -72,7 +72,8 @@ class WalletSessionSignAndSendTest {
         val (tx, options) = wallet.sent.single()
         assertEquals(key.publicKey, tx.feePayer)
         assertTrue(tx.missingSigners().contains(key.publicKey), "the wallet signs it")
-        assertEquals(777L, options.minContextSlot)
+        assertEquals(1L, options.minContextSlot)
+        assertTrue("getSlot" !in rpc.calls, "use the blockhash context without another RPC request")
         assertEquals(0, rpc.calls.count { it == "sendTransaction" }, "the engine did not send it as well")
         assertEquals(result.signature, rpc.statusFor.single())
         assertEquals(0, wallet.signed)
@@ -152,10 +153,21 @@ class WalletSessionSignAndSendTest {
         assertTrue(wallet.sent.isEmpty())
     }
 
+    @Test
+    fun `an absent blockhash context is not replaced with an unrelated slot`(): Unit = runBlocking {
+        val rpc = Chain(includeContext = false)
+        val wallet = Wallet(key)
+        val session = WalletSession.fromAdapter(wallet, TxEngine(RpcApi(rpc)))
+        assertIs<TxResult.Success>(session.sendSol(recipient, 1_000, config))
+        assertEquals(null, wallet.sent.single().second.minContextSlot)
+        assertTrue("getSlot" !in rpc.calls)
+    }
+
     /** Just enough of a cluster for prepare, send and status checks. */
     private class Chain(
         private val simulationError: Boolean = false,
-        private val failsOnChain: Boolean = false
+        private val failsOnChain: Boolean = false,
+        private val includeContext: Boolean = true
     ) : RpcClient {
         val calls = ArrayList<String>()
         val statusFor = ArrayList<String>()
@@ -194,7 +206,7 @@ class WalletSessionSignAndSendTest {
             requests.map { call(it.first, it.second) }
 
         private fun context(value: JsonElement) = buildJsonObject {
-            put("context", buildJsonObject { put("slot", 1) })
+            if (includeContext) put("context", buildJsonObject { put("slot", 1) })
             put("value", value)
         }
     }

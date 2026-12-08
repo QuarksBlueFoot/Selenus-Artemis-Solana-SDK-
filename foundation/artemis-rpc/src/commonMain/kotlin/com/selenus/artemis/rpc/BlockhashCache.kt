@@ -50,7 +50,8 @@ class BlockhashCache(
     data class CachedBlockhash(
         val blockhash: String,
         val lastValidBlockHeight: Long,
-        val fetchedAtMs: Long
+        val fetchedAtMs: Long,
+        val contextSlot: Long? = null
     ) {
         fun isStale(maxAgeMs: Long): Boolean =
             currentTimeMillis() - fetchedAtMs > maxAgeMs
@@ -61,6 +62,9 @@ class BlockhashCache(
          */
         fun isExpiredAt(blockHeight: Long): Boolean = blockHeight > lastValidBlockHeight
     }
+
+    /** Commitment of entries in this cache; do not mix blockhashes across commitments. */
+    val commitment: String get() = config.commitment
 
     private val mutex = Mutex()
     private var cached: CachedBlockhash? = null
@@ -90,10 +94,8 @@ class BlockhashCache(
     /**
      * Get a fresh blockhash. If the cache is stale or empty, fetches synchronously.
      */
-    suspend fun get(): CachedBlockhash {
-        val current = cached
-        if (current != null && !current.isStale(config.maxAgeMs)) return current
-        return refresh()
+    suspend fun get(): CachedBlockhash = mutex.withLock {
+        cached?.takeUnless { it.isStale(config.maxAgeMs) } ?: fetchLocked()
     }
 
     /**
@@ -104,18 +106,19 @@ class BlockhashCache(
     /**
      * Force a refresh of the cached blockhash.
      */
-    suspend fun refresh(): CachedBlockhash {
-        mutex.withLock {
-            val result = rpc.getLatestBlockhash(config.commitment)
-            val entry = CachedBlockhash(
-                blockhash = result.blockhash,
-                lastValidBlockHeight = result.lastValidBlockHeight,
-                fetchedAtMs = currentTimeMillis()
-            )
-            cached = entry
-            _current.value = entry
-            return entry
-        }
+    suspend fun refresh(): CachedBlockhash = mutex.withLock { fetchLocked() }
+
+    private suspend fun fetchLocked(): CachedBlockhash {
+        val result = rpc.getLatestBlockhash(config.commitment)
+        val entry = CachedBlockhash(
+            blockhash = result.blockhash,
+            lastValidBlockHeight = result.lastValidBlockHeight,
+            fetchedAtMs = currentTimeMillis(),
+            contextSlot = result.contextSlot
+        )
+        cached = entry
+        _current.value = entry
+        return entry
     }
 
     fun close() {
