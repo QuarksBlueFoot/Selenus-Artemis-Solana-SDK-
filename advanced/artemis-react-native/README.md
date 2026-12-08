@@ -6,6 +6,27 @@ expanded JSON-RPC, compressed-NFT DAS queries, compute-budget and
 PDA/ATA helpers, and cross-platform Base58 + Ed25519 + SHA-256
 primitives that work on both Android and iOS.
 
+## Solana Kit partial signing (development)
+
+The unpublished development package exposes `@selenus/artemis-solana-sdk/kit`, a standalone entry point that does not load the legacy Web3.js adapter. Use Kit 8.x in the consuming application and a locally staged matching Android build. Initialize and authorize Artemis's native MWA client before creating the signer.
+
+```typescript
+import { address, type TransactionPartialSigner } from '@solana/kit';
+import { createArtemisKitPartialSigner } from '@selenus/artemis-solana-sdk/kit';
+
+const signer: TransactionPartialSigner = createArtemisKitPartialSigner(
+    address(authorizedAccountAddress)
+);
+```
+
+Pass `signer` to Kit's transaction instruction or fee-payer signer APIs. The implementation accepts compiled message bytes and existing signer slots directly, assembles the correct native transaction envelope, checks signatures and wallet capabilities, and returns a signature dictionary for only the authorized account. There is no legacy transaction reconstruction. The wallet must advertise `sign_transactions` and support the selected transaction format; otherwise the request fails without silently switching to broadcast. The account is checked again after approval.
+
+- The adapter supports partial signing, not `TransactionModifyingSigner` or `TransactionSendingSigner`. Submit through your normal verified transaction pipeline.
+- `AbortSignal` is observed before and after native approval. It cannot dismiss an already-open MWA approval screen.
+- Kit's optional `minContextSlot` is a hint not enforced by MWA `sign_transactions`.
+- This entry point has no runtime import of Kit or Web3.js. The broader React Native package retains its existing legacy peer dependencies and iOS fallbacks.
+- Run `npm run test:kit` for dependency-free Node contract tests. Native Android, actual Kit 8 typechecking and wallet device conformance remain release gates.
+
 ## Platform support
 
 | Capability | Android | iOS |

@@ -6,6 +6,8 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Optional React Native `/kit` partial signer for Kit 8: native compiled-message assembly, exact signature-slot validation, signer identity checks, strict response validation and independent legacy/V0/V1 capability negotiation. Correct MWA transaction batch limit and response cardinality checks. The four Node bridge contract tests pass; native and Kit type conformance remain pending.
+
 - Canonical compact-u16 codec shared by legacy and v0 decoders. Rejects aliases, overflow and truncated lengths; serializers calculate exact initial capacity.
 - Decoded native legacy transactions retain original account ordering, unused accounts and signatures until edited. Account indexes are built from public keys rather than repeated string encoding and scans.
 - V0 lookup-table resolution orders all writable addresses before readonly addresses across tables.

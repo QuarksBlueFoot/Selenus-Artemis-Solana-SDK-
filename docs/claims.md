@@ -7,7 +7,7 @@ Use this table when writing README copy, release notes, marketing copy, or Maven
 | Artemis offers Sol4k migration | Partial for 0.9.0 | `Sol4kTransportParityTest`, earlier compat tests and API snapshot | "migration surface for supported Sol4k APIs" | "complete Sol4k 0.9.0 parity" |
 | Native V1 and adaptive planning | Implemented in development source | `TransactionProfileTest`, `TransactionPlannerTest` | "development source includes V1 and structural planning" | "published V1 support in earlier releases" |
 | Artemis outperforms other SDKs | Not established | Requires matched, reproducible benchmark results | "designed to reduce serialization and RPC work" | "fastest SDK" |
-| Kit integration | Partial | Native wire fixtures and independent compiler | "designed for Kit interoperability" | "official Kit integration" |
+| Kit integration | Partial | Native compiled-message signer and passing Node contract tests; Android and upstream type qualification pending | "Kit-compatible partial signer in development source" | "official Kit integration" or "complete Kit replacement" |
 | Artemis replaces SolanaKT / solana-kmp app-side primitives | Mostly yes | `artemis-solana-kmp-compat` API snapshot and tests | "solana-kmp-style migration path" | "full upstream fork replacement" |
 | Artemis replaces Solana Mobile Stack | No | SMS includes platform protocols, wallet approval UX, and Seed Vault custody | "complements Solana Mobile Stack" | "replaces SMS" |
 | Artemis supports Mobile Wallet Adapter | Yes | native MWA modules, compat modules, MWA tests, API snapshots | "integrates with MWA 2.1.0 and provides source-compatible client shims" | "fixes every wallet bug" |

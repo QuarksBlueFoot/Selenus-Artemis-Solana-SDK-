@@ -405,7 +405,19 @@ the native surface (`ArtemisMobile.create`, `WalletSession`, `TxEngine`, `RpcApi
 
 ### SMS-client-compat ready
 
-Use the matching compatibility artifact to preserve supported upstream imports. Source and runtime conformance vary by upstream version. The sol4k 0.9.0 target includes new transport, header, response and unsigned-account-value support, but complete upstream parity is not yet qualified. MWA client and walletlib shims still target 2.1.0; modern upstream 2.2.1 behavior is not certified. See [PARITY_MATRIX.md](docs/PARITY_MATRIX.md) for evidence and limitations. Solana Kit interoperability is a separate integration target, not a claim of JavaScript SDK parity.
+Use the matching compatibility artifact to preserve supported upstream imports. Source and runtime conformance vary by upstream version. The sol4k 0.9.0 target includes new transport, header, response and unsigned-account-value support, but complete upstream parity is not yet qualified. MWA client and walletlib shims still target 2.1.0; modern upstream 2.2.1 behavior is not certified. See [PARITY_MATRIX.md](docs/PARITY_MATRIX.md) for evidence and limitations. The optional React Native `/kit` entry point now provides a Kit 8 partial signer backed by native compiled-message signing. It is a development integration, not a claim of full JavaScript SDK parity or official adoption.
+
+### Solana Kit on React Native (development)
+
+```typescript
+import { address } from '@solana/kit';
+import { createArtemisKitPartialSigner } from '@selenus/artemis-solana-sdk/kit';
+
+// After native MWA authorization, use the authorized account address.
+const signer = createArtemisKitPartialSigner(address(connectedWalletAddress));
+```
+
+The native engine assembles legacy, V0 or V1 envelopes directly from Kit's compiled message and signature map. It verifies existing signatures, checks the wallet's version and signing capabilities, and returns only the requested account's signature. Wallet responses that modify the message are rejected. See the [React Native integration guide](advanced/artemis-react-native/README.md#solana-kit-partial-signing-development). The Android device and full Kit conformance suites remain required before release.
 
 Client packages covered by compat shims:
 
