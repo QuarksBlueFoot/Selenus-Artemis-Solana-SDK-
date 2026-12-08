@@ -3,12 +3,15 @@ package com.selenus.artemis.vtx
 import com.selenus.artemis.rpc.RpcApi
 import com.selenus.artemis.rpc.RpcHttpException
 import com.selenus.artemis.rpc.RpcProtocolException
+import com.selenus.artemis.rpc.RpcResponseException
 import com.selenus.artemis.runtime.Keypair
 import com.selenus.artemis.runtime.Pubkey
 import com.selenus.artemis.tx.AccountMeta
 import com.selenus.artemis.tx.Instruction
 import com.selenus.artemis.tx.Transaction
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -66,7 +69,22 @@ class CompiledTransactionSubmissionTest {
         assertEquals(txs.map { it.signature }, result.map { it.signature })
         assertEquals(1, rpc.sendAttempts.size)
         assertIs<RpcProtocolException>(result.first().error)
+        assertEquals(CompiledSubmissionErrorKind.PROTOCOL, result.first().errorInfo?.kind)
+        assertEquals(listOf(null, null), result.drop(1).map { it.errorInfo })
         assertEquals(listOf(null, null), result.drop(1).map { it.error })
+    }
+
+    @Test
+    fun errorInfoKeepsANodesAnswerAndNeverATransportMessage() {
+        fun info(error: Throwable) = CompiledSubmissionOutcome("sig", CompiledSubmissionState.UNCERTAIN, error).errorInfo
+        val refusal = RpcResponseException(
+            buildJsonObject { put("code", -32002); put("message", "Blockhash not found") }, "{}"
+        )
+        assertEquals(
+            CompiledSubmissionErrorInfo(CompiledSubmissionErrorKind.RPC, -32002, "Blockhash not found"), info(refusal)
+        )
+        val transport = info(IllegalStateException("failed to connect to https://rpc.example/?api-key=secret"))
+        assertEquals(CompiledSubmissionErrorInfo(CompiledSubmissionErrorKind.TRANSPORT, null, "IllegalStateException"), transport)
     }
 
     @Test
@@ -76,6 +94,7 @@ class CompiledTransactionSubmissionTest {
         val result = CompiledTransactionSubmission(RpcApi(rpc)).submit(inputs().map(::input), payer.publicKey)
         assertEquals(CompiledSubmissionState.UNCERTAIN, result.first().state)
         assertEquals(503, assertIs<RpcHttpException>(result.first().error).code)
+        assertEquals(CompiledSubmissionErrorInfo(CompiledSubmissionErrorKind.HTTP, 503, "HTTP 503"), result.first().errorInfo)
         assertEquals(1, rpc.sendAttempts.size)
         assertEquals(0, rpc.blockhashRequests)
     }

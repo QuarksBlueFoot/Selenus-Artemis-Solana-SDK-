@@ -69,6 +69,42 @@ test("partial submission retains all known IDs and signed inputs", async () => {
     });
 });
 
+test("an uncertain outcome carries the reason the native side reported", async () => {
+    const reason = { kind: "RPC", code: -32002, message: "Blockhash not found", extra: "dropped" };
+    const signer = createArtemisKitSendingSigner(address, bridge({
+        async submitCompiledMessages() {
+            return [receipt(), { ...receipt("UNCERTAIN"), error: reason }, receipt("NOT_ATTEMPTED")];
+        },
+    }));
+    await assert.rejects(signer.signAndSendTransactions([tx(), tx(), tx()]), error => {
+        assert.ok(error instanceof ArtemisKitSubmissionError);
+        assert.deepEqual(error.outcomes.map(item => item.error), [
+            undefined, { kind: "RPC", code: -32002, message: "Blockhash not found" }, undefined,
+        ]);
+        assert.ok(Object.isFrozen(error.outcomes[1].error));
+        return true;
+    });
+});
+
+test("a malformed or misplaced reason is treated as a lost response", async () => {
+    const bad = [
+        { ...receipt("UNCERTAIN"), error: { kind: "OTHER", message: "x" } },
+        { ...receipt("UNCERTAIN"), error: { kind: "RPC", message: 7 } },
+        { ...receipt("UNCERTAIN"), error: { kind: "RPC", code: "1", message: "x" } },
+        { ...receipt("UNCERTAIN"), error: "timeout" },
+        { ...receipt(), error: { kind: "RPC", message: "x" } },
+    ];
+    for (const outcome of bad) {
+        const signer = createArtemisKitSendingSigner(address, bridge({ async submitCompiledMessages() { return [outcome]; } }));
+        await assert.rejects(signer.signAndSendTransactions([tx()]), error => {
+            assert.ok(error instanceof ArtemisKitSubmissionError);
+            assert.equal(error.outcomes.length, 0);
+            assert.equal(error.signedInputs.length, 1);
+            return true;
+        });
+    }
+});
+
 test("lost or malformed submission responses retain signed inputs without claiming acknowledgement", async () => {
     for (const submitCompiledMessages of [async () => { throw new Error("bridge lost"); }, async () => []]) {
         const signer = createArtemisKitSendingSigner(address, bridge({ submitCompiledMessages }));

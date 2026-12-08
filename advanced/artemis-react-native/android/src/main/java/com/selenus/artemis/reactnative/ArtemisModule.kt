@@ -440,6 +440,13 @@ class ArtemisModule(
                         item.putString("transactionId", outcome.signature)
                         item.putString("signature", Base64.getEncoder().encodeToString(ArtemisBase58.decode(outcome.signature)))
                         item.putString("state", outcome.state.name)
+                        outcome.errorInfo?.let { info ->
+                            val error = Arguments.createMap()
+                            error.putString("kind", info.kind.name)
+                            info.code?.let { error.putInt("code", it) }
+                            error.putString("message", info.message)
+                            item.putMap("error", error)
+                        }
                         out.pushMap(item)
                     }
                     promise.resolve(out)

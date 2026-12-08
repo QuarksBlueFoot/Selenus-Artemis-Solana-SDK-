@@ -1,7 +1,9 @@
 package com.selenus.artemis.vtx
 
 import com.selenus.artemis.rpc.RpcApi
+import com.selenus.artemis.rpc.RpcHttpException
 import com.selenus.artemis.rpc.RpcProtocolException
+import com.selenus.artemis.rpc.RpcResponseException
 import com.selenus.artemis.runtime.Pubkey
 import kotlinx.coroutines.CancellationException
 
@@ -29,6 +31,41 @@ data class CompiledSubmissionOutcome(
     val signature: String,
     val state: CompiledSubmissionState,
     val error: Throwable? = null
+) {
+    /**
+     * [error] in a form that is safe to log or pass across a bridge. Only a
+     * node's own answer and this SDK's protocol checks keep their message;
+     * a transport failure is named by its type, because its message can
+     * contain the RPC URL and with it an API key.
+     */
+    val errorInfo: CompiledSubmissionErrorInfo?
+        get() = when (val e = error) {
+            null -> null
+            is RpcResponseException -> CompiledSubmissionErrorInfo(CompiledSubmissionErrorKind.RPC, e.code, e.rpcMessage)
+            is RpcProtocolException ->
+                CompiledSubmissionErrorInfo(CompiledSubmissionErrorKind.PROTOCOL, null, e.message ?: "Invalid RPC response")
+            is RpcHttpException -> CompiledSubmissionErrorInfo(CompiledSubmissionErrorKind.HTTP, e.code, "HTTP ${e.code}")
+            else -> CompiledSubmissionErrorInfo(
+                CompiledSubmissionErrorKind.TRANSPORT, null, e::class.simpleName ?: "Transport failure"
+            )
+        }
+}
+
+enum class CompiledSubmissionErrorKind {
+    /** The node answered with a JSON-RPC error; [CompiledSubmissionErrorInfo.code] is its code. */
+    RPC,
+    /** The endpoint answered with a non-2xx status; [CompiledSubmissionErrorInfo.code] is the status. */
+    HTTP,
+    /** An answer arrived but was not a valid acknowledgement of this transaction. */
+    PROTOCOL,
+    /** No answer arrived: a timeout, a dropped connection, a DNS failure. */
+    TRANSPORT
+}
+
+data class CompiledSubmissionErrorInfo(
+    val kind: CompiledSubmissionErrorKind,
+    val code: Int?,
+    val message: String
 )
 
 /**

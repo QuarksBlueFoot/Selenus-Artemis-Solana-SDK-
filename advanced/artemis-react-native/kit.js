@@ -84,6 +84,28 @@ function encodeContextSlot(slot) {
     return String(slot);
 }
 
+const SUBMISSION_STATES = ["ACKNOWLEDGED", "UNCERTAIN", "NOT_ATTEMPTED"];
+const SUBMISSION_ERROR_KINDS = ["RPC", "HTTP", "PROTOCOL", "TRANSPORT"];
+
+/** Copy only the known fields of a native outcome; anything malformed is rejected. */
+function readOutcome(item) {
+    if (!item || !SUBMISSION_STATES.includes(item.state) || typeof item.transactionId !== "string" || !item.transactionId) {
+        throw new Error("Invalid native submission outcome");
+    }
+    signatureFromBase64(item.signature);
+    const outcome = { transactionId: item.transactionId, signature: item.signature, state: item.state };
+    if (item.error != null) {
+        const { kind, code, message } = item.error;
+        // Only an uncertain outcome has a reason; a reason anywhere else is a bridge fault.
+        if (item.state !== "UNCERTAIN" || !SUBMISSION_ERROR_KINDS.includes(kind) || typeof message !== "string" ||
+            (code != null && !Number.isSafeInteger(code))) {
+            throw new Error("Invalid native submission outcome");
+        }
+        outcome.error = Object.freeze(code == null ? { kind, message } : { kind, code, message });
+    }
+    return outcome;
+}
+
 /** An RPC outcome may be unknown; retain the exact signed inputs for reconciliation. */
 class ArtemisKitSubmissionError extends Error {
     constructor(message, outcomes, signedInputs, cause) {
@@ -120,12 +142,8 @@ function createArtemisKitSendingSigner(address, bridge = nativeBridge()) {
             try {
                 outcomes = await bridge.submitCompiledMessages(address, signed, slot);
                 if (!Array.isArray(outcomes) || outcomes.length !== signed.length) throw new Error("Native submission count mismatch");
-                returned = outcomes.map(item => {
-                    if (!item || !["ACKNOWLEDGED", "UNCERTAIN", "NOT_ATTEMPTED"].includes(item.state) || typeof item.transactionId !== "string" || !item.transactionId) {
-                        throw new Error("Invalid native submission outcome");
-                    }
-                    return signatureFromBase64(item.signature);
-                });
+                outcomes = outcomes.map(readOutcome);
+                returned = outcomes.map(item => signatureFromBase64(item.signature));
             } catch (error) {
                 throw new ArtemisKitSubmissionError("Native submission outcome unavailable; reconcile signed transactions before retrying", [], signed, error);
             }

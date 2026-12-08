@@ -9,10 +9,27 @@ export interface ArtemisCompiledSigningBridge {
     signCompiledMessages(address: string, inputs: CompiledSigningInput[]): Promise<string[]>;
 }
 
+/**
+ * Why a submission is uncertain. RPC is the node's own JSON-RPC error (code
+ * and message as sent), HTTP a non-2xx status (code is the status), PROTOCOL
+ * an answer that did not acknowledge this transaction, TRANSPORT no answer
+ * at all (message names the failure type only).
+ */
+export interface CompiledSubmissionError {
+    kind: "RPC" | "HTTP" | "PROTOCOL" | "TRANSPORT";
+    code?: number;
+    message: string;
+}
+
 export interface CompiledSubmissionOutcome {
     transactionId: string;
     signature: string;
     state: "ACKNOWLEDGED" | "UNCERTAIN" | "NOT_ATTEMPTED";
+    /**
+     * Present only when state is UNCERTAIN. Even a node's refusal leaves the
+     * outcome uncertain: check transactionId on chain before sending again.
+     */
+    error?: CompiledSubmissionError;
 }
 
 export interface ArtemisCompiledSubmissionBridge extends ArtemisCompiledSigningBridge {
