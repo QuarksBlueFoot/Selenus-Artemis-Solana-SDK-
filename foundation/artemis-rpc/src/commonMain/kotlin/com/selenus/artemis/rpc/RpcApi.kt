@@ -43,14 +43,17 @@ open class RpcApi(private val client: RpcClient) {
     return getLatestBlockhash(commitment)
   }
 
-  suspend fun getBalance(pubkeyBase58: String, commitment: String = "confirmed"): BalanceResult {
+  suspend fun getBalance(pubkeyBase58: String, commitment: String = "confirmed"): BalanceResult =
+    BalanceResult(getBalanceUnsigned(pubkeyBase58, commitment).checkedRpcLong("lamports"))
+
+  /** Exact unsigned account balance. Never downcasts through a floating-point number. */
+  suspend fun getBalanceUnsigned(pubkeyBase58: String, commitment: String = "confirmed"): ULong {
     val params = buildJsonArray {
       add(JsonPrimitive(pubkeyBase58))
       add(buildJsonObject { put("commitment", commitment) })
     }
-    val res = client.call("getBalance", params).resultObj()
-    val v = res.reqLong("value")
-    return BalanceResult(v)
+    val result = client.call("getBalance", params).resultObj()
+    return readRpcU64(result["value"], "lamports")
   }
 
   suspend fun getAccountInfo(pubkeyBase58: String, commitment: String = "confirmed", encoding: String = "base64"): JsonObject {
@@ -66,14 +69,13 @@ open class RpcApi(private val client: RpcClient) {
 
   suspend fun getAccountInfoBase64(pubkeyBase58: String, commitment: String = "confirmed"): ByteArray? {
     val res = getAccountInfo(pubkeyBase58, commitment, encoding = "base64")
-    val value = res["value"]
-    if (value == null || value is JsonNull) return null
-    val obj = value.jsonObject
-    val dataArr = obj["data"]?.jsonArray ?: return null
-    if (dataArr.isEmpty()) return null
-    val b64 = dataArr[0].jsonPrimitive.content
-    return PlatformBase64.decode(b64)
+    val value = res.accountValueOrNull() ?: return null
+    return decodeRpcAccountData(value["data"])
   }
+
+  /** Lossless account metadata and raw bytes, with borrowed view access. */
+  suspend fun getAccountInfoUnsigned(pubkeyBase58: String, commitment: String = "confirmed"): UnsignedAccountInfo? =
+    UnsignedAccountInfo.fromJson(getAccountInfo(pubkeyBase58, commitment, encoding = "base64"))
 
   /**
    * Get account info with typed response.
@@ -94,10 +96,11 @@ open class RpcApi(private val client: RpcClient) {
    * @param commitment The commitment level
    * @return TokenAccountInfo with mint, owner, amount, etc.
    */
-  suspend fun getTokenAccountInfoParsed(pubkeyBase58: String, commitment: String = "confirmed"): TokenAccountInfo? {
-    val json = getAccountInfo(pubkeyBase58, commitment, encoding = "jsonParsed")
-    return TokenAccountInfo.fromParsedJson(json)
-  }
+  suspend fun getTokenAccountInfoParsed(pubkeyBase58: String, commitment: String = "confirmed"): TokenAccountInfo? =
+    getTokenAccountInfoUnsigned(pubkeyBase58, commitment)?.toLegacy()
+
+  suspend fun getTokenAccountInfoUnsigned(pubkeyBase58: String, commitment: String = "confirmed"): UnsignedTokenAccountInfo? =
+    UnsignedTokenAccountInfo.fromParsedJson(getAccountInfo(pubkeyBase58, commitment, encoding = "jsonParsed"))
 
   /**
    * Get mint info with typed response.
@@ -106,10 +109,11 @@ open class RpcApi(private val client: RpcClient) {
    * @param commitment The commitment level
    * @return MintInfo with authority, supply, decimals, etc.
    */
-  suspend fun getMintInfoParsed(mintBase58: String, commitment: String = "confirmed"): MintInfo? {
-    val json = getAccountInfo(mintBase58, commitment, encoding = "jsonParsed")
-    return MintInfo.fromParsedJson(json)
-  }
+  suspend fun getMintInfoParsed(mintBase58: String, commitment: String = "confirmed"): MintInfo? =
+    getMintInfoUnsigned(mintBase58, commitment)?.toLegacy()
+
+  suspend fun getMintInfoUnsigned(mintBase58: String, commitment: String = "confirmed"): UnsignedMintInfo? =
+    UnsignedMintInfo.fromParsedJson(getAccountInfo(mintBase58, commitment, encoding = "jsonParsed"))
 
   suspend fun getMultipleAccounts(pubkeys: List<String>, commitment: String = "confirmed", encoding: String = "base64"): JsonObject {
     val params = buildJsonArray {
@@ -120,6 +124,21 @@ open class RpcApi(private val client: RpcClient) {
       })
     }
     return client.call("getMultipleAccounts", params).resultObj().jsonObject
+  }
+
+  /** One entry per requested address, including null for a missing account. */
+  suspend fun getMultipleAccountsUnsigned(pubkeys: List<String>, commitment: String = "confirmed"): List<UnsignedAccountInfo?> {
+    if (pubkeys.isEmpty()) return emptyList()
+    val value = getMultipleAccounts(pubkeys, commitment, "base64")["value"] as? JsonArray
+      ?: throw RpcProtocolException("Invalid getMultipleAccounts value")
+    if (value.size != pubkeys.size) throw RpcProtocolException("Account result count mismatch")
+    return value.map { entry ->
+      when (entry) {
+        JsonNull -> null
+        is JsonObject -> UnsignedAccountInfo.fromAccountObject(entry)
+        else -> throw RpcProtocolException("Invalid account result")
+      }
+    }
   }
 
   suspend fun getTokenAccountsByOwner(owner: String, mint: String? = null, programId: String? = null, commitment: String = "confirmed"): JsonObject {
