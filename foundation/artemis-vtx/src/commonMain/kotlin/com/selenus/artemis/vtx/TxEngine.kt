@@ -5,6 +5,7 @@ import com.selenus.artemis.core.ArtemisEventBus
 import com.selenus.artemis.rpc.BlockhashCache
 import com.selenus.artemis.rpc.RpcApi
 import com.selenus.artemis.rpc.RpcHttpException
+import com.selenus.artemis.rpc.RpcProtocolException
 import com.selenus.artemis.rpc.TransactionSimulationResult
 import com.selenus.artemis.runtime.Base58
 import com.selenus.artemis.runtime.PlatformBase64
@@ -219,8 +220,8 @@ class TxEngine(
     /**
      * Send a raw transaction.
      */
-    internal suspend fun send(txBase64: String, skipPreflight: Boolean): String {
-        return rpc.sendTransaction(txBase64, skipPreflight = skipPreflight)
+    internal suspend fun send(txBase64: String, skipPreflight: Boolean, minContextSlot: Long? = null): String {
+        return rpc.sendTransactionAtContext(txBase64, minContextSlot, skipPreflight = skipPreflight)
     }
 
     /**
@@ -1027,7 +1028,7 @@ internal class TxPipeline(private val engine: TxEngine) {
 
         for (i in 1..SAME_BYTES_SEND_ATTEMPTS) {
             try {
-                val acknowledged = engine.send(base64, ctx.config.skipPreflight)
+                val acknowledged = engine.send(base64, ctx.config.skipPreflight, ctx.minContextSlot)
                 ctx.submitted = true
                 ctx.signature = expected
                 if (acknowledged != expected) {
@@ -1037,6 +1038,12 @@ internal class TxPipeline(private val engine: TxEngine) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (e is RpcProtocolException) {
+                    // An invalid acknowledgement is not proof of rejection.
+                    ctx.submitted = true
+                    ctx.signature = expected
+                    throw UnconfirmedSendException(expected, e)
+                }
                 // A rejection (bad blockhash, failed preflight) means the node
                 // refused the transaction; let the caller rebuild or give up.
                 if (!isTransient(e)) throw e
@@ -1082,7 +1089,7 @@ internal class TxPipeline(private val engine: TxEngine) {
                 }
                 // Same bytes, same signature: a resend cannot double-execute.
                 try {
-                    engine.send(base64, skipPreflight = true)
+                    engine.send(base64, skipPreflight = true, minContextSlot = ctx.minContextSlot)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {

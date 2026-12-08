@@ -4,6 +4,7 @@ import com.selenus.artemis.rpc.RpcApi
 import com.selenus.artemis.rpc.RpcClient
 import com.selenus.artemis.rpc.RpcException
 import com.selenus.artemis.rpc.RpcHttpException
+import com.selenus.artemis.rpc.RpcProtocolException
 import com.selenus.artemis.runtime.Base58
 import com.selenus.artemis.runtime.Keypair
 import com.selenus.artemis.runtime.PlatformBase64
@@ -374,6 +375,20 @@ class TxEnginePipelineTest {
     val error = assertIs<UnconfirmedSendException>(failed.error)
     assertEquals(rpc.sendAttempts.first().signature, error.signature)
     assertEquals(1, rpc.sendAttempts.map { it.signature }.distinct().size, "never signed a second transaction")
+  }
+
+  @Test
+  fun `malformed rpc acknowledgement is uncertain and keeps original context and signature`() = pipeline {
+    val rpc = ScriptedRpc()
+    rpc.sendFailures.add(RpcProtocolException("Response ID mismatch"))
+    val result = assertIs<TxResult.SendFailed>(
+      engine(rpc).execute(listOf(transfer(payer.publicKey, key(9), 5)), payer, confirming)
+    )
+    val failure = assertIs<UnconfirmedSendException>(result.error)
+    assertIs<RpcProtocolException>(failure.cause)
+    assertEquals(rpc.sendAttempts.single().signature, result.signatureOrNull)
+    assertEquals(listOf(701L), rpc.sendContextSlots)
+    assertEquals(1, rpc.blockhashRequests)
   }
 
   @Test

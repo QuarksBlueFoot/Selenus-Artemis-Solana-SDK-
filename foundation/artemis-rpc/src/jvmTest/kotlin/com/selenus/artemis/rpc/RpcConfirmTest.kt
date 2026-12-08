@@ -11,15 +11,17 @@ class RpcConfirmTest {
     val client = JsonRpcClient("http://localhost:8899", transport = object : HttpTransport {
       override fun postJson(url: String, body: String, headers: Map<String, String>): HttpTransport.Response {
         calls += 1
+        val requestId = kotlinx.serialization.json.Json.parseToJsonElement(body)
+            .let { it as kotlinx.serialization.json.JsonObject }["id"]
         return if (calls < 2) {
           HttpTransport.Response(
             200,
-            "{\"jsonrpc\":\"2.0\",\"result\":{\"value\":[{\"confirmationStatus\":\"processed\",\"err\":null}]},\"id\":1}"
+            "{\"jsonrpc\":\"2.0\",\"result\":{\"value\":[{\"confirmationStatus\":\"processed\",\"err\":null}]},\"id\":$requestId}"
           )
         } else {
           HttpTransport.Response(
             200,
-            "{\"jsonrpc\":\"2.0\",\"result\":{\"value\":[{\"confirmationStatus\":\"finalized\",\"err\":null}]},\"id\":1}"
+            "{\"jsonrpc\":\"2.0\",\"result\":{\"value\":[{\"confirmationStatus\":\"finalized\",\"err\":null}]},\"id\":$requestId}"
           )
         }
       }

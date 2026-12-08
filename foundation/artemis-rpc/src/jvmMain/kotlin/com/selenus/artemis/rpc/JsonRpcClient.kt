@@ -70,12 +70,13 @@ class JsonRpcClient(
   )
 
   override suspend fun call(method: String, params: JsonElement?): JsonObject {
+    val requestId = id.getAndIncrement()
     val payload = buildJsonObject {
       put("jsonrpc", "2.0")
-      put("id", id.getAndIncrement())
+      put("id", requestId)
       put("method", method)
       if (params != null) put("params", params)
-    }
+    }.toString()
 
     var attempt = 1
     var lastErr: Throwable? = null
@@ -84,17 +85,24 @@ class JsonRpcClient(
       val target = router?.selectEndpoint(method) ?: endpointPool?.selectEndpoint() ?: endpoint
       val start = System.currentTimeMillis()
       try {
-        val bodyText = withContext(Dispatchers.IO) { doPost(payload.toString(), target) }
-        val json = Json.parseToJsonElement(bodyText).jsonObject
-        json["error"]?.takeUnless { it is JsonNull }?.let {
-          if (it is JsonObject) throw RpcResponseException(it, bodyText)
-          throw RpcException("Malformed JSON-RPC error: $it")
-        }
+        val bodyText = withContext(Dispatchers.IO) { doPost(payload, target) }
+        val json = RpcEnvelope.single(bodyText, requestId)
+        val error = json["error"] as? JsonObject
         val latency = System.currentTimeMillis() - start
-        if (router != null) router.reportSuccess(method, target, latency)
-        else endpointPool?.reportSuccess(target, latency)
+        // Application errors demonstrate a working endpoint. Node-unhealthy
+        // is the exception: keep it visible to the endpoint pool.
+        if (error?.get("code")?.jsonPrimitive?.intOrNull == -32005) {
+          if (router != null) router.reportFailure(method, target)
+          else endpointPool?.reportFailure(target)
+        } else {
+          if (router != null) router.reportSuccess(method, target, latency)
+          else endpointPool?.reportSuccess(target, latency)
+        }
+        if (error != null) throw RpcResponseException(error, bodyText)
         return json
       } catch (e: CancellationException) {
+        throw e
+      } catch (e: RpcResponseException) {
         throw e
       } catch (t: Throwable) {
         lastErr = t
@@ -145,7 +153,7 @@ class JsonRpcClient(
           if (params != null) put("params", params)
         })
       }
-    }
+    }.toString()
 
     var attempt = 1
     var lastErr: Throwable? = null
@@ -154,24 +162,8 @@ class JsonRpcClient(
       val target = endpointPool?.selectEndpoint() ?: endpoint
       val start = System.currentTimeMillis()
       try {
-        val bodyText = withContext(Dispatchers.IO) { doPost(batchPayload.toString(), target) }
-        val parsed = Json.parseToJsonElement(bodyText)
-
-        // Server returns a JSON array of responses
-        val responseArray = parsed.jsonArray
-        val results = arrayOfNulls<JsonObject>(requests.size)
-
-        for (element in responseArray) {
-          val obj = element.jsonObject
-          val respId = obj["id"]?.jsonPrimitive?.longOrNull ?: continue
-          val idx = idToIndex[respId] ?: continue
-          results[idx] = obj
-        }
-
-        // Verify all responses arrived
-        val mapped = results.mapIndexed { i, r ->
-          r ?: throw RpcException("Missing response for batch request #$i")
-        }
+        val bodyText = withContext(Dispatchers.IO) { doPost(batchPayload, target) }
+        val mapped = RpcEnvelope.batch(bodyText, idToIndex)
         endpointPool?.reportSuccess(target, System.currentTimeMillis() - start)
         return mapped
       } catch (e: CancellationException) {
@@ -213,7 +205,7 @@ class JsonRpcClient(
 
   private fun shouldRetry(t: Throwable, attempt: Int): Boolean {
     if (attempt >= config.maxAttempts) return false
-    if (t is RpcResponseException) return false
+    if (t is RpcResponseException || t is RpcProtocolException) return false
     if (t is RpcHttpException) {
       if (t.code == 429) return config.retryOnHttp429
       if (t.code >= 500) return config.retryOnHttp5xx

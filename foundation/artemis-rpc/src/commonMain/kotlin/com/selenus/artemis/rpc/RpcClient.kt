@@ -81,4 +81,7 @@ class RpcResponseException(val error: JsonObject, val rawResponse: String) : Rpc
     val rpcMessage: String = (error["message"] as? JsonPrimitive)?.content ?: error.toString()
     val data: JsonElement? = error["data"]
 }
+/** A response arrived, but cannot be correlated to a valid request outcome. */
+class RpcProtocolException(message: String) : RpcException(message)
+
 class RpcHttpException(val code: Int) : RuntimeException("HTTP $code")

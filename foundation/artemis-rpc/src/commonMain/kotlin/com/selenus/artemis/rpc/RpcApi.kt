@@ -208,7 +208,11 @@ open class RpcApi(private val client: RpcClient) {
       })
     }
     val res = client.call("sendTransaction", params)
-    return res["result"]?.jsonPrimitive?.content ?: throw RpcException("Missing result")
+    val result = res["result"] as? JsonPrimitive
+    if (result == null || !result.isString || result.content.isBlank()) {
+      throw RpcProtocolException("sendTransaction returned no valid signature")
+    }
+    return result.content
   }
 
   // Compatibility overload for clients passing ByteArray directly
