@@ -5,6 +5,20 @@ the other, and each target carries its own checklist. Every box below is
 enforced by CI. The `release-gate` job in [.github/workflows/publish.yml](../.github/workflows/publish.yml)
 blocks the Maven and NPM publish until the suite goes green.
 
+## Development artifacts
+
+The source line is `2.4.0-dev.0`, not a published release. Historical checklist marks below describe existing gates and prior evidence; they do not certify this checkout. Current CI must be green before release.
+
+```sh
+./publish.sh
+cd advanced/artemis-react-native
+npm ci
+npm test
+npm pack --dry-run
+```
+
+The staging script creates `build/staging-deploy` and a local Maven bundle only. The development npm manifest is private. Remote Maven repository registration requires `-PallowCentralUpload=true` and a stable numeric release version. The publication workflow is manual, accepts only main, requires explicit approval, matching Maven/npm manifests and a non-private npm package, and runs the release gates before upload. Do not create a release tag or dispatch the publication workflow to prepare a development build.
+
 ## Release labels
 
 | Label | Meaning | Gate |
@@ -127,7 +141,7 @@ P1 items. Required before claiming source-compatible migration support for the l
 P2 items. Required for GA.
 
 - [x] **Native MWA E2E behavior suite passes.** Covered by the behavior
-  gate above. 15 tests, all green.
+  gate above. Prior behavior-suite evidence; rerun on the current release candidate.
 - [x] **Compat runtime behavior suite passes.** `MwaCompatParityTest`,
   `MwaCommonCompatTest`, `MwaWalletlibCompatParityTest`,
   `SeedVaultCompatTest`, `Web3SolanaCompatProgramTest`, `RpcCoreCompatTest`,

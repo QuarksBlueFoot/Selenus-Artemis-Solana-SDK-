@@ -29,6 +29,8 @@ point; pair it with WalletConnect or an iOS-compatible alternative.
 
 ## Installation
 
+The source package version is `2.4.0-dev.0`, private for development and not published. The command below installs a published package, not this checkout. To test this source, stage the Maven modules locally with `./publish.sh` from the SDK root, then link or pack the local React Native directory and add the local staging repository to the app. Android and the iOS podspec read the package version directly.
+
 ```bash
 npm install @selenus/artemis-solana-sdk @solana/web3.js @solana/wallet-adapter-base buffer
 ```

@@ -78,12 +78,12 @@ This track is still a client-library migration. It does not replace MWA, Seed Va
 | `com.solanamobile:seedvault-wallet-sdk` | `xyz.selenus:artemis-seed-vault` | Integrates with the Seed Vault provider; keys stay in the device custody boundary |
 | `solana-kmp` or `rpc-core` for RPC | `xyz.selenus:artemis-rpc` | Typed JSON-RPC, endpoint pool, batch DSL, blockhash cache |
 | `solana-kmp` `Transaction` / `PublicKey` | `xyz.selenus:artemis-core`, `xyz.selenus:artemis-tx` | Core types and legacy transaction model |
-| `solana-kmp` `VersionedTransaction` | `xyz.selenus:artemis-vtx` | v0 versioned transactions with address lookup tables |
+| `solana-kmp` `VersionedTransaction` | `xyz.selenus:artemis-vtx` | legacy, v0 with lookup tables, and native v1 transactions |
 | Sol4k primitives | `xyz.selenus:artemis-core` | Pubkey, keypair, Base58, Ed25519, PDA |
 | Custom websocket glue | `xyz.selenus:artemis-ws` | Realtime engine with reconnect and typed connection state |
 | Custom NFT / DAS glue | `xyz.selenus:artemis-cnft` | DAS interface, Helius primary, RPC fallback, marketplace helpers |
 
-The current published Artemis version is `2.3.2`. The source of truth is the `version` field in [../gradle.properties](../gradle.properties).
+This checkout builds unpublished `2.4.0-dev.0` artifacts. Run `./publish.sh` to stage locally and add `maven { url = uri("/path/to/artemis/build/staging-deploy") }` to the consuming project's repositories. Use Maven Central to verify stable artifact availability.
 
 ## Gradle migration
 
@@ -95,7 +95,7 @@ dependencies {
     implementation("com.solanamobile:seedvault-wallet-sdk:0.4.0")
     implementation("foundation.metaplex:solana-kmp:0.3.0")
     // or
-    implementation("org.sol4k:sol4k:0.7.0")
+    implementation("org.sol4k:sol4k:0.9.0")
 }
 ```
 
@@ -103,17 +103,17 @@ dependencies {
 
 ```kotlin
 dependencies {
-    implementation("xyz.selenus:artemis-core:2.3.2")
-    implementation("xyz.selenus:artemis-rpc:2.3.2")
-    implementation("xyz.selenus:artemis-ws:2.3.2")
-    implementation("xyz.selenus:artemis-vtx:2.3.2")
-    implementation("xyz.selenus:artemis-programs:2.3.2")
+    implementation("xyz.selenus:artemis-core:2.4.0-dev.0")
+    implementation("xyz.selenus:artemis-rpc:2.4.0-dev.0")
+    implementation("xyz.selenus:artemis-ws:2.4.0-dev.0")
+    implementation("xyz.selenus:artemis-vtx:2.4.0-dev.0")
+    implementation("xyz.selenus:artemis-programs:2.4.0-dev.0")
 
-    implementation("xyz.selenus:artemis-wallet:2.3.2")
-    implementation("xyz.selenus:artemis-wallet-mwa-android:2.3.2")
-    implementation("xyz.selenus:artemis-seed-vault:2.3.2") // only when Seed Vault is needed
+    implementation("xyz.selenus:artemis-wallet:2.4.0-dev.0")
+    implementation("xyz.selenus:artemis-wallet-mwa-android:2.4.0-dev.0")
+    implementation("xyz.selenus:artemis-seed-vault:2.4.0-dev.0") // only when Seed Vault is needed
 
-    implementation("xyz.selenus:artemis-cnft:2.3.2") // optional NFT / DAS helpers
+    implementation("xyz.selenus:artemis-cnft:2.4.0-dev.0") // optional NFT / DAS helpers
 }
 ```
 

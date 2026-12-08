@@ -1,8 +1,12 @@
 # Artemis Solana SDK
 
-Artemis is a mobile-first Kotlin Solana SDK that consolidates app-side Solana client dependencies.
+Artemis is an independent, mobile-first Kotlin Solana SDK. It owns its application-side transaction compiler, wire codecs, RPC, realtime and execution pipeline, with migration adapters for existing Solana client libraries.
 
-one Kotlin Multiplatform dependency graph. JSON-RPC, WebSocket subs with reconnect and replay, legacy + v0 + v1 transactions, MWA 2.1, Seed Vault, Token-2022, compressed NFTs with DAS failover, Solana Pay, Jupiter, Anchor, Actions. plus a real reliability layer wrapped around all of it.
+[Website](https://www.selenus.xyz/) · [Solana Mobile adoption](docs/ADOPTING_ARTEMIS_WITH_SOLANA_MOBILE.md) · [Compatibility and evidence](docs/PARITY_MATRIX.md)
+
+**Release status:** this checkout is the unpublished `2.4.0-dev.0` development line. The latest tagged stable release is [v2.3.0](https://github.com/QuarksBlueFoot/Selenus-Artemis-Solana-SDK-/releases/tag/v2.3.0). Check Maven Central for availability of individual artifacts; the source version is not a publication guarantee. Full branch CI and mobile-device conformance remain release gates.
+
+Native legacy, v0 and v1 transactions, JSON-RPC, WebSocket subscriptions, MWA, Seed Vault, Token-2022, selected NFT/DAS, Solana Pay, Jupiter, Anchor and Actions integrations live in one modular Kotlin dependency graph. MWA and Seed Vault remain platform protocol and custody boundaries.
 
 [![Maven Central](https://img.shields.io/maven-central/v/xyz.selenus/artemis-core?style=flat-square)](https://central.sonatype.com/search?q=xyz.selenus)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg?style=flat-square)](LICENSE)
@@ -33,14 +37,20 @@ Artemis is the client SDK layer above Solana Mobile Stack primitives. It does no
 
 ## Install
 
+For released modules, use the versions listed in [Maven Central](https://central.sonatype.com/search?q=xyz.selenus). For example, the stable tagged core coordinate is `xyz.selenus:artemis-core:2.3.0`. The following setup targets the unpublished development source.
+
+Clone this repository, run `./publish.sh` to build a local staging repository, then point your application at that directory. No upload occurs.
+
 ```kotlin
 repositories {
+    maven { url = uri("/path/to/artemis/build/staging-deploy") }
     mavenCentral()
+    google()
 }
 
 dependencies {
     // Align all Artemis modules on one version.
-    implementation(platform("xyz.selenus:artemis-bom:2.3.2"))
+    implementation(platform("xyz.selenus:artemis-bom:2.4.0-dev.0"))
 
     // Foundation (KMP)
     implementation("xyz.selenus:artemis-core")
@@ -69,7 +79,7 @@ dependencies {
 }
 ```
 
-current published version is `2.3.2`. the `version` field in [gradle.properties](gradle.properties) is the source of truth.
+The `version` field in [gradle.properties](gradle.properties) is the local build version. The React Native package and its native bindings use the matching development version; external registry publishing is explicitly gated.
 
 compatibility and claim boundaries live in [docs/PARITY_MATRIX.md](docs/PARITY_MATRIX.md), [docs/compatibility/replacement-matrix.md](docs/compatibility/replacement-matrix.md), [docs/drop-in-compatibility.md](docs/drop-in-compatibility.md), and [docs/claims.md](docs/claims.md). Solana Mobile-specific guidance is in [docs/solana-mobile.md](docs/solana-mobile.md). A compile-checked Android migration sample lives at [samples/mwa-compat-migration/README.md](samples/mwa-compat-migration/README.md).
 
@@ -246,7 +256,24 @@ val result = engine.execute(
 
 v1 has two sharp edges and the engine handles both. the compute unit limit and the loaded-accounts limit default to zero, which fails any transaction that runs a program, so the engine sizes them from the simulation. and ComputeBudget instructions are ignored for configuration but still charged, so they get moved into the header.
 
-`TxVersion.AUTO` sends v0 when the transaction fits and switches to v1 when it does not. the wallet has to support v1 to sign it, so `V0` stays the default.
+`TxVersion.AUTO` chooses among permitted formats. Wallet sessions prefer v1 when the wallet advertises support; explicit `TxConfig()` retains the older v0 default. Use `TxConfig(version = TxVersion.AUTO, preferV1 = true)` for v1-first native execution. Restrict `allowedTransactionVersions` to the target cluster and signing policy. The default v1 limits remain 4096 bytes and 64 accounts; proposed larger limits are not enabled automatically.
+
+```kotlin
+val planner = engine.planner(
+    feePayer = keypair.publicKey,
+    config = TxConfig(version = TxVersion.AUTO, preferV1 = true)
+)
+val footprint = planner.footprint(instructions)
+val plan = planner.plan(InstructionPlan.sequence(instructions))
+val outcome = engine.execute(plan, listOf(keypair),
+    config = TxConfig(version = TxVersion.AUTO, preferV1 = true))
+```
+
+`TransactionFootprint` reports bytes, accounts, signatures and instructions without serializing intermediate candidates. Parallel packing favors shared account layouts through marginal wire-cost scoring. Packed writes use bounded exponential probes and binary refinement. Packing is heuristic; it does not guarantee globally minimal transaction count.
+
+Native signing rejects unauthorized message changes. Wallet-controlled sign-and-send returns a submission signature, not proof of the exact landed message. Applications requiring exact intent verification must fetch and validate the confirmed transaction.
+
+See the [Solana Foundation v0 migration notice](https://solana.com/upgrades/transaction-v0-removal) for the proposed retirement of live v0 submissions. Historical v0 decoding remains supported.
 
 building or reading transactions without the engine:
 
@@ -362,7 +389,7 @@ source-compatible shims that publish the upstream package + class FQNs. swap you
 | `artemis-mwa-walletlib-compat` | `com.solana.mobilewalletadapter:walletlib` | 1.4.3 |
 | `artemis-mwa-common-compat` | `com.solana.mobilewalletadapter:common` | 1.4.3 |
 | `artemis-seedvault-compat` | `com.solanamobile:seedvault-wallet-sdk` | 0.4.0 |
-| `artemis-sol4k-compat` | `org.sol4k:sol4k` | 0.7.0 |
+| `artemis-sol4k-compat` | `org.sol4k:sol4k` | 0.7.0 baseline; 0.9.0 target (partial) |
 | `artemis-solana-kmp-compat` | `foundation.metaplex:solana-kmp` | main@2024-06-05 (upstream dormant) |
 | `artemis-metaplex-android-compat` | `com.metaplex.lib:lib` | main@2024-04-06 (upstream dormant) |
 | `artemis-rpc-core-compat` | `com.solana:rpc-core` | main@2026-01-09 |
@@ -378,7 +405,7 @@ the native surface (`ArtemisMobile.create`, `WalletSession`, `TxEngine`, `RpcApi
 
 ### SMS-client-compat ready
 
-keep your existing imports. swap the Maven coordinates to the Artemis compat artifacts under `interop/artemis-*-compat`. this track is **Verified** for the MWA client (ktx + non-ktx), MWA walletlib source compatibility (chain-gated reauthorize, wallet-driven deauthorize, sign-messages address check, typed exceptions), Seed Vault static surface, sol4k 0.7.0 surface (incl. Token-2022 instructions and the upstream `RpcException` data-class shape), and typed result classes. the rest is **Partial** or **In Progress**. matrix in [PARITY_MATRIX.md](docs/PARITY_MATRIX.md) is the source of truth per capability. MWA and Seed Vault remain the underlying protocol and custody boundaries.
+Use the matching compatibility artifact to preserve supported upstream imports. Source and runtime conformance vary by upstream version. The sol4k 0.9.0 target includes new transport, header, response and unsigned-account-value support, but complete upstream parity is not yet qualified. MWA client and walletlib shims still target 2.1.0; modern upstream 2.2.1 behavior is not certified. See [PARITY_MATRIX.md](docs/PARITY_MATRIX.md) for evidence and limitations. Solana Kit interoperability is a separate integration target, not a claim of JavaScript SDK parity.
 
 Client packages covered by compat shims:
 

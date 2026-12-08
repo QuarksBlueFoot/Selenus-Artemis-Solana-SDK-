@@ -1,10 +1,13 @@
 # Parity matrix
 
-Feature-by-feature status of Artemis against the Kotlin/Android Solana SDK ecosystem. A row is marked `Verified` only when the repo contains code plus a focused test, API snapshot, or build gate that would fail if the claim regressed.
+Feature-by-feature source and evidence matrix for the Kotlin/Android Solana SDK ecosystem.
+
+**Development status (2.4.0-dev.0):** this is an unpublished source build. Existing evidence refers to the listed fixtures and earlier test runs, not a green CI result for the current branch. Current full-build and device qualification remain pending. A new row marked `Implemented` has source and regression coverage but is not yet release-qualified.
 
 ## Legend
 
-- **Verified**: implementation shipped and exercised by a test, API snapshot, or focused build gate.
+- **Verified**: existing fixture, API snapshot, or prior focused build evidence; not a fresh full-branch certification.
+- **Implemented**: source and regression tests present; current execution or release qualification pending.
 - **Partial**: implementation exists, but at least one upstream edge case or device-backed flow still needs coverage.
 - **Experimental**: public surface exists, but behavior may still change.
 - **Planned**: documented roadmap, no shipping code yet.
@@ -19,7 +22,8 @@ Feature-by-feature status of Artemis against the Kotlin/Android Solana SDK ecosy
 
 | Upstream dependency | Artemis path | Replacement type | Status | Evidence |
 |---|---|---|---|---|
-| Sol4k 0.7.0 | `artemis-sol4k-compat` plus native Foundation modules | Source/API compat plus native replacement | Verified | `Sol4kCompatTest`, `Sol4kCompatExtraTest`, `artemis-sol4k-compat.api` |
+| Sol4k 0.7.0 baseline; 0.9.0 target | `artemis-sol4k-compat` plus native Foundation modules | Source/API migration plus native replacement | Partial for 0.9.0 | `Sol4kTransportParityTest`, earlier compat tests and API snapshot |
+| Solana Kit 8.x | Native `artemis-tx`, `artemis-vtx`, `artemis-rpc` | Wire/behavior interoperability; no Kit package dependency in native core | Partial | Transaction fixtures and instruction plans; dedicated Kit adapter and full API parity not qualified |
 | SolanaKT / solana-kmp | `artemis-solana-kmp-compat` plus native Foundation modules | Source/API compat plus native replacement | Verified | `artemis-solana-kmp-compat.api`, compat tests |
 | Solana Mobile MWA clientlib / clientlib-ktx 2.1.0 | `artemis-mwa-compat`, `artemis-mwa-clientlib-compat`, `artemis-mwa-common-compat` | Source compat backed by Artemis MWA | Verified for compile/API and local protocol behavior; real-wallet matrix remains device-gated | MWA tests, API snapshots, `:artemis-mwa-compat:testDebugUnitTest` |
 | Solana Mobile MWA walletlib 2.1.0 | `artemis-mwa-walletlib-compat` plus walletlib Android module | Source compat backed by Artemis wallet-side MWA | Verified for compile/API and local scenarios; real-wallet matrix remains device-gated | `MwaWalletlibCompatParityTest`, API snapshot |
@@ -53,7 +57,10 @@ Feature-by-feature status of Artemis against the Kotlin/Android Solana SDK ecosy
 | Transaction v1 (SIMD-0385) | `artemis-vtx` | Verified | `TransactionV1Test`: a transaction confirmed on mainnet is decoded, its signature verified and its bytes reproduced; a reference transfer is compiled and signed to identical bytes |
 | Format detection and decoding across legacy, v0 and v1 | `artemis-tx`, `artemis-vtx` | Verified | `WireTransactionTest` and `TransactionV1Test`, including rejection of unknown versions, v1 inside a signatures-first envelope, unknown config bits and trailing bytes |
 | v1 through the send pipeline | `artemis-vtx` | Verified against a scripted RPC and devnet | `TxEnginePipelineTest`; `DevnetClusterTests` simulates v1 transfers, SPL Token and Token-2022 flows and AUTO on devnet with no funds; `DevnetTransactionTests` sends them from a funded key |
-| Instruction plans (kit `instructionPlans` parity) | `artemis-vtx` | Verified against a scripted RPC and devnet | `TransactionPlannerTest`; `DevnetClusterTests` plans a 9000-byte write into three full v1 transactions |
+| Instruction plans | `artemis-vtx` | Implemented; prior scripted RPC/devnet fixtures | `TransactionPlannerTest`, `TransactionProfileTest`; Kit API parity not claimed |
+| Structural footprints and marginal-cost packing | `artemis-vtx` | Implemented | Exact wire-size footprints, shared-account bin selection, bounded packed probes |
+| Canonical short-vec and retained signed legacy layouts | `artemis-tx`, `artemis-vtx` | Implemented | `CanonicalShortVecTest`, `LegacyWirePreservationTest`, `CanonicalMessageTest` |
+| Configurable V1 limits and wallet version negotiation | `artemis-vtx`, `artemis-wallet` | Implemented | `TransactionProfileTest`, `WalletSessionSignAndSendTest`; default 4096 bytes / 64 accounts |
 | Prepare for a wallet that sends (`TxEngine.prepare`) | `artemis-vtx` | Verified | `TxEnginePipelineTest`, devnet dry runs |
 | Jito bundles and block engine sends | `artemis-compute` | Verified against a scripted block engine; read-only live calls | `JitoBundleClientTest`; `JitoBlockEngineTests` (`ARTEMIS_JITO_LIVE=1`) |
 | Send pipeline retry safety | `artemis-vtx` | Verified against a scripted RPC | `TxEnginePipelineTest`: same-bytes resend, blockhash rejection, expiry by block height, on-chain failure, unknown outcome |
@@ -100,7 +107,7 @@ Feature-by-feature status of Artemis against the Kotlin/Android Solana SDK ecosy
 | `com.solana.mobilewalletadapter.common.*` | `artemis-mwa-common-compat` | Verified |
 | `com.solana.mobilewalletadapter.walletlib.*` | `artemis-mwa-walletlib-compat` | Verified |
 | `com.solanamobile.seedvault.*` | `artemis-seedvault-compat` | Partial, device-gated |
-| `org.sol4k.*` | `artemis-sol4k-compat` | Verified |
+| `org.sol4k.*` | `artemis-sol4k-compat` | Partial for 0.9.0 |
 | `foundation.metaplex.*` / solana-kmp shapes | `artemis-solana-kmp-compat` | Verified |
 | `com.solana.rpccore.*` and networking shims | `artemis-rpc-core-compat` | Verified |
 | web3-solana public key, transaction, and program helpers | `artemis-web3-solana-compat` | Verified for pinned snapshot |
@@ -137,4 +144,4 @@ Feature-by-feature status of Artemis against the Kotlin/Android Solana SDK ecosy
 - Seed Vault signing and real-wallet MWA behavior require Android devices or wallet apps. Local JVM/Android unit tests cover API shape, protocol serialization, and shim behavior, not every wallet vendor path.
 - Metaplex support is selected-flow support, not a full replacement for every Metaplex SDK surface.
 - v1 transactions are available through the native Artemis API. The `sol4k`, `web3-solana` and `solana-kmp` compat shims read and write legacy and v0 only, matching the upstream versions they mirror; they reject v1 input with a clear error.
-- A wallet has to support v1 to sign a v1 transaction. Artemis hands the wallet correctly laid out bytes; it cannot make a wallet that only knows legacy and v0 accept them. `TxVersion.V0` remains the default for that reason.
+- A wallet has to support v1 to sign a v1 transaction. Artemis hands the wallet correctly laid out bytes; it cannot make a wallet that only knows legacy and v0 accept them. Wallet sessions prefer V1 only when advertised; direct `TxConfig()` defaults to V0. Use native `WireTransaction` for historical decoding.

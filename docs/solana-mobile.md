@@ -23,14 +23,17 @@ Artemis is the app-side Kotlin SDK layer above Solana Mobile primitives. It cons
 
 ## Gradle setup
 
+The following examples target the unpublished development line. Build it with `./publish.sh` and add its local staging repository. For registry installs, select an actually published version.
+
 ```kotlin
 repositories {
+    maven { url = uri("/path/to/artemis/build/staging-deploy") }
     google()
     mavenCentral()
 }
 
 dependencies {
-    implementation(platform("xyz.selenus:artemis-bom:2.3.2"))
+    implementation(platform("xyz.selenus:artemis-bom:2.4.0-dev.0"))
     implementation("xyz.selenus:artemis-core")
     implementation("xyz.selenus:artemis-rpc")
     implementation("xyz.selenus:artemis-wallet")
@@ -44,7 +47,7 @@ For source-compatible migration:
 
 ```kotlin
 dependencies {
-    implementation(platform("xyz.selenus:artemis-bom:2.3.2"))
+    implementation(platform("xyz.selenus:artemis-bom:2.4.0-dev.0"))
     implementation("xyz.selenus:artemis-mwa-compat")
     implementation("xyz.selenus:artemis-mwa-walletlib-compat")
     implementation("xyz.selenus:artemis-seedvault-compat")
@@ -57,7 +60,9 @@ dependencies {
 
 ## MWA notes
 
-- The compat modules are pinned to MWA `2.1.0` metadata.
+- The compat modules are pinned to MWA `2.1.0` metadata; 2.2.1 parity remains to be qualified.
+- Development wallet sessions negotiate legacy, V0 and V1 support independently and prefer V1 when advertised. Use explicit format policy for clusters or devices that cannot accept V1.
+- Wallet-controlled submission is not proof of the exact landed message; validate on-chain bytes when strict intent verification is required.
 - The high-level transact signature remains `transact(sender, signInPayload, block)`.
 - `iconUri` should be an absolute HTTPS URI so wallet apps can load it.
 - Run high-level wallet flows from a ViewModel coroutine scope and pass `ActivityResultSender` in from the Activity.

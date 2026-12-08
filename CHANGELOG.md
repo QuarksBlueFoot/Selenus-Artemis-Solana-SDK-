@@ -1,8 +1,23 @@
 # Changelog
 
-## Unreleased
+## Unreleased (2.4.0 development)
 
-v1 transactions, a safer send pipeline, and a round of correctness fixes.
+Native v1 transaction execution, structural planning, signing integrity, RPC transport improvements and release preparation. This section describes source changes, not a published artifact.
+
+### Development line additions
+
+- Canonical compact-u16 codec shared by legacy and v0 decoders. Rejects aliases, overflow and truncated lengths; serializers calculate exact initial capacity.
+- Decoded native legacy transactions retain original account ordering, unused accounts and signatures until edited. Account indexes are built from public keys rather than repeated string encoding and scans.
+- V0 lookup-table resolution orders all writable addresses before readonly addresses across tables.
+- Wallet format negotiation independently detects legacy, v0 and v1 support. Wallet sessions prefer v1 when advertised and retain explicit format restrictions.
+- `TransactionFootprint` separates structural candidate measurement from wire serialization. `TxConfig.v1Limits` shares active limits between planner and engine; defaults remain at the current protocol limits.
+- Parallel planner packing scores marginal serialized bytes and accounts. Packed writes probe exponentially and refine within the failing bound; nested packed descendants are planned without flattening them into atomic groups.
+- Original blockhash context slot reaches wallet submission without an unrelated slot lookup. Concurrent cache misses share one refresh; commitment levels remain separate.
+- External signer responses reject unauthorized message changes; a deliberate validation overload supports application-approved changes.
+- Sol4k 0.9.0 migration work: transport and headers, simulation error logs, structured JSON-RPC errors, blockhash context, nullable fees and full-width account balance/rent epoch values. Full parity remains unqualified.
+- Maven and npm development version aligned at `2.4.0-dev.0`; native bridge reads the npm manifest. Local staging is non-publishing and remote publication requires an explicitly approved stable version.
+
+### Existing V1 development changes
 
 ### Added
 
@@ -11,12 +26,12 @@ v1 transactions, a safer send pipeline, and a round of correctness fixes.
 - `WireTransaction`: one decoder for legacy, v0 and v1 bytes. Reads the fee payer, signers, instructions and compute budget the same way for every format, adds signatures by public key, and re-serializes the original message bytes so existing signatures stay valid.
 - `TransactionVersion` in `artemis-tx` for format detection, and `Message.deserialize` for legacy messages.
 - `ComputeBudgetSettings`: reads compute budget settings out of an instruction list and writes them back as instructions or as a v1 header.
-- `TxEngine` builds v1 with `TxConfig(version = TxVersion.V1)`. `TxVersion.AUTO` sends v0 when the transaction fits in 1232 bytes and v1 when it does not. For v1 the engine sizes the compute unit and loaded-accounts limits from the simulation.
+- `TxEngine` builds v1 with `TxConfig(version = TxVersion.V1)`. `TxVersion.AUTO` chooses among permitted formats with configurable V1 preference. For v1 the engine sizes the compute unit and loaded-accounts limits from the simulation.
 - `TxEngine.buildUnsigned` and `TxBuilder.buildUnsigned` return the transaction the pipeline would sign, without sending it.
 - `TxConfig.priorityFeeLamports`, `loadedAccountsDataSizeLimit`, `autoResourceLimits` and `resourceLimitMarginPercent`.
 - `TransactionSimulationResult.loadedAccountsDataSize`.
 - Seed Vault `TransactionValidator` and `TransactionIntentDecoder` read v1 messages and report the fee a v1 transaction states.
-- Instruction plans: `InstructionPlan` describes what runs in order, in any order, atomically, or as data written in chunks; `TransactionPlanner` (from `TxEngine.planner`) splits it into the fewest transactions that fit, sizing each candidate with the engine's own compiler, compute budget, nonce and lookup tables; `TxEngine.execute(plan, ...)` sends it, waiting for each step of a sequence and sending parallel branches together. v1 holds what v0 splits: 10 KB of chunked writes take 3 v1 transactions and 10 v0 ones.
+- Instruction plans: `InstructionPlan` describes what runs in order, in any order, atomically, or as data written in chunks; `TransactionPlanner` (from `TxEngine.planner`) packs it into transactions that fit, sizing each candidate with the engine's own compiler, compute budget, nonce and lookup tables; `TxEngine.execute(plan, ...)` sends it, waiting for each step of a sequence and sending parallel branches together. V1 can combine more chunked writes within its larger packet limit.
 - `TxEngine.prepare` runs every stage before signing (blockhash, format, simulation, v1 limit sizing) and returns the unsigned transaction, for wallets that sign and send themselves.
 - `WalletSigning` accepts what a wallet hands back for a transaction, the signed transaction or a bare signature, and verifies it against the message before use.
 - `WalletSession` sends through the wallet with `sign_and_send_transactions` when the adapter supports it, as MWA 2 recommends: the engine prepares and simulates, the wallet signs and submits with `minContextSlot`, and the outcome is confirmed by signature. `fromAdapter(adapter, engine, sendThroughWallet = false)` keeps signing only.
