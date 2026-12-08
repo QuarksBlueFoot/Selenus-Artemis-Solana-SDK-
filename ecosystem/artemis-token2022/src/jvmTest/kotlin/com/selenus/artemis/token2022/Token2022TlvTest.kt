@@ -45,6 +45,20 @@ class Token2022TlvTest {
   }
 
   @Test
+  fun `findValue borrows the selected extension without decoding later entries`() {
+    val data = byteArrayOf(1, 0, 2, 0, 9, 8, 2, 0, 1, 0, 7, 3, 0)
+    val view = com.selenus.artemis.runtime.WireView.borrow(data)
+    val value = requireNotNull(Token2022Tlv.findValue(view, 2))
+    assertEquals(7, value.u8(0))
+    data[10] = 99
+    assertEquals(99, value.u8(0))
+    assertFailsWith<IllegalArgumentException> { Token2022Tlv.findValue(view, 4) }
+    assertFailsWith<IllegalArgumentException> { Token2022Tlv.decodeViews(data) }
+    assertFailsWith<IllegalArgumentException> { Token2022Tlv.decodeViews(data, Int.MAX_VALUE, 1) }
+    assertEquals(0, Token2022Tlv.decodeViews(byteArrayOf(0, 0)).size)
+  }
+
+  @Test
   fun `extractExtensions enforces mint padding`() {
     val baseLen = Token2022StateLayout.MINT_BASE_LENGTH
     val paddingLen = Token2022StateLayout.BASE_ACCOUNT_LENGTH - baseLen

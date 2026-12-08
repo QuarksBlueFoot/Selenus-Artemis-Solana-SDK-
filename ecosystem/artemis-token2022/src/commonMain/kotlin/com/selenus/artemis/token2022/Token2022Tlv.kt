@@ -1,5 +1,7 @@
 package com.selenus.artemis.token2022
 
+import com.selenus.artemis.runtime.WireView
+
 /**
  * Token2022Tlv - TLV decoder for SPL Token-2022 extensions.
  * 
@@ -57,13 +59,13 @@ object Token2022Tlv {
             return source[valueOffset + index]
         }
 
-        fun copyValue(): ByteArray = source.copyOfRange(valueOffset, valueOffset + length)
+        /** Borrow the value for typed reads without copying it. */
+        fun valueView(): WireView = WireView.borrow(source, valueOffset, length)
+
+        fun copyValue(): ByteArray = valueView().copyBytes()
 
         fun copyValueInto(destination: ByteArray, destinationOffset: Int = 0) {
-            require(destinationOffset >= 0 && destinationOffset + length <= destination.size) {
-                "destination too small for TLV value"
-            }
-            source.copyInto(destination, destinationOffset, valueOffset, valueOffset + length)
+            valueView().copyInto(destination, destinationOffset)
         }
 
         fun toOwnedEntry(): TlvEntry = TlvEntry(
@@ -129,7 +131,7 @@ object Token2022Tlv {
     fun decodeViews(tlvData: ByteArray): List<TlvEntryView> = decodeViews(tlvData, 0, tlvData.size)
 
     fun decodeViews(source: ByteArray, startOffset: Int, length: Int): List<TlvEntryView> {
-        require(startOffset >= 0 && length >= 0 && startOffset + length <= source.size) {
+        require(startOffset >= 0 && length >= 0 && startOffset <= source.size - length) {
             "TLV range out of bounds"
         }
         val out = ArrayList<TlvEntryView>(8)
@@ -139,18 +141,16 @@ object Token2022Tlv {
         while (i < endOffset) {
             // Stop when there are not enough bytes for the next type tag
             if (endOffset - i < 2) break
+            val type = readU16LE(source, i)
+            if (type == 0) break // ExtensionType.Uninitialized
             if (endOffset - i < HEADER_LEN) {
                 throw IllegalArgumentException("Malformed TLV: truncated header at offset=${i - startOffset}")
             }
-            
-            val type = readU16LE(source, i)
-            if (type == 0) break // ExtensionType.Uninitialized
-            
+
             val len = readU16LE(source, i + 2)
             val valueStart = i + HEADER_LEN
-            val valueEnd = valueStart + len
-            
-            if (valueEnd > endOffset) {
+
+            if (len > endOffset - valueStart) {
                 throw IllegalArgumentException(
                     "Malformed TLV: value overruns buffer at offset=${i - startOffset} (len=$len, size=$length)"
                 )
@@ -163,11 +163,32 @@ object Token2022Tlv {
                 valueOffset = valueStart,
                 offset = i - startOffset
             )
-            i = valueEnd
+            i = valueStart + len
         }
         return out
     }
     
+    /**
+     * Find the first requested extension without materializing an entry list.
+     * Only the prefix through the requested entry is validated. Use
+     * decodeViews to validate the entire initialized TLV sequence.
+     */
+    fun findValue(view: WireView, extensionType: Int): WireView? {
+        require(extensionType in 1..65535) { "Invalid extension type" }
+        var offset = 0
+        while (view.size - offset >= 2) {
+            val type = view.u16(offset)
+            if (type == 0) return null
+            require(view.size - offset >= HEADER_LEN) { "Malformed TLV header" }
+            val length = view.u16(offset + 2)
+            val start = offset + HEADER_LEN
+            require(length <= view.size - start) { "Malformed TLV value length" }
+            if (type == extensionType) return view.slice(start, length)
+            offset = start + length
+        }
+        return null
+    }
+
     /**
      * Find entries of a specific type.
      */
