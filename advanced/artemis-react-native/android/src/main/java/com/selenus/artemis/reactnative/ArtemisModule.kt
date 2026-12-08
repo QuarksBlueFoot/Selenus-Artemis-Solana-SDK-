@@ -52,6 +52,8 @@ import com.selenus.artemis.seedvault.SeedVaultManager
 import com.selenus.artemis.solanapay.SolanaPayUri
 import com.selenus.artemis.tx.Transaction
 import com.selenus.artemis.vtx.WalletSigning
+import com.selenus.artemis.vtx.CompiledSigningInput
+import com.selenus.artemis.vtx.CompiledTransactionSubmission
 import com.selenus.artemis.tx.TransactionVersion
 import com.selenus.artemis.ws.ConnectionState
 import com.selenus.artemis.ws.RealtimeEngine
@@ -364,21 +366,8 @@ class ArtemisModule(
                     check(a.publicKey == signer) { "Wallet account changed" }
                     val caps = a.getCapabilities()
                     check(caps.supportsSignTransactions) { "Wallet does not support sign_transactions" }
-                    val prepared = (0 until inputs.size()).map { i ->
-                        val input = requireNotNull(inputs.getMap(i)) { "Missing compiled message at $i" }
-                        val message = Base64.getDecoder().decode(requireNotNull(input.getString("message")))
-                        require(message.size <= TransactionVersion.V1.maxTransactionSize) { "Message exceeds active size limit" }
-                        val slots = requireNotNull(input.getMap("signatures"))
-                        val iterator = slots.keySetIterator()
-                        val signatures = LinkedHashMap<Pubkey, ByteArray?>()
-                        while (iterator.hasNextKey()) {
-                            val address = iterator.nextKey()
-                            val key = Pubkey.fromBase58(address)
-                            require(key.toBase58() == address) { "Noncanonical signer address" }
-                            signatures[key] = if (slots.isNull(address)) null else
-                                Base64.getDecoder().decode(requireNotNull(slots.getString(address)))
-                        }
-                        WalletSigning.preparePartialSigning(message, signatures, signer).also { transaction ->
+                    val prepared = readCompiledInputs(inputs).map { input ->
+                        WalletSigning.preparePartialSigning(input.messageBytes, input.signatures, signer).also { transaction ->
                             require(transaction.version in caps.supportedTransactionVersions) {
                                 "Wallet does not support transaction version ${transaction.version}"
                             }
@@ -398,6 +387,64 @@ class ArtemisModule(
                     promise.resolve(out)
                 } catch (e: Exception) {
                     promise.reject("COMPILED_SIGN_ERROR", e.message, e)
+                }
+            }
+        }
+    }
+
+    private fun readCompiledInputs(inputs: ReadableArray): List<CompiledSigningInput> =
+        (0 until inputs.size()).map { i ->
+            val input = requireNotNull(inputs.getMap(i)) { "Missing compiled message at $i" }
+            val encoded = requireNotNull(input.getString("message"))
+            require(encoded.length <= ((TransactionVersion.V1.maxTransactionSize + 2) / 3) * 4) {
+                "Message exceeds active size limit"
+            }
+            val message = Base64.getDecoder().decode(encoded)
+            val slots = requireNotNull(input.getMap("signatures"))
+            val iterator = slots.keySetIterator()
+            val signatures = LinkedHashMap<Pubkey, ByteArray?>()
+            while (iterator.hasNextKey()) {
+                val address = iterator.nextKey()
+                require(address.length in 32..44) { "Invalid signer address" }
+                val key = Pubkey.fromBase58(address)
+                require(key.toBase58() == address) { "Noncanonical signer address" }
+                signatures[key] = if (slots.isNull(address)) null else {
+                    val signature = requireNotNull(slots.getString(address))
+                    require(signature.length == 88) { "Invalid encoded signature length" }
+                    Base64.getDecoder().decode(signature)
+                }
+                require(signatures.size <= 255) { "Too many signature slots" }
+            }
+            CompiledSigningInput(message, signatures)
+        }
+
+    /** Submit only fully signed compiled messages, without another wallet request. */
+    @ReactMethod
+    fun submitCompiledMessages(expectedAddress: String, inputs: ReadableArray, minContextSlot: String?, promise: Promise) {
+        scope.launch {
+            mwaMutex.withLock {
+                try {
+                    val a = requireAdapter()
+                    val signer = Pubkey.fromBase58(expectedAddress)
+                    check(a.publicKey == signer) { "Wallet account changed" }
+                    val slot = minContextSlot?.let {
+                        require(it.isNotEmpty() && it.all { c -> c in '0'..'9' }) { "Invalid minimum context slot" }
+                        it.toLongOrNull() ?: throw IllegalArgumentException("Invalid minimum context slot")
+                    }
+                    val prepared = readCompiledInputs(inputs)
+                    check(a === requireAdapter() && a.publicKey == signer) { "Wallet account changed" }
+                    val outcomes = CompiledTransactionSubmission(requireRpcApi()).submit(prepared, signer, slot)
+                    val out = Arguments.createArray()
+                    for (outcome in outcomes) {
+                        val item = Arguments.createMap()
+                        item.putString("transactionId", outcome.signature)
+                        item.putString("signature", Base64.getEncoder().encodeToString(ArtemisBase58.decode(outcome.signature)))
+                        item.putString("state", outcome.state.name)
+                        out.pushMap(item)
+                    }
+                    promise.resolve(out)
+                } catch (e: Exception) {
+                    promise.reject("COMPILED_SUBMIT_ERROR", e.message, e)
                 }
             }
         }

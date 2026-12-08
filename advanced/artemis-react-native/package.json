@@ -14,7 +14,7 @@
   },
   "scripts": {
     "test": "npm run test:kit && jest --runInBand",
-    "test:kit": "node --test tests/kit.contract.cjs"
+    "test:kit": "node --test tests/kit.contract.cjs tests/sending.contract.cjs"
   },
   "files": [
     "android",
