@@ -113,9 +113,8 @@ sealed class TransactionPlan {
   val transactionCount: Int get() = transactions().size
 
   /**
-   * The largest number of transactions that must wait for one another. On
-   * a wallet that approves one request at a time this is the number of
-   * rounds; [transactionCount] is the number of signatures.
+   * Critical path from explicit plan dependencies only. Admission limits,
+   * account conflicts and serialized wallet approval can add more rounds.
    */
   val depth: Int
     get() = when (this) {

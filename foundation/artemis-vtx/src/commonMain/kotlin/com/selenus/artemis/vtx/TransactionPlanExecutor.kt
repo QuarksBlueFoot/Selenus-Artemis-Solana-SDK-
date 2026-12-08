@@ -3,9 +3,8 @@ package com.selenus.artemis.vtx
 import com.selenus.artemis.runtime.Pubkey
 import com.selenus.artemis.runtime.Signer
 import com.selenus.artemis.tx.Instruction
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Outcome of running a [TransactionPlan], shaped like the plan.
@@ -46,66 +45,39 @@ sealed class TransactionPlanResult {
  * confirmed, so it is built and simulated against the state the earlier one
  * left; confirmation is therefore always awaited. A sequence stops at the
  * first transaction that does not succeed, and the rest are reported as
- * not sent. Parallel branches are sent at the same time.
+ * not sent. Parallel branches are admitted by a bounded dispatcher.
+ * Keep plan instructions, account keys, and configuration stable while executing.
  */
 suspend fun TxEngine.execute(
   plan: TransactionPlan,
   signers: List<Signer>,
   feePayer: Pubkey = signers.first().publicKey,
   config: TxConfig = defaultConfig,
-  lookupTables: List<AddressLookupTableAccount> = emptyList()
-): TransactionPlanResult = runPlan(plan, config) { instructions, cfg ->
+  lookupTables: List<AddressLookupTableAccount> = emptyList(),
+  policy: PlanExecutionPolicy = PlanExecutionPolicy()
+): TransactionPlanResult = runScheduledPlan(plan, feePayer, config, lookupTables, policy) { instructions, cfg ->
   execute(instructions, signers, feePayer, cfg, lookupTables)
 }
 
 /**
- * Run [plan] with an external signer, such as a wallet adapter. Same rules
- * as the local-signer overload. Branches of a parallel plan call
- * [externalSign] concurrently; serialize inside it if the signer needs that.
+ * Run [plan] with an external signer, such as a wallet adapter. By default
+ * only one approval callback runs at a time while independent RPC stages
+ * may overlap. Set serializeExternalSigning to false for concurrent signers.
  */
 suspend fun TxEngine.execute(
   plan: TransactionPlan,
   feePayer: Pubkey,
   externalSign: suspend (unsignedTxBytes: ByteArray) -> ByteArray,
   config: TxConfig = defaultConfig,
-  lookupTables: List<AddressLookupTableAccount> = emptyList()
-): TransactionPlanResult = runPlan(plan, config) { instructions, cfg ->
-  execute(instructions, feePayer, externalSign, cfg, lookupTables)
-}
-
-private suspend fun runPlan(
-  plan: TransactionPlan,
-  config: TxConfig,
-  send: suspend (List<Instruction>, TxConfig) -> TxResult
+  lookupTables: List<AddressLookupTableAccount> = emptyList(),
+  policy: PlanExecutionPolicy = PlanExecutionPolicy()
 ): TransactionPlanResult {
-  val confirmed = config.copy(awaitConfirmation = true)
-
-  suspend fun run(node: TransactionPlan): TransactionPlanResult = when (node) {
-    is TransactionPlan.Single -> TransactionPlanResult.Single(node.instructions, send(node.instructions, confirmed))
-    is TransactionPlan.Sequential -> {
-      val results = ArrayList<TransactionPlanResult>(node.plans.size)
-      var stopped = false
-      for (child in node.plans) {
-        if (stopped) {
-          results.add(skipped(child))
-          continue
-        }
-        val result = run(child)
-        results.add(result)
-        if (!result.isSuccess) stopped = true
-      }
-      TransactionPlanResult.Sequential(results)
-    }
-    is TransactionPlan.Parallel -> coroutineScope {
-      TransactionPlanResult.Parallel(node.plans.map { async { run(it) } }.awaitAll())
-    }
+  val approval = Mutex()
+  val sign: suspend (ByteArray) -> ByteArray = { bytes ->
+    if (policy.serializeExternalSigning) approval.withLock { externalSign(bytes) }
+    else externalSign(bytes)
   }
-
-  return run(plan)
-}
-
-private fun skipped(plan: TransactionPlan): TransactionPlanResult = when (plan) {
-  is TransactionPlan.Single -> TransactionPlanResult.Single(plan.instructions, null)
-  is TransactionPlan.Sequential -> TransactionPlanResult.Sequential(plan.plans.map(::skipped))
-  is TransactionPlan.Parallel -> TransactionPlanResult.Parallel(plan.plans.map(::skipped))
+  return runScheduledPlan(plan, feePayer, config, lookupTables, policy) { instructions, cfg ->
+    execute(instructions, feePayer, sign, cfg, lookupTables)
+  }
 }
