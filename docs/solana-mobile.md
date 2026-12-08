@@ -62,7 +62,7 @@ dependencies {
 
 - The compat modules are pinned to MWA `2.1.0` metadata; 2.2.1 parity remains to be qualified.
 - Development wallet sessions negotiate legacy, V0 and V1 support independently and prefer V1 when advertised. Use explicit format policy for clusters or devices that cannot accept V1.
-- Wallet-controlled submission is not proof of the exact landed message; validate on-chain bytes when strict intent verification is required.
+- Set `TxConfig(verifyWalletSubmission = true)` for wallet-controlled sends that require a confirmed receipt with matching message bytes and valid signatures. Check `walletMessageVerified` on success. Integrity failures retain the submission signature and never trigger an automatic replacement. This detects changes after broadcast; sign-only execution is required for pre-broadcast intent protection.
 - The high-level transact signature remains `transact(sender, signInPayload, block)`.
 - `iconUri` should be an absolute HTTPS URI so wallet apps can load it.
 - Run high-level wallet flows from a ViewModel coroutine scope and pass `ActivityResultSender` in from the Activity.

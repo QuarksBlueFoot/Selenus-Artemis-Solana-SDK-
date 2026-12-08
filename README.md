@@ -271,7 +271,7 @@ val outcome = engine.execute(plan, listOf(keypair),
 
 `TransactionFootprint` reports bytes, accounts, signatures and instructions without serializing intermediate candidates. Parallel packing favors shared account layouts through marginal wire-cost scoring. Packed writes use bounded exponential probes and binary refinement. Packing is heuristic; it does not guarantee globally minimal transaction count.
 
-Native signing rejects unauthorized message changes. Wallet-controlled sign-and-send returns a submission signature, not proof of the exact landed message. Applications requiring exact intent verification must fetch and validate the confirmed transaction.
+Native signing rejects unauthorized message changes. Wallet-controlled sign-and-send normally returns a submission signature, not proof of the exact landed message. Set `TxConfig(verifyWalletSubmission = true)` to require a confirmed receipt, verify its signatures and compare its message bytes against the prepared message. This option waits for confirmation even when `awaitConfirmation` is false. A successful checked receipt sets `walletMessageVerified`; an integrity failure retains the known signature through `signatureOrNull` and does not automatically resubmit. This is post-broadcast detection, not prevention; use sign-only execution when pre-broadcast intent verification is required.
 
 See the [Solana Foundation v0 migration notice](https://solana.com/upgrades/transaction-v0-removal) for the proposed retirement of live v0 submissions. Historical v0 decoding remains supported.
 

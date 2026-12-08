@@ -59,6 +59,7 @@ Feature-by-feature source and evidence matrix for the Kotlin/Android Solana SDK 
 | v1 through the send pipeline | `artemis-vtx` | Verified against a scripted RPC and devnet | `TxEnginePipelineTest`; `DevnetClusterTests` simulates v1 transfers, SPL Token and Token-2022 flows and AUTO on devnet with no funds; `DevnetTransactionTests` sends them from a funded key |
 | Instruction plans | `artemis-vtx` | Implemented; prior scripted RPC/devnet fixtures | `TransactionPlannerTest`, `TransactionProfileTest`; Kit API parity not claimed |
 | Structural footprints and marginal-cost packing | `artemis-vtx` | Implemented | Exact wire-size footprints, shared-account bin selection, bounded packed probes |
+| Submission integrity | `artemis-vtx`, `artemis-wallet` | Implemented; regression tests added, CI qualification pending | RPC acknowledgement matching and opt-in confirmed wallet message/signature verification; no automatic replacement on integrity failure |
 | Canonical short-vec and retained signed legacy layouts | `artemis-tx`, `artemis-vtx` | Implemented | `CanonicalShortVecTest`, `LegacyWirePreservationTest`, `CanonicalMessageTest` |
 | Configurable V1 limits and wallet version negotiation | `artemis-vtx`, `artemis-wallet` | Implemented | `TransactionProfileTest`, `WalletSessionSignAndSendTest`; default 4096 bytes / 64 accounts |
 | Prepare for a wallet that sends (`TxEngine.prepare`) | `artemis-vtx` | Verified | `TxEnginePipelineTest`, devnet dry runs |

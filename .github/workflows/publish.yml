@@ -40,6 +40,15 @@ jobs:
           [[ "$REQUESTED_VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
           test "$(sed -n 's/^version=//p' gradle.properties)" = "$REQUESTED_VERSION"
           node -e 'const p=require("./advanced/artemis-react-native/package.json");const l=require("./advanced/artemis-react-native/package-lock.json");if(p.private||p.version!==process.env.REQUESTED_VERSION||l.version!==p.version||l.packages[""].version!==p.version)process.exit(1)'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: React Native release gate
+        working-directory: advanced/artemis-react-native
+        run: |
+          npm ci
+          npm test
+          npm pack --dry-run
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
