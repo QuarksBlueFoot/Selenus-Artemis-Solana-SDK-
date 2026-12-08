@@ -49,3 +49,7 @@ README.old.md
 node_modules/
 **/node_modules/
 npm-debug.log
+
+# Python build tooling
+__pycache__/
+*.py[cod]

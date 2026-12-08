@@ -6,6 +6,8 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Dependency-free Codama 1.x fixed-layout Kotlin renderer: typed native instruction builders, exact-size instruction encoding, checked borrowed account views, multi-byte field discriminators and deterministic schema digests. Compatible with the supported subset of Hopper Codama exports. Seven generator tests passed; generated Kotlin integration coverage is added to the existing native JVM gate. Unsupported schema nodes fail explicitly.
+
 - Native bounded `WireView` / `WireCursor`, borrowed SPL Token and Token-2022 mint and holding views, full u64 field reads, and direct TLV extension lookup without building a list. Isolated JVM reference comparisons and truncation checks passed.
 - Exact unsigned RPC account, balance, token amount and mint-supply APIs. Legacy signed monetary APIs reject overflow, the rent epoch sentinel retains its raw bits, and account equality includes payload and metadata. Base58/base64 data tags are respected.
 - Sol4k account and balance adapters share the native unsigned parser instead of duplicating decoding. Core and Token-2022 JVM tests are included in normal CI and the publish gate. Full RPC and compatibility qualification is pending.

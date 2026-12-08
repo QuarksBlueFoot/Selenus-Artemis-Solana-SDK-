@@ -72,6 +72,7 @@ Feature-by-feature source and evidence matrix for the Kotlin/Android Solana SDK 
 | Compute budget | `artemis-compute`, `artemis-programs` | Verified | instruction builder tests |
 | SPL Token | `artemis-programs` | Verified | native builders and compat tests |
 | Token-2022 transfer hook and TLV views | `artemis-token2022` | Verified | transfer hook builders, zero-copy TLV/account extension views |
+| Typed Codama fixed-layout client generation | `tools/artemis-codegen`, `artemis-core`, `artemis-tx` | Implemented for fixed-width Codama 1.x subset; 7 generator tests passed | Deterministic native Kotlin fixture, owner/size/discriminator checks, exact instruction bytes; full Kotlin CI and broader Codama/Hopper conformance pending |
 | Bounded borrowed mint/holding state | `artemis-core`, `artemis-token2022` | Implemented; isolated JVM reference checks passed | `WireView`, `WireCursor`, `TokenStateViewsTest`; direct extension lookup and complete suite qualification pending |
 | Token-2022 extension instructions and mint sizing | `artemis-token2022` | Verified against devnet | `Token2022ProgramTest`, `Token2022ExtensionValidationTest`; `DevnetToken2022Tests` creates mints with up to nine extensions, runs the account and authority instructions, and decodes the resulting accounts |
 | Anchor enum args | `artemis-anchor` | Verified | enum IDL parse/serialize/deserialize tests |

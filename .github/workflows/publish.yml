@@ -43,6 +43,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
+      - name: Verify generated Kotlin client fixtures
+        working-directory: tools/artemis-codegen
+        run: python3 -m unittest discover -s tests -v
       - name: React Native release gate
         working-directory: advanced/artemis-react-native
         run: |

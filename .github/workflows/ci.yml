@@ -38,6 +38,10 @@ jobs:
         run: |
           sdkmanager "platforms;android-35" "build-tools;35.0.0" || true
 
+      - name: Verify generated Kotlin client fixtures
+        working-directory: tools/artemis-codegen
+        run: python3 -m unittest discover -s tests -v
+
       - name: Assemble debug
         run: ./gradlew --no-daemon assembleDebug
 

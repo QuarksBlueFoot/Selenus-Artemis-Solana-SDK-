@@ -295,6 +295,21 @@ A configured durable nonce forces serial execution in every policy; a non-succes
 
 The dispatcher passed an isolated JVM smoke harness with a 1,000-task plan capped at five live operations, nested dependencies, account admission, nonce failure, empty barriers and cancellation. Full module CI and live-network performance qualification remain outstanding.
 
+### Generate typed program clients (Codama 1.x fixed-layout subset)
+
+Artemis includes a dependency-free Python build-time renderer that emits Kotlin clients using the native transaction and wire-view APIs. It accepts a primary program's fixed-width Codama 1.x account and instruction descriptions, including compatible Hopper exports.
+
+```sh
+python3 tools/artemis-codegen/generate.py program.codama.json ProgramClient.kt \
+    --package com.example.program
+```
+
+Use repeatable `--account` or `--instruction` selectors to choose supported nodes. If omitted, all nodes in that category are rendered. The generated account readers check owner, exact byte size and all declared constant field discriminators before borrowing the payload. Instruction builders preserve account order and signer/writable flags, encode fixed-width constants and scalar arguments into one exact-size payload, and emit native Artemis `Instruction` values. Fixed public-key and program-ID account defaults are bound by the generated builder rather than exposed as overridable inputs.
+
+Supported types include little-endian signed and unsigned integers up to 64 bits, one-byte booleans, public keys and fixed byte fields. Dynamic layouts, variable-sized arguments, optional account slots, PDA/resolver defaults, remaining accounts, defined-type links and unsupported discriminator forms fail explicitly. Codama 2.x is not supported. The generated schema digest identifies the input document, not an on-chain deployment or audited program. Borrowed buffers must remain stable; the account owner, size and discriminator checks do not establish every program-specific invariant.
+
+See [generator usage and scope](tools/artemis-codegen/README.md). The generator's seven standalone tests passed, including an exact Kotlin fixture regeneration check. The native Kotlin fixture tests are included in the SDK's JVM gate, which remains unqualified on the current branch.
+
 ### Borrowed account state and exact unsigned amounts
 
 ```kotlin
