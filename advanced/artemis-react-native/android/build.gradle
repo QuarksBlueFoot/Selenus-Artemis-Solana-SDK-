@@ -4,16 +4,14 @@
  * The native artifacts consumed here MUST match the RN package version
  * so `npm install @selenus/artemis-solana-sdk@x.y.z` actually bundles
  * the x.y.z native libraries. Version pinning goes through one source
- * of truth: the `artemisVersion` ext property, defaulting to the value
- * in the root gradle.properties of the SDK repo. Overrides via
- * -PartemisVersion=<v> let release automation pin a specific release.
+ * of truth: the package.json version. Overrides via
+ * -PartemisVersion=<v> let local development select staged artifacts.
  */
 
 buildscript {
     ext {
         artemisVersion = project.findProperty("artemisVersion") as String?
-            ?: rootProject.findProperty("version") as String?
-            ?: "2.3.2"
+            ?: new groovy.json.JsonSlurper().parse(project.file("../package.json")).version.toString()
     }
     repositories {
         google()
@@ -53,9 +51,8 @@ repositories {
     google()
 }
 
-def artemis = rootProject.ext.has("artemisVersion")
-    ? rootProject.ext.artemisVersion
-    : (project.findProperty("artemisVersion") ?: "2.3.2")
+def artemis = project.findProperty("artemisVersion")
+    ?: new groovy.json.JsonSlurper().parse(file("../package.json")).version.toString()
 
 dependencies {
     implementation "com.facebook.react:react-native:+"

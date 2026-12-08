@@ -92,7 +92,11 @@ publishing {
 
         val centralUser = findProperty("CENTRAL_USERNAME") as String? ?: System.getenv("CENTRAL_USERNAME")
         val centralPass = findProperty("CENTRAL_PASSWORD") as String? ?: System.getenv("CENTRAL_PASSWORD")
-        if (!centralUser.isNullOrBlank() && !centralPass.isNullOrBlank()) {
+        val centralEnabled = providers.gradleProperty("allowCentralUpload").orNull == "true"
+        if (centralEnabled && !centralUser.isNullOrBlank() && !centralPass.isNullOrBlank()) {
+            require(project.version.toString().matches(Regex("[0-9]+[.][0-9]+[.][0-9]+"))) {
+                "Central upload requires a stable release version"
+            }
             maven {
                 name = "CentralPortalStaging"
                 url = uri("https://ossrh-staging-api.central.sonatype.com/service/local/staging/deploy/maven2/")

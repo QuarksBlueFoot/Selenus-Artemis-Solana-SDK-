@@ -23,10 +23,10 @@ allprojects{
 val artemisModuleDescriptions: Map<String, String> = mapOf(
     // Foundation
     "artemis-core" to "Core Solana primitives: PublicKey, Keypair, base58, Ed25519, commitment levels, and shared types used by every Artemis module.",
-    "artemis-rpc" to "Solana JSON-RPC client over Ktor with full method coverage, retry and backoff, rate-limit handling, and structured error mapping.",
+    "artemis-rpc" to "Coroutine-first Solana JSON-RPC with injectable HTTP transport, typed results, batching, endpoint routing, and context-aware blockhash caching.",
     "artemis-ws" to "Solana WebSocket subscriptions (accountSubscribe, signatureSubscribe, programLogsSubscribe) with deterministic reconnect, replay, and epoch counters.",
-    "artemis-tx" to "Legacy transaction builder, signer, and serializer for classic Solana message format.",
-    "artemis-vtx" to "Versioned transaction (v0) builder with address lookup table support, compiled instructions, and deterministic wire encoding.",
+    "artemis-tx" to "Legacy transaction compilation, canonical compact-u16 encoding, signed layout preservation, and native transaction primitives.",
+    "artemis-vtx" to "Native legacy, v0 and v1 execution engine with structural transaction planning, adaptive wallet formats, simulation, signature verification, and submission recovery.",
     "artemis-programs" to "Typed instruction builders for System, SPL Token, Stake, Vote, Memo, BPF Loader, and Address Lookup Table programs.",
     "artemis-errors" to "Structured Solana error taxonomy: program errors, RPC errors, simulation errors, and user-actionable error messages.",
     "artemis-logging" to "Pluggable logging facade with sinks for console, file, Logcat, and OSLog, plus redaction for secrets and pubkeys.",
@@ -559,7 +559,7 @@ val artemisModuleDescriptions: Map<String, String> = mapOf(
     "artemis-mwa-clientlib-compat" to "Legacy package alias for the MWA clientlib shim. Pulled in automatically for apps that reference the older Gradle coordinate.",
     "artemis-mwa-walletlib-compat" to "Source-compatible shim for com.solanamobile:mobile-wallet-adapter-walletlib: mirrors the upstream walletlib Scenario / AssociationUri / request types backed by Artemis.",
     "artemis-mwa-common-compat" to "Shared MWA protocol types (Account, AuthorizationResult, SignInPayload) exposed under the upstream package for source compatibility.",
-    "artemis-sol4k-compat" to "Sol4k source-compat shim: exposes sol4k API shapes (Connection, Keypair, PublicKey, Transaction) backed by Artemis.",
+    "artemis-sol4k-compat" to "Source migration surface for sol4k applications, including injectable transport, RPC response types, and Artemis-backed key and transaction primitives.",
     "artemis-solana-kmp-compat" to "solana-kmp source-compat shim for projects migrating from the Solana KMP fork.",
     "artemis-metaplex-android-compat" to "metaplex-android source-compat shim: routes Metaplex calls through Artemis NFT, DAS, MPL Core, and Candy Guard mint_v2 builders.",
     "artemis-web3-solana-compat" to "web3-solana source-compat shim that mirrors the small web3-solana Android surface on top of Artemis.",
@@ -617,13 +617,17 @@ subprojects {
             // to `/manual/upload/defaultRepository/xyz.selenus` to promote
             // from staging to Central. Credentials match the ones on
             // https://central.sonatype.com/account (CENTRAL_USERNAME /
-            // CENTRAL_PASSWORD). Skipped when creds aren't set so local
-            // `./gradlew publish` still works offline.
+            // CENTRAL_PASSWORD). Registration additionally requires
+            // -PallowCentralUpload=true. Normal staging remains local.
             val centralUser = findProperty("CENTRAL_USERNAME") as String?
                 ?: System.getenv("CENTRAL_USERNAME")
             val centralPass = findProperty("CENTRAL_PASSWORD") as String?
                 ?: System.getenv("CENTRAL_PASSWORD")
-            if (!centralUser.isNullOrBlank() && !centralPass.isNullOrBlank()) {
+            val centralEnabled = providers.gradleProperty("allowCentralUpload").orNull == "true"
+            if (centralEnabled && !centralUser.isNullOrBlank() && !centralPass.isNullOrBlank()) {
+                require(project.version.toString().matches(Regex("[0-9]+[.][0-9]+[.][0-9]+"))) {
+                    "Central upload requires a stable release version"
+                }
                 maven {
                     name = "CentralPortalStaging"
                     url = uri("https://ossrh-staging-api.central.sonatype.com/service/local/staging/deploy/maven2/")

@@ -1,19 +1,19 @@
 {
   "name": "@selenus/artemis-solana-sdk",
-  "version": "2.3.2",
-  "description": "Artemis Solana SDK bindings for React Native: Android Mobile Wallet Adapter 2.0 and Seed Vault client integrations, plus shared RPC, realtime subscriptions, transactions, NFT/DAS, Token-2022, Jupiter, Anchor, Actions, and cross-platform crypto utilities.",
+  "version": "2.4.0-dev.0",
+  "description": "Artemis native Solana SDK bindings for React Native: Android wallet and Seed Vault integration, RPC, transactions, subscriptions, and cross-platform crypto utilities.",
   "main": "index.js",
   "types": "index.d.ts",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/QuarksBlueFoot/Selenus-Artemis-Solana-SDK-.git"
   },
-  "homepage": "https://github.com/QuarksBlueFoot/Selenus-Artemis-Solana-SDK-",
+  "homepage": "https://www.selenus.xyz/",
   "bugs": {
     "url": "https://github.com/QuarksBlueFoot/Selenus-Artemis-Solana-SDK-/issues"
   },
   "scripts": {
-    "test": "echo \"Run integration tests in a React Native app\" && exit 0"
+    "test": "jest --runInBand"
   },
   "files": [
     "android",
@@ -79,5 +79,6 @@
     "react-test-renderer": "^19.2.3",
     "ts-jest": "^29.4.6",
     "typescript": "^5.9.3"
-  }
+  },
+  "private": true
 }

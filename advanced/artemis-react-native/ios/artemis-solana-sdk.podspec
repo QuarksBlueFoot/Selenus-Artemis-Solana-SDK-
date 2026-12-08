@@ -1,6 +1,10 @@
+require "json"
+
+package = JSON.parse(File.read(File.join(__dir__, "../package.json")))
+
 Pod::Spec.new do |s|
   s.name         = "ArtemisSolanaSDK"
-  s.version      = "2.3.2"
+  s.version      = package.fetch("version")
   s.summary      = "Artemis Solana SDK for React Native (iOS utility layer)"
   s.description  = <<-DESC
     iOS side of the Artemis React Native bindings. Provides cross-
