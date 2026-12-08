@@ -756,11 +756,31 @@ internal class TxPipeline(private val engine: TxEngine) {
         ctx.transaction = compileCandidate(ctx, provisional).materialize()
     }
 
-    /** Exact measurement shares the execution compiler without allocating wire bytes. */
-    internal fun measure(ctx: TxContext): TransactionFootprint =
-        compileCandidate(ctx, provisional = false).footprint
+    /** Exact measurement avoids materializing V1 account indexes and messages. */
+    internal fun measure(ctx: TxContext): TransactionFootprint {
+        configureCandidate(ctx)
+        return selectFormat(ctx.config) { version ->
+            val footprint = when (version) {
+                TransactionVersion.V1 -> {
+                    val budget = v1Budget(ctx, measured = null, provisional = false)
+                    V1MessageCompiler.measure(
+                        feePayer = ctx.feePayer,
+                        instructions = ctx.body,
+                        config = budget.header,
+                        computeUnitPrice = budget.price,
+                        liftComputeBudget = false,
+                        limits = ctx.config.v1Limits
+                    )
+                }
+                TransactionVersion.V0 -> buildV0(ctx, ctx.body, ctx.requestedBudget).footprint
+                TransactionVersion.LEGACY -> buildLegacy(ctx, ctx.body, ctx.requestedBudget).footprint
+            }
+            requireFits(footprint, ctx.config)
+            footprint
+        }
+    }
 
-    private fun compileCandidate(ctx: TxContext, provisional: Boolean): CompiledCandidate {
+    private fun configureCandidate(ctx: TxContext) {
         val config = ctx.config
         config.requireSupportedVersion()
         val lead = ArrayList<Instruction>(1)
@@ -788,23 +808,23 @@ internal class TxPipeline(private val engine: TxEngine) {
         ctx.body = body
         ctx.requestedBudget = requested
 
-        // A v1 build that will be simulated starts with the widest limits so
-        // the simulation can measure what the transaction really uses.
-        return when (config.version) {
-            TxVersion.V0 -> buildV0(ctx, body, requested).also { requireFits(it, config) }
-            TxVersion.V1 -> buildV1(ctx, measured = null, provisional = provisional).also { requireFits(it, config) }
-            TxVersion.LEGACY -> buildLegacy(ctx, body, requested).also { requireFits(it, config) }
-            TxVersion.AUTO -> buildAdaptive(ctx, body, requested, provisional)
+    }
+
+    private fun compileCandidate(ctx: TxContext, provisional: Boolean): CompiledCandidate {
+        configureCandidate(ctx)
+        return selectFormat(ctx.config) { version ->
+            val candidate = when (version) {
+                TransactionVersion.V1 -> buildV1(ctx, measured = null, provisional = provisional)
+                TransactionVersion.V0 -> buildV0(ctx, ctx.body, ctx.requestedBudget)
+                TransactionVersion.LEGACY -> buildLegacy(ctx, ctx.body, ctx.requestedBudget)
+            }
+            requireFits(candidate.footprint, ctx.config)
+            candidate
         }
     }
 
-    private fun buildAdaptive(
-        ctx: TxContext,
-        body: List<Instruction>,
-        requested: ComputeBudgetSettings,
-        provisional: Boolean
-    ): CompiledCandidate {
-        val config = ctx.config
+    private inline fun <T> selectFormat(config: TxConfig, build: (TransactionVersion) -> T): T {
+        config.version.wireVersion?.let { return build(it) }
         val preference = if (config.preferV1) {
             listOf(TransactionVersion.V1, TransactionVersion.V0, TransactionVersion.LEGACY)
         } else {
@@ -814,13 +834,7 @@ internal class TxPipeline(private val engine: TxEngine) {
         for (version in preference) {
             if (version !in config.allowedTransactionVersions) continue
             try {
-                val candidate = when (version) {
-                    TransactionVersion.V0 -> buildV0(ctx, body, requested)
-                    TransactionVersion.V1 -> buildV1(ctx, measured = null, provisional = provisional)
-                    TransactionVersion.LEGACY -> buildLegacy(ctx, body, requested)
-                }
-                requireFits(candidate, config)
-                return candidate
+                return build(version)
             } catch (e: IllegalArgumentException) {
                 failures.add("${version.name}: ${e.message}")
             }
@@ -867,13 +881,10 @@ internal class TxPipeline(private val engine: TxEngine) {
         return CompiledCandidate.V0(result.message)
     }
 
-    private fun buildV1(
-        ctx: TxContext,
-        measured: Measured?,
-        provisional: Boolean
-    ): CompiledCandidate {
+    private class V1Budget(val header: V1TransactionConfig, val price: Long?)
+
+    private fun v1Budget(ctx: TxContext, measured: Measured?, provisional: Boolean): V1Budget {
         val config = ctx.config
-        val body = ctx.body
         val requested = ctx.requestedBudget
         val margin = config.resourceLimitMarginPercent.coerceAtLeast(0)
 
@@ -900,25 +911,29 @@ internal class TxPipeline(private val engine: TxEngine) {
         val price = requested.computeUnitPrice
             .takeUnless { provisional && requested.computeUnitLimit == null }
 
+        return V1Budget(V1TransactionConfig(
+            priorityFeeLamports = config.priorityFeeLamports,
+            computeUnitLimit = computeUnitLimit,
+            loadedAccountsDataSizeLimit = loadedLimit,
+            heapSize = requested.heapSize
+        ), price)
+    }
+
+    private fun buildV1(ctx: TxContext, measured: Measured?, provisional: Boolean): CompiledCandidate {
+        val budget = v1Budget(ctx, measured, provisional)
         val message = V1MessageCompiler.compile(
-                feePayer = ctx.feePayer,
-                recentBlockhash = ctx.requireBlockhash(),
-                instructions = body,
-                config = V1TransactionConfig(
-                    priorityFeeLamports = config.priorityFeeLamports,
-                    computeUnitLimit = computeUnitLimit,
-                    loadedAccountsDataSizeLimit = loadedLimit,
-                    heapSize = requested.heapSize
-                ),
-                computeUnitPrice = price,
-                liftComputeBudget = false,
-                limits = config.v1Limits
+            feePayer = ctx.feePayer,
+            recentBlockhash = ctx.requireBlockhash(),
+            instructions = ctx.body,
+            config = budget.header,
+            computeUnitPrice = budget.price,
+            liftComputeBudget = false,
+            limits = ctx.config.v1Limits
         )
         return CompiledCandidate.V1(message)
     }
 
-    private fun requireFits(candidate: CompiledCandidate, config: TxConfig) {
-        val footprint = candidate.footprint
+    private fun requireFits(footprint: TransactionFootprint, config: TxConfig) {
         val maxBytes = if (footprint.version == TransactionVersion.V1)
             config.v1Limits.maxTransactionSize else footprint.version.maxTransactionSize
         val maxAccounts = if (footprint.version == TransactionVersion.V1)
@@ -971,7 +986,7 @@ internal class TxPipeline(private val engine: TxEngine) {
         val result = ctx.simulationResult?.takeUnless { it.isError }
         val measured = result?.let { Measured(it.unitsConsumed, it.loadedAccountsDataSize) }
         val candidate = buildV1(ctx, measured, provisional = false)
-        requireFits(candidate, ctx.config)
+        requireFits(candidate.footprint, ctx.config)
         ctx.transaction = candidate.materialize()
     }
 

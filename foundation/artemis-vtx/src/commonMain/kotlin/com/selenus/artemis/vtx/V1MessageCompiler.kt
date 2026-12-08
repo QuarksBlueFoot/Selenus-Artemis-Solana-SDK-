@@ -4,7 +4,6 @@ import com.selenus.artemis.runtime.Pubkey
 import com.selenus.artemis.runtime.Signer
 import com.selenus.artemis.tx.CompiledInstruction
 import com.selenus.artemis.tx.Instruction
-import com.selenus.artemis.tx.MessageHeader
 
 /**
  * Compiles instructions into a v1 message.
@@ -56,6 +55,47 @@ object V1MessageCompiler {
     fillDefaultLimits: Boolean = true,
     limits: V1Limits? = V1Limits.CURRENT
   ): MessageV1 {
+    val prepared = prepare(instructions, config, computeUnitPrice, liftComputeBudget, fillDefaultLimits)
+    val analysis = V1LayoutAnalysis.scan(feePayer, prepared.instructions)
+    analysis.footprint(prepared.config, limits)
+    val layout = analysis.order()
+    val compiled = prepared.instructions.map { ix ->
+      CompiledInstruction(
+        programIdIndex = layout.indexOf(ix.programId),
+        accountIndexes = ByteArray(ix.accounts.size) { i -> layout.indexOf(ix.accounts[i].pubkey).toByte() },
+        data = ix.data
+      )
+    }
+    return MessageV1(layout.header, prepared.config, recentBlockhash, layout.keys, compiled)
+  }
+
+  /**
+   * Measure the exact signed wire footprint without sorting accounts,
+   * constructing compiled instructions, or materializing the message.
+   * This uses the same config resolution and structural validation as compile.
+   */
+  fun measure(
+    feePayer: Pubkey,
+    instructions: List<Instruction>,
+    config: V1TransactionConfig = V1TransactionConfig.NONE,
+    computeUnitPrice: Long? = null,
+    liftComputeBudget: Boolean = true,
+    fillDefaultLimits: Boolean = true,
+    limits: V1Limits? = V1Limits.CURRENT
+  ): TransactionFootprint {
+    val prepared = prepare(instructions, config, computeUnitPrice, liftComputeBudget, fillDefaultLimits)
+    return V1LayoutAnalysis.scan(feePayer, prepared.instructions).footprint(prepared.config, limits)
+  }
+
+  private class Prepared(val instructions: List<Instruction>, val config: V1TransactionConfig)
+
+  private fun prepare(
+    instructions: List<Instruction>,
+    config: V1TransactionConfig,
+    computeUnitPrice: Long?,
+    liftComputeBudget: Boolean,
+    fillDefaultLimits: Boolean
+  ): Prepared {
     val extraction = if (liftComputeBudget) {
       ComputeBudgetSettings.extract(instructions)
     } else {
@@ -83,24 +123,7 @@ object V1MessageCompiler {
       }
     }
 
-    val layout = StaticAccountLayout.of(feePayer, body)
-    val compiled = body.map { ix ->
-      CompiledInstruction(
-        programIdIndex = layout.indexOf(ix.programId),
-        accountIndexes = ByteArray(ix.accounts.size) { i -> layout.indexOf(ix.accounts[i].pubkey).toByte() },
-        data = ix.data
-      )
-    }
-
-    val message = MessageV1(
-      header = layout.header,
-      config = resolved,
-      recentBlockhash = recentBlockhash,
-      accountKeys = layout.keys,
-      instructions = compiled
-    )
-    if (limits != null) message.validate(limits)
-    return message
+    return Prepared(body, resolved)
   }
 
   /**
@@ -124,76 +147,5 @@ object V1MessageCompiler {
       "Missing signers: " + missing.joinToString { it.toBase58() }
     }
     return TransactionV1(message).sign(signers.filter { it.publicKey in message.signerKeys })
-  }
-}
-
-/**
- * Orders the static account keys of a message and derives its header.
- *
- * The order is the one every Solana message format requires: writable
- * signers with the fee payer first, readonly signers, writable
- * non-signers, readonly non-signers. Within a group, accounts keep the
- * order in which the instructions first mention them, and programs that
- * are only invoked go last.
- */
-internal object StaticAccountLayout {
-
-  class Layout(val keys: List<Pubkey>, val header: MessageHeader) {
-    private val indexes: Map<Pubkey, Int> = HashMap<Pubkey, Int>(keys.size * 2).also { map ->
-      for ((i, key) in keys.withIndex()) map[key] = i
-    }
-
-    fun indexOf(key: Pubkey): Int =
-      indexes[key] ?: throw IllegalStateException("Account ${key.toBase58()} is missing from the compiled key list")
-  }
-
-  private class Flags(var signer: Boolean, var writable: Boolean)
-
-  fun of(feePayer: Pubkey, instructions: List<Instruction>): Layout {
-    val accounts = LinkedHashMap<Pubkey, Flags>()
-    accounts[feePayer] = Flags(signer = true, writable = true)
-
-    for (ix in instructions) {
-      for (meta in ix.accounts) {
-        val flags = accounts[meta.pubkey]
-        if (flags == null) {
-          accounts[meta.pubkey] = Flags(meta.isSigner, meta.isWritable)
-        } else {
-          flags.signer = flags.signer || meta.isSigner
-          flags.writable = flags.writable || meta.isWritable
-        }
-      }
-    }
-    // Programs go after every account an instruction names, and only if
-    // they were not already listed with stronger privileges.
-    for (ix in instructions) {
-      if (ix.programId !in accounts) accounts[ix.programId] = Flags(signer = false, writable = false)
-    }
-
-    val writableSigners = ArrayList<Pubkey>()
-    val readonlySigners = ArrayList<Pubkey>()
-    val writableOthers = ArrayList<Pubkey>()
-    val readonlyOthers = ArrayList<Pubkey>()
-    for ((key, flags) in accounts) {
-      when {
-        flags.signer && flags.writable -> writableSigners.add(key)
-        flags.signer -> readonlySigners.add(key)
-        flags.writable -> writableOthers.add(key)
-        else -> readonlyOthers.add(key)
-      }
-    }
-
-    val keys = ArrayList<Pubkey>(accounts.size)
-    keys.addAll(writableSigners)
-    keys.addAll(readonlySigners)
-    keys.addAll(writableOthers)
-    keys.addAll(readonlyOthers)
-
-    val header = MessageHeader(
-      numRequiredSignatures = writableSigners.size + readonlySigners.size,
-      numReadonlySigned = readonlySigners.size,
-      numReadonlyUnsigned = readonlyOthers.size
-    )
-    return Layout(keys, header)
   }
 }
