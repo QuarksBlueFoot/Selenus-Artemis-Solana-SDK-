@@ -273,7 +273,20 @@ val outcome = engine.execute(plan, listOf(keypair),
 
 Native signing rejects unauthorized message changes. Wallet-controlled sign-and-send normally returns a submission signature, not proof of the exact landed message. Set `TxConfig(verifyWalletSubmission = true)` to require a confirmed receipt, verify its signatures and compare its message bytes against the prepared message. This option waits for confirmation even when `awaitConfirmation` is false. A successful checked receipt sets `walletMessageVerified`; an integrity failure retains the known signature through `signatureOrNull` and does not automatically resubmit. This is post-broadcast detection, not prevention; use sign-only execution when pre-broadcast intent verification is required.
 
-See the [Solana Foundation v0 migration notice](https://solana.com/upgrades/transaction-v0-removal) for the proposed retirement of live v0 submissions. Historical v0 decoding remains supported.
+See the [Solana Foundation v0 migration notice](https://solana.com/upgrades/transaction-v0-removal) for the proposed retirement of live v0 submissions. Historical v0 decoding remains supported. To migrate a compiled V0 message, resolve its lookup tables for the intended slot and choose a valid lifetime explicitly:
+
+```kotlin
+val old = WireTransaction.decodeBase64(encodedV0) as WireTransaction.V0
+val migrated = V0Migration.toV1(
+    source = old.message,
+    lookupTables = resolvedTables,
+    lifetime = freshBlockhash,
+    config = V1TransactionConfig(computeUnitLimit = measuredLimit)
+)
+val unsigned = WireTransaction.unsigned(migrated)
+```
+
+The migration directly remaps account indexes and preserves original static and loaded account privileges, including unused signers. Well-formed compute-budget settings become V1 header fields; duplicate or unsupported budget instructions are refused. Supply an explicit compute-unit limit when V0 used an implicit one. The resulting transaction is unsigned; simulate it and collect fresh signatures before submission. Durable-nonce lifetimes must be selected for the nonce account rather than replaced indiscriminately.
 
 building or reading transactions without the engine:
 
@@ -405,19 +418,23 @@ the native surface (`ArtemisMobile.create`, `WalletSession`, `TxEngine`, `RpcApi
 
 ### SMS-client-compat ready
 
-Use the matching compatibility artifact to preserve supported upstream imports. Source and runtime conformance vary by upstream version. The sol4k 0.9.0 target includes new transport, header, response and unsigned-account-value support, but complete upstream parity is not yet qualified. MWA client and walletlib shims still target 2.1.0; modern upstream 2.2.1 behavior is not certified. See [PARITY_MATRIX.md](docs/PARITY_MATRIX.md) for evidence and limitations. The optional React Native `/kit` entry point now provides a Kit 8 partial signer backed by native compiled-message signing. It is a development integration, not a claim of full JavaScript SDK parity or official adoption.
+Use the matching compatibility artifact to preserve supported upstream imports. Source and runtime conformance vary by upstream version. The sol4k 0.9.0 target includes new transport, header, response and unsigned-account-value support, but complete upstream parity is not yet qualified. MWA client and walletlib shims still target 2.1.0; modern upstream 2.2.1 behavior is not certified. See [PARITY_MATRIX.md](docs/PARITY_MATRIX.md) for evidence and limitations. The optional React Native `/kit` entry point provides Kit 8 partial and sending signers backed by native compiled-message signing and RPC submission. It is a development integration, not a claim of full JavaScript SDK parity or official adoption.
 
 ### Solana Kit on React Native (development)
 
 ```typescript
 import { address } from '@solana/kit';
-import { createArtemisKitPartialSigner } from '@selenus/artemis-solana-sdk/kit';
+import {
+    createArtemisKitPartialSigner,
+    createArtemisKitSendingSigner
+} from '@selenus/artemis-solana-sdk/kit';
 
 // After native MWA authorization, use the authorized account address.
 const signer = createArtemisKitPartialSigner(address(connectedWalletAddress));
+const sendingSigner = createArtemisKitSendingSigner(address(connectedWalletAddress));
 ```
 
-The native engine assembles legacy, V0 or V1 envelopes directly from Kit's compiled message and signature map. It verifies existing signatures, checks the wallet's version and signing capabilities, and returns only the requested account's signature. Wallet responses that modify the message are rejected. See the [React Native integration guide](advanced/artemis-react-native/README.md#solana-kit-partial-signing-development). The Android device and full Kit conformance suites remain required before release.
+The native engine assembles legacy, V0 or V1 envelopes directly from Kit's compiled message and signature map. It verifies existing signatures, checks the wallet's version and signing capabilities, and returns only the requested account's signature. Wallet responses that modify the message are rejected. The sending signer uses sign-only approval followed by exact native RPC submission, forwards the minimum context slot, and retains known transaction IDs and signed inputs on uncertain outcomes. It requires every other signature before approval. An RPC acknowledgement is not confirmation. See the [React Native integration guide](advanced/artemis-react-native/README.md#solana-kit-signing-and-submission-development). The Android device and full Kit conformance suites remain required before release.
 
 Client packages covered by compat shims:
 

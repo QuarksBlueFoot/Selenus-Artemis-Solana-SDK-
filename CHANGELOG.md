@@ -6,7 +6,10 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
-- Optional React Native `/kit` partial signer for Kit 8: native compiled-message assembly, exact signature-slot validation, signer identity checks, strict response validation and independent legacy/V0/V1 capability negotiation. Correct MWA transaction batch limit and response cardinality checks. The four Node bridge contract tests pass; native and Kit type conformance remain pending.
+- Optional React Native `/kit` partial and sending signers for Kit 8: native compiled-message assembly, exact signature-slot validation, signer identity checks, strict response validation and independent legacy/V0/V1 capability negotiation. Correct MWA transaction batch limit and response cardinality checks.
+- Compiled submission validates the full batch before broadcast and forwards the minimum RPC context slot as a decimal string across the bridge. Outcomes preserve locally known transaction IDs; stop after uncertain acknowledgement, do not rebuild the transaction or discard recovery inputs. Nine Node bridge contract tests pass; native and Kit type conformance remain pending.
+- Native `V0Migration.toV1` remaps resolved lookup-table indexes into inline V1 account groups, retains original signer and account roles, lifts supported compute-budget instructions, rejects ambiguous implicit limits and requires a caller-selected lifetime and new signatures.
+- Strict compiled-message signing checks account and program indexes, duplicate account layouts, V1 resource configuration and active size limits. Signature slots are assembled in one pass. Priority-fee rounding avoids overflow at the signed 64-bit boundary.
 
 - Canonical compact-u16 codec shared by legacy and v0 decoders. Rejects aliases, overflow and truncated lengths; serializers calculate exact initial capacity.
 - Decoded native legacy transactions retain original account ordering, unused accounts and signatures until edited. Account indexes are built from public keys rather than repeated string encoding and scans.

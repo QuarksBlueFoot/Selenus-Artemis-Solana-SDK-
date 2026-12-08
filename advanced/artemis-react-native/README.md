@@ -6,7 +6,7 @@ expanded JSON-RPC, compressed-NFT DAS queries, compute-budget and
 PDA/ATA helpers, and cross-platform Base58 + Ed25519 + SHA-256
 primitives that work on both Android and iOS.
 
-## Solana Kit partial signing (development)
+## Solana Kit signing and submission (development)
 
 The unpublished development package exposes `@selenus/artemis-solana-sdk/kit`, a standalone entry point that does not load the legacy Web3.js adapter. Use Kit 8.x in the consuming application and a locally staged matching Android build. Initialize and authorize Artemis's native MWA client before creating the signer.
 
@@ -21,9 +21,21 @@ const signer: TransactionPartialSigner = createArtemisKitPartialSigner(
 
 Pass `signer` to Kit's transaction instruction or fee-payer signer APIs. The implementation accepts compiled message bytes and existing signer slots directly, assembles the correct native transaction envelope, checks signatures and wallet capabilities, and returns a signature dictionary for only the authorized account. There is no legacy transaction reconstruction. The wallet must advertise `sign_transactions` and support the selected transaction format; otherwise the request fails without silently switching to broadcast. The account is checked again after approval.
 
-- The adapter supports partial signing, not `TransactionModifyingSigner` or `TransactionSendingSigner`. Submit through your normal verified transaction pipeline.
+For Kit's `TransactionSendingSigner` contract, use the separate sending signer:
+
+```typescript
+import { address, type TransactionSendingSigner } from '@solana/kit';
+import { createArtemisKitSendingSigner } from '@selenus/artemis-solana-sdk/kit';
+
+const sendingSigner: TransactionSendingSigner = createArtemisKitSendingSigner(
+    address(authorizedAccountAddress)
+);
+```
+
+The sending signer requests sign-only approval, verifies the signature, and sends exactly the approved message through the configured Artemis RPC. All other required signatures must be present before approval. It does not invoke wallet-controlled sign-and-send or support modifying signers. Successful results are fee-payer signature bytes in input order, not confirmation receipts. On uncertain submission, `ArtemisKitSubmissionError` exposes known per-item outcomes and exact signed inputs for reconciliation. Do not automatically resubmit the entire batch. A lost bridge response may have no known outcomes; reconcile the signed transaction IDs before retrying.
 - `AbortSignal` is observed before and after native approval. It cannot dismiss an already-open MWA approval screen.
-- Kit's optional `minContextSlot` is a hint not enforced by MWA `sign_transactions`.
+- Kit's optional `minContextSlot` is not enforced by MWA sign-only approval; the sending signer forwards it to native RPC as a decimal string without floating-point truncation. The native slot range is nonnegative signed 64-bit.
+- Cancellation before broadcast prevents submission. After submission starts, the sending signer retains the acknowledgement or recovery error even if the abort signal fires; an already-open MWA approval cannot be dismissed by this adapter.
 - This entry point has no runtime import of Kit or Web3.js. The broader React Native package retains its existing legacy peer dependencies and iOS fallbacks.
 - Run `npm run test:kit` for dependency-free Node contract tests. Native Android, actual Kit 8 typechecking and wallet device conformance remain release gates.
 
