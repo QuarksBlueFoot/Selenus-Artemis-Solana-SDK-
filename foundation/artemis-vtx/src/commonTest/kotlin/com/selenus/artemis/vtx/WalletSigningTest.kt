@@ -80,6 +80,26 @@ class WalletSigningTest {
   }
 
   @Test
+  fun `compiled signing refuses malformed account layouts before wallet approval`() {
+    val legacy = com.selenus.artemis.tx.Transaction(
+      payer.publicKey, blockhash, listOf(transfer(payer.publicKey))
+    ).compileMessage()
+    val badIndex = legacy.copy(instructions = legacy.instructions.map {
+      it.copy(accountIndexes = byteArrayOf(255.toByte()))
+    })
+    val duplicate = legacy.copy(accountKeys = legacy.accountKeys + legacy.accountKeys.last())
+    for (message in listOf(badIndex, duplicate)) {
+      assertFailsWith<IllegalArgumentException> {
+        WalletSigning.preparePartialSigning(message.serialize(), mapOf(payer.publicKey to null), payer.publicKey)
+      }
+    }
+    val noBudget = (v1(transfer(payer.publicKey)) as WireTransaction.V1).message.copy(config = V1TransactionConfig.NONE)
+    assertFailsWith<IllegalArgumentException> {
+      WalletSigning.preparePartialSigning(noBudget.serialize(), mapOf(payer.publicKey to null), payer.publicKey)
+    }
+  }
+
+  @Test
   fun `a bare signature is placed in the slot of the key it verifies for`() {
     val unsigned = v1(transfer(payer.publicKey), transfer(cosigner.publicKey))
     val afterCosigner = WalletSigning.accept(unsigned, cosigner.sign(unsigned.messageBytes))

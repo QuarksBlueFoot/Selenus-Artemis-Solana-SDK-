@@ -170,7 +170,9 @@ data class V1TransactionConfig(
         throw ArithmeticException("priority fee overflows: $microLamportsPerComputeUnit micro-lamports x $computeUnitLimit units")
       }
       val microLamports = microLamportsPerComputeUnit * computeUnitLimit
-      return (microLamports + MICRO_LAMPORTS_PER_LAMPORT - 1) / MICRO_LAMPORTS_PER_LAMPORT
+      // Round upward without overflowing the product near Long.MAX_VALUE.
+      return microLamports / MICRO_LAMPORTS_PER_LAMPORT +
+        if (microLamports % MICRO_LAMPORTS_PER_LAMPORT == 0L) 0L else 1L
     }
 
     /**
