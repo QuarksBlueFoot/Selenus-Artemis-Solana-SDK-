@@ -6,6 +6,8 @@ Use this table when writing README copy, release notes, marketing copy, or Maven
 |---|---|---|---|---|
 | Artemis offers Sol4k migration | Partial for 0.9.0 | `Sol4kTransportParityTest`, earlier compat tests and API snapshot | "migration surface for supported Sol4k APIs" | "complete Sol4k 0.9.0 parity" |
 | Native V1 and adaptive planning | Implemented in development source | `TransactionProfileTest`, `TransactionPlannerTest` | "development source includes V1 and structural planning" | "published V1 support in earlier releases" |
+| Bounded account-aware execution | Implemented; isolated JVM checks passed | `PlanSchedulingTest` | "configurable client-side admission and dependency-aware execution" | "guarantees conflict-free validator execution" or "proven faster on mainnet" |
+| RPC envelope integrity | Implemented; integration tests pending | `RpcEnvelopeTest`, `TxEnginePipelineTest` | "strict native response correlation and uncertain-send recovery" | "every RPC provider certified" |
 | Artemis outperforms other SDKs | Not established | Requires matched, reproducible benchmark results | "designed to reduce serialization and RPC work" | "fastest SDK" |
 | Kit integration | Partial | Native compiled-message signer and passing Node contract tests; Android and upstream type qualification pending | "Kit-compatible partial and sending signers in development source" | "official Kit integration" or "complete Kit replacement" |
 | Artemis replaces SolanaKT / solana-kmp app-side primitives | Mostly yes | `artemis-solana-kmp-compat` API snapshot and tests | "solana-kmp-style migration path" | "full upstream fork replacement" |

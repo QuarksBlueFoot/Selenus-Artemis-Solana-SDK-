@@ -23,10 +23,10 @@ allprojects{
 val artemisModuleDescriptions: Map<String, String> = mapOf(
     // Foundation
     "artemis-core" to "Core Solana primitives: PublicKey, Keypair, base58, Ed25519, commitment levels, and shared types used by every Artemis module.",
-    "artemis-rpc" to "Coroutine-first Solana JSON-RPC with injectable HTTP transport, typed results, batching, endpoint routing, and context-aware blockhash caching.",
+    "artemis-rpc" to "Coroutine-first Solana JSON-RPC with strict response correlation, injectable HTTP transport, typed batching, endpoint routing, and context-aware blockhash caching.",
     "artemis-ws" to "Solana WebSocket subscriptions (accountSubscribe, signatureSubscribe, programLogsSubscribe) with deterministic reconnect, replay, and epoch counters.",
     "artemis-tx" to "Legacy transaction compilation, canonical compact-u16 encoding, signed layout preservation, and native transaction primitives.",
-    "artemis-vtx" to "Native legacy, v0 and v1 execution engine with structural transaction planning, adaptive wallet formats, simulation, signature verification, and submission recovery.",
+    "artemis-vtx" to "Native legacy, v0 and v1 execution engine with structural transaction planning, bounded dependency-aware admission, adaptive wallet formats, signature verification, and submission recovery.",
     "artemis-programs" to "Typed instruction builders for System, SPL Token, Stake, Vote, Memo, BPF Loader, and Address Lookup Table programs.",
     "artemis-errors" to "Structured Solana error taxonomy: program errors, RPC errors, simulation errors, and user-actionable error messages.",
     "artemis-logging" to "Pluggable logging facade with sinks for console, file, Logcat, and OSLog, plus redaction for secrets and pubkeys.",

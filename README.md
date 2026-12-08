@@ -271,6 +271,36 @@ val outcome = engine.execute(plan, listOf(keypair),
 
 `TransactionFootprint` reports bytes, accounts, signatures and instructions without serializing intermediate candidates. Parallel packing favors shared account layouts through marginal wire-cost scoring. Packed writes use bounded exponential probes and binary refinement. Packing is heuristic; it does not guarantee globally minimal transaction count.
 
+### Bounded, dependency-aware plan execution
+
+```kotlin
+import com.selenus.artemis.vtx.PlanExecutionPolicy
+import com.selenus.artemis.vtx.PlanAccountPolicy
+import com.selenus.artemis.vtx.execute
+
+val outcome = engine.execute(
+    plan = plan,
+    signers = listOf(keypair),
+    config = TxConfig(version = TxVersion.AUTO, preferV1 = true),
+    policy = PlanExecutionPolicy(
+        maxInFlight = 8,
+        accountPolicy = PlanAccountPolicy.STATE_AWARE
+    )
+)
+```
+
+The dispatcher compiles nested plans into a linear-size fork/join graph. A sequence's next stage waits for all required predecessors to succeed; independent branches continue when a sibling fails. Outcomes remain in original plan order. The default `BOUNDED` policy admits at most eight transaction pipelines at once; configure 1–256. `STATE_AWARE` additionally gates declared account read/write conflicts and permits overlapping fee-only uses of the common payer. Explicit uses of the payer conflict with other payer uses. `ALL_ACCOUNTS` includes every fee write and serializes execution with a common payer.
+
+A configured durable nonce forces serial execution in every policy; a non-success stops subsequent work in that plan to avoid racing an unresolved nonce. External signer approvals are serialized by default. These are per-plan client-side controls, not global account locks or a guarantee of validator admission. Account contention policy does not create semantic dependencies between independent branches: express those as sequences. Keep input instructions and configuration stable during execution. Bounded ready-queue lookahead can defer an otherwise independent task.
+
+The dispatcher passed an isolated JVM smoke harness with a 1,000-task plan capped at five live operations, nested dependencies, account admission, nonce failure, empty barriers and cancellation. Full module CI and live-network performance qualification remain outstanding.
+
+### RPC response integrity
+
+The native HTTP client correlates response IDs to requests, verifies the JSON-RPC version and result/error shape, and checks batch cardinality and duplicate/unknown IDs before returning any batch result. A valid null result stays null. An explicit null error alongside a result is tolerated for provider compatibility. Valid application errors preserve their structured fields and do not penalize a healthy endpoint; the node-unhealthy error is tracked separately.
+
+Malformed responses raise `RpcProtocolException` and are not retried by the transport. A malformed send acknowledgement is an uncertain submission: `TxResult.SendFailed` carries `UnconfirmedSendException` with the locally known signature. Reconcile that signature instead of signing a replacement. Native transaction submission and rebroadcast carry the original blockhash context slot when available.
+
 Native signing rejects unauthorized message changes. Wallet-controlled sign-and-send normally returns a submission signature, not proof of the exact landed message. Set `TxConfig(verifyWalletSubmission = true)` to require a confirmed receipt, verify its signatures and compare its message bytes against the prepared message. This option waits for confirmation even when `awaitConfirmation` is false. A successful checked receipt sets `walletMessageVerified`; an integrity failure retains the known signature through `signatureOrNull` and does not automatically resubmit. This is post-broadcast detection, not prevention; use sign-only execution when pre-broadcast intent verification is required.
 
 See the [Solana Foundation v0 migration notice](https://solana.com/upgrades/transaction-v0-removal) for the proposed retirement of live v0 submissions. Historical v0 decoding remains supported. To migrate a compiled V0 message, resolve its lookup tables for the intended slot and choose a valid lifetime explicitly:

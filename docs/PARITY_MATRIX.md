@@ -60,6 +60,7 @@ Feature-by-feature source and evidence matrix for the Kotlin/Android Solana SDK 
 | Compiled V0 to V1 migration | `artemis-vtx` | Implemented; current CI qualification pending | `V0MigrationTest`: resolved account ordering, signer retention, explicit resource budget, fresh unsigned message |
 | Instruction plans | `artemis-vtx` | Implemented; prior scripted RPC/devnet fixtures | `TransactionPlannerTest`, `TransactionProfileTest`; Kit API parity not claimed |
 | Structural footprints and marginal-cost packing | `artemis-vtx` | Implemented | Exact wire-size footprints, shared-account bin selection, bounded packed probes |
+| Bounded dependency-aware execution | `artemis-vtx` | Implemented; isolated JVM dispatcher checks passed | `PlanSchedulingTest`, bounded live operations, fork/join dependencies, declared account conflicts, nonce safety, stable results; full integration pending |
 | Submission integrity | `artemis-vtx`, `artemis-wallet` | Implemented; regression tests added, CI qualification pending | RPC acknowledgement matching and opt-in confirmed wallet message/signature verification; no automatic replacement on integrity failure |
 | Canonical short-vec and retained signed legacy layouts | `artemis-tx`, `artemis-vtx` | Implemented | `CanonicalShortVecTest`, `LegacyWirePreservationTest`, `CanonicalMessageTest` |
 | Configurable V1 limits and wallet version negotiation | `artemis-vtx`, `artemis-wallet` | Implemented | `TransactionProfileTest`, `WalletSessionSignAndSendTest`; default 4096 bytes / 64 accounts |
@@ -79,6 +80,8 @@ Feature-by-feature source and evidence matrix for the Kotlin/Android Solana SDK 
 | Capability | Artemis module | Status | Evidence |
 |---|---|---|---|
 | Typed JSON-RPC methods | `artemis-rpc` | Verified | typed method tests and compat shims |
+| RPC envelope correlation | `artemis-rpc` | Implemented; full CI pending | `RpcEnvelopeTest`: strict IDs, versions, batch cardinality and error shape; no replay on malformed responses |
+| Native send context and uncertain acknowledgement | `artemis-rpc`, `artemis-vtx` | Implemented; full CI pending | `TxEnginePipelineTest`: context slot forwarding and expected signature retained on invalid acknowledgements |
 | Batch requests with per-item errors | `artemis-rpc` | Verified | batch result tests |
 | Rent schedule from the Rent sysvar | `artemis-rpc` | Verified against devnet | `RentScheduleTest`; `DevnetClusterTests` matches the node's prices for five sizes |
 | Endpoint pool and circuit breaker | `artemis-rpc` | Verified | `CircuitBreakerTest`, endpoint tests |
