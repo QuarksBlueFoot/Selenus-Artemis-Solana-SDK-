@@ -12,6 +12,7 @@ import com.selenus.artemis.vtx.TxConfig
 import com.selenus.artemis.vtx.TxEngine
 import com.selenus.artemis.vtx.TxResult
 import com.selenus.artemis.vtx.WireTransaction
+import com.selenus.artemis.vtx.WalletSubmissionIntegrityException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -41,6 +42,8 @@ class WalletSessionSignAndSendTest {
     ) : WalletAdapter, WalletAdapterSignAndSend {
         val sent = ArrayList<Pair<WireTransaction, SendTransactionOptions>>()
         var signed = 0
+        var submitted: WireTransaction? = null
+        var transform: (WireTransaction) -> WireTransaction = { it }
         override val publicKey: Pubkey = key.publicKey
         override suspend fun getCapabilities() = capabilities
 
@@ -53,7 +56,9 @@ class WalletSessionSignAndSendTest {
         override suspend fun signAndSendTransaction(transaction: ByteArray, options: SendTransactionOptions): SendTransactionResult {
             val tx = WireTransaction.decode(transaction)
             sent.add(tx to options)
-            return SendTransactionResult(signature = requireNotNull(tx.signedBy(listOf(key)).signature), confirmed = false)
+            val signed = transform(tx).signedBy(listOf(key))
+            submitted = signed
+            return SendTransactionResult(signature = requireNotNull(signed.signature), confirmed = false)
         }
 
         override suspend fun signAndSendTransactions(transactions: List<ByteArray>, options: SendTransactionOptions): BatchSendResult =
@@ -172,6 +177,54 @@ class WalletSessionSignAndSendTest {
         assertTrue("getSlot" !in rpc.calls)
     }
 
+    @Test
+    fun `strict wallet receipt verifies exact signed bytes without a status poll`(): Unit = runBlocking {
+        val rpc = Chain()
+        val wallet = Wallet(key)
+        rpc.receipt = { wallet.submitted }
+        val session = WalletSession.fromAdapter(wallet, TxEngine(RpcApi(rpc)))
+        val result = assertIs<TxResult.Success>(session.sendSol(recipient, 1_000,
+            config.copy(awaitConfirmation = false, verifyWalletSubmission = true)))
+        assertTrue(result.walletMessageVerified)
+        assertEquals(wallet.submitted?.signature, result.signature)
+        assertEquals(1, rpc.calls.count { it == "getTransaction" })
+        assertTrue("getSignatureStatuses" !in rpc.calls)
+        assertTrue("sendTransaction" !in rpc.calls)
+    }
+
+    @Test
+    fun `strict wallet receipt detects a valid but modified wallet submission`(): Unit = runBlocking {
+        val rpc = Chain()
+        val wallet = Wallet(key)
+        wallet.transform = { transaction ->
+            val v0 = transaction as WireTransaction.V0
+            WireTransaction.unsigned(v0.message.copy(recentBlockhash = Pubkey(ByteArray(32) { 8 }).toBase58()))
+        }
+        rpc.receipt = { wallet.submitted }
+        val result = assertIs<TxResult.SendFailed>(
+            WalletSession.fromAdapter(wallet, TxEngine(RpcApi(rpc))).sendSol(recipient, 1_000,
+                config.copy(verifyWalletSubmission = true)))
+        val failure = assertIs<WalletSubmissionIntegrityException>(result.error)
+        assertEquals(WalletSubmissionIntegrityException.Reason.MESSAGE_MISMATCH, failure.reason)
+        assertEquals(wallet.submitted?.signature, result.signatureOrNull)
+        assertEquals(1, wallet.sent.size)
+        assertTrue("sendTransaction" !in rpc.calls)
+    }
+
+    @Test
+    fun `missing wallet receipts retain the signature without retrying the send`(): Unit = runBlocking {
+        val rpc = Chain()
+        val wallet = Wallet(key)
+        val result = assertIs<TxResult.SendFailed>(
+            WalletSession.fromAdapter(wallet, TxEngine(RpcApi(rpc))).sendSol(recipient, 1_000,
+                config.copy(verifyWalletSubmission = true, confirmMaxAttempts = 2)))
+        val failure = assertIs<WalletSubmissionIntegrityException>(result.error)
+        assertEquals(WalletSubmissionIntegrityException.Reason.RECEIPT_UNAVAILABLE, failure.reason)
+        assertEquals(wallet.submitted?.signature, result.signatureOrNull)
+        assertEquals(2, rpc.calls.count { it == "getTransaction" })
+        assertEquals(1, wallet.sent.size)
+    }
+
     /** Just enough of a cluster for prepare, send and status checks. */
     private class Chain(
         private val simulationError: Boolean = false,
@@ -180,6 +233,7 @@ class WalletSessionSignAndSendTest {
     ) : RpcClient {
         val calls = ArrayList<String>()
         val statusFor = ArrayList<String>()
+        var receipt: () -> WireTransaction? = { null }
 
         override suspend fun call(method: String, params: JsonElement?): JsonObject {
             calls.add(method)
@@ -195,7 +249,17 @@ class WalletSessionSignAndSendTest {
                 })
                 "getSlot" -> JsonPrimitive(777)
                 "getBlockHeight" -> JsonPrimitive(10)
-                "sendTransaction" -> JsonPrimitive("engine-sent")
+                "sendTransaction" -> {
+                    val payload = ((params as JsonArray)[0] as JsonPrimitive).content
+                    JsonPrimitive(requireNotNull(WireTransaction.decodeBase64(payload).signature))
+                }
+                "getTransaction" -> {
+                    val tx = receipt()
+                    if (tx == null) JsonNull else buildJsonObject {
+                        put("transaction", JsonArray(listOf(JsonPrimitive(tx.toBase64()), JsonPrimitive("base64"))))
+                        put("meta", buildJsonObject { put("err", JsonNull) })
+                    }
+                }
                 "getSignatureStatuses" -> {
                     val signature = (params as JsonArray)[0].let { (it as JsonArray)[0] as JsonPrimitive }.content
                     statusFor.add(signature)

@@ -12,6 +12,12 @@ import com.selenus.artemis.vtx.TxPrepareResult
 import com.selenus.artemis.vtx.TxResult
 import com.selenus.artemis.vtx.TxVersion
 import com.selenus.artemis.vtx.UnsupportedTransactionVersionException
+import com.selenus.artemis.vtx.WalletSubmissionIntegrityException
+import com.selenus.artemis.vtx.WireTransaction
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
@@ -188,6 +194,9 @@ class WalletSession private constructor(
             return TxResult.SendFailed(IllegalStateException("The wallet did not return a signature"), attempts = 1)
         }
         val logs = prepared.simulation?.logs
+        if (config.verifyWalletSubmission) {
+            return verifyWalletReceipt(engine, prepared, sent.signature, config)
+        }
         if (!config.awaitConfirmation) {
             return TxResult.Success(sent.signature, attempts = 1, simulationLogs = logs, version = prepared.transaction.version)
         }
@@ -210,6 +219,61 @@ class WalletSession private constructor(
             delay(config.confirmSleepMs)
         }
         return TxResult.ConfirmationFailed(sent.signature, attempts = 1)
+    }
+
+    /**
+     * A confirmed base64 receipt establishes both the actual signed message
+     * and its execution outcome, without a separate signature-status poll.
+     * Missing receipts are retried read-only. Never broadcast a replacement.
+     */
+    private suspend fun verifyWalletReceipt(
+        engine: TxEngine,
+        prepared: TxPrepareResult.Ready,
+        signature: String,
+        config: TxConfig
+    ): TxResult {
+        fun failure(reason: WalletSubmissionIntegrityException.Reason): TxResult =
+            TxResult.SendFailed(WalletSubmissionIntegrityException(signature, reason), attempts = 1)
+
+        repeat(config.confirmMaxAttempts) { poll ->
+            val receipt = try {
+                engine.rpc.getTransaction(signature, commitment = "confirmed", encoding = "base64")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (receipt != null) {
+                val encoded = receipt["transaction"] as? JsonArray
+                val payload = encoded?.getOrNull(0) as? JsonPrimitive
+                val encoding = encoded?.getOrNull(1) as? JsonPrimitive
+                val actual = if (payload?.isString == true && encoding?.content == "base64") {
+                    try {
+                        WireTransaction.decodeBase64(payload.content)
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else null
+                if (actual == null || actual.signature != signature || !actual.verifySignatures()) {
+                    return failure(WalletSubmissionIntegrityException.Reason.INVALID_RECEIPT)
+                }
+                if (!actual.messageBytes.contentEquals(prepared.transaction.messageBytes)) {
+                    return failure(WalletSubmissionIntegrityException.Reason.MESSAGE_MISMATCH)
+                }
+                val meta = receipt["meta"] as? JsonObject
+                val executionError = meta?.get("err")
+                if (executionError != null) {
+                    if (executionError !is JsonNull) {
+                        return TxResult.SendFailed(TransactionExecutionException(signature, executionError.toString()), attempts = 1)
+                    }
+                    return TxResult.Success(signature, attempts = 1,
+                        simulationLogs = prepared.simulation?.logs,
+                        version = actual.version, walletMessageVerified = true)
+                }
+            }
+            if (poll + 1 < config.confirmMaxAttempts) delay(config.confirmSleepMs)
+        }
+        return failure(WalletSubmissionIntegrityException.Reason.RECEIPT_UNAVAILABLE)
     }
 
     private fun requireEngine(): TxEngine = requireNotNull(txEngine) {

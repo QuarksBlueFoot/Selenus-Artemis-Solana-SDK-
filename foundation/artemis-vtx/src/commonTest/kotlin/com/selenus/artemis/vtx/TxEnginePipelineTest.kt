@@ -375,6 +375,22 @@ class TxEnginePipelineTest {
   }
 
   @Test
+  fun `an unexpected rpc acknowledgement retains the actual signature and never re-signs`() = pipeline {
+    val rpc = ScriptedRpc()
+    rpc.acknowledgement = "unexpected-signature"
+    val result = assertIs<TxResult.SendFailed>(
+      engine(rpc).execute(listOf(transfer(payer.publicKey, key(9), 5)), payer, confirming)
+    )
+    val error = assertIs<UnconfirmedSendException>(result.error)
+    val mismatch = assertIs<RpcSignatureMismatchException>(error.cause)
+    assertEquals(rpc.sendAttempts.single().signature, mismatch.expected)
+    assertEquals("unexpected-signature", mismatch.received)
+    assertEquals(mismatch.expected, result.signatureOrNull)
+    assertEquals(1, rpc.blockhashRequests)
+    assertEquals(0, rpc.statusRequests)
+  }
+
+  @Test
   fun `a program error from preflight is not retried`() = pipeline {
     val rpc = ScriptedRpc()
     rpc.sendFailures.add(RpcException("Transaction simulation failed: custom program error: 0x1"))
@@ -624,6 +640,7 @@ internal class ScriptedRpc : RpcClient {
   /** Called for every send before the scripted failures; may throw. */
   var onSend: (WireTransaction) -> Unit = {}
   var statusRequests = 0
+  var acknowledgement: String? = null
 
   override suspend fun call(method: String, params: JsonElement?): JsonObject = when (method) {
     "getLatestBlockhash" -> {
@@ -654,7 +671,7 @@ internal class ScriptedRpc : RpcClient {
       onSend(tx)
       sendFailures.removeFirstOrNull()?.let { throw it }
       if (sent.none { it.signature == tx.signature }) sent.add(tx)
-      buildJsonObject { put("result", tx.signature) }
+      buildJsonObject { put("result", acknowledgement ?: tx.signature) }
     }
     "getSignatureStatuses" -> {
       statusRequests++

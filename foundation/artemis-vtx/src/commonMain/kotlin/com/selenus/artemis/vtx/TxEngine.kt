@@ -396,7 +396,13 @@ data class TxConfig(
     /** Active V1 limits for the target cluster. Do not enable proposed limits before activation. */
     val v1Limits: V1Limits = V1Limits.CURRENT,
     /** Prefer V1 in AUTO when wallet and application policy permit it. */
-    val preferV1: Boolean = false
+    val preferV1: Boolean = false,
+    /**
+     * Wallet-controlled submission must be confirmed with the exact prepared
+     * message before reporting success. Does not prevent a wallet from
+     * broadcasting modified bytes; prefer sign-only for that guarantee.
+     */
+    val verifyWalletSubmission: Boolean = false
 ) {
     init {
         require(v1Limits.maxTransactionSize > 0) { "Invalid V1 transaction size limit" }
@@ -506,7 +512,9 @@ sealed class TxResult {
         val attempts: Int,
         val simulationLogs: List<String>? = null,
         /** Format the transaction was sent in. */
-        val version: TransactionVersion? = null
+        val version: TransactionVersion? = null,
+        /** True only after a wallet-controlled confirmed receipt was checked. */
+        val walletMessageVerified: Boolean = false
     ) : TxResult()
 
     /** Pre-send simulation detected an error. Transaction was NOT sent. */
@@ -517,10 +525,8 @@ sealed class TxResult {
     ) : TxResult()
 
     /**
-     * The transaction did not go through. [error] says why:
-     * a [TransactionExecutionException] means it landed and failed on chain,
-     * a [BlockhashExpiredException] means it expired without landing, and
-     * an [UnconfirmedSendException] means the RPC never acknowledged it.
+     * Submission or verification did not succeed. The transaction may have
+     * landed; inspect the typed error and known signature before retrying.
      */
     data class SendFailed(
         val error: Throwable,
@@ -540,10 +546,17 @@ sealed class TxResult {
     /** Whether the transaction was successfully sent and (optionally) confirmed. */
     val isSuccess: Boolean get() = this is Success
 
-    /** Get signature if available (Success or ConfirmationFailed). */
+    /** Get the known signature, including failures after possible submission. */
     val signatureOrNull: String? get() = when (this) {
         is Success -> signature
         is ConfirmationFailed -> signature
+        is SendFailed -> when (val failure = error) {
+            is UnconfirmedSendException -> failure.signature
+            is WalletSubmissionIntegrityException -> failure.signature
+            is TransactionExecutionException -> failure.signature
+            is BlockhashExpiredException -> failure.signature
+            else -> null
+        }
         else -> null
     }
 }
@@ -562,6 +575,16 @@ class BlockhashExpiredException(val signature: String) :
  */
 class UnconfirmedSendException(val signature: String?, cause: Throwable?) :
     RuntimeException("Could not confirm that transaction ${signature ?: "(unsigned)"} was accepted by the RPC", cause)
+
+/** RPC acknowledged a signature other than the signature of the submitted bytes. */
+class RpcSignatureMismatchException(val expected: String, val received: String) :
+    IllegalStateException("RPC acknowledgement did not match the submitted transaction signature")
+
+/** A wallet may already have broadcast; this failure must never trigger automatic resubmission. */
+class WalletSubmissionIntegrityException(val signature: String, val reason: Reason) :
+    IllegalStateException("Wallet submission $signature could not be verified: $reason") {
+    enum class Reason { RECEIPT_UNAVAILABLE, INVALID_RECEIPT, MESSAGE_MISMATCH }
+}
 
 /** The compiled transaction is larger than its format allows. */
 class TransactionTooLargeException(message: String) : IllegalArgumentException(message)
@@ -999,13 +1022,17 @@ internal class TxPipeline(private val engine: TxEngine) {
     private suspend fun send(ctx: TxContext) {
         val base64 = ctx.requireTxBase64()
         // The id is known before sending: it is the fee payer's signature.
-        val expected = ctx.requireTransaction().signature
+        val expected = requireNotNull(ctx.requireTransaction().signature)
         var lastError: Throwable? = null
 
         for (i in 1..SAME_BYTES_SEND_ATTEMPTS) {
             try {
-                ctx.signature = engine.send(base64, ctx.config.skipPreflight)
+                val acknowledged = engine.send(base64, ctx.config.skipPreflight)
                 ctx.submitted = true
+                ctx.signature = expected
+                if (acknowledged != expected) {
+                    throw UnconfirmedSendException(expected, RpcSignatureMismatchException(expected, acknowledged))
+                }
                 return
             } catch (e: CancellationException) {
                 throw e
@@ -1307,6 +1334,7 @@ class TxConfigBuilder internal constructor(base: TxConfig) {
     var allowedTransactionVersions: Set<TransactionVersion> = base.allowedTransactionVersions
     var v1Limits: V1Limits = base.v1Limits
     var preferV1: Boolean = base.preferV1
+    var verifyWalletSubmission: Boolean = base.verifyWalletSubmission
 
     internal fun build(): TxConfig = TxConfig(
         simulate = simulate,
@@ -1328,6 +1356,7 @@ class TxConfigBuilder internal constructor(base: TxConfig) {
         resourceLimitMarginPercent = resourceLimitMarginPercent,
         allowedTransactionVersions = allowedTransactionVersions,
         v1Limits = v1Limits,
-        preferV1 = preferV1
+        preferV1 = preferV1,
+        verifyWalletSubmission = verifyWalletSubmission
     )
 }
