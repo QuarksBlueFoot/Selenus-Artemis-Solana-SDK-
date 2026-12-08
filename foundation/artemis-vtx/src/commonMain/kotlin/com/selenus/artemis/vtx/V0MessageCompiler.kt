@@ -107,6 +107,8 @@ object V0MessageCompiler {
     combinedKeys.addAll(plan.loadedWritable)
     combinedKeys.addAll(plan.loadedReadonly)
 
+    require(combinedKeys.size <= 256) { "v0 message has more than 256 addressable accounts" }
+    require(signerKeys.size in 1..127) { "Invalid v0 signer count" }
     val indexMap = mutableMapOf<Pubkey, Int>()
     for ((i, k) in combinedKeys.withIndex()) indexMap[k] = i
 

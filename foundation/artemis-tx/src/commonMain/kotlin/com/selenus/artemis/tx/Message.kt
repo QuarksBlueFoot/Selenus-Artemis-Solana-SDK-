@@ -11,35 +11,24 @@ data class Message(
   val instructions: List<CompiledInstruction>
 ) {
   fun serialize(): ByteArray {
-    val out = ByteArrayBuilder(initialCapacity = estimateSize())
+    val out = ByteArrayBuilder(initialCapacity = serializedSize)
     out.write(header.numRequiredSignatures)
     out.write(header.numReadonlySigned)
     out.write(header.numReadonlyUnsigned)
     out.writeShortVec(accountKeys.size)
     for (k in accountKeys) out.write(k.bytes)
-    out.write(com.selenus.artemis.runtime.Base58.decode(recentBlockhash))
+    val blockhash = com.selenus.artemis.runtime.Base58.decode(recentBlockhash)
+    require(blockhash.size == 32) { "recentBlockhash must decode to 32 bytes" }
+    out.write(blockhash)
     out.writeShortVec(instructions.size)
     for (ix in instructions) ix.serializeInto(out)
     return out.toByteArray()
   }
 
-  /**
-   * Estimate a reasonable initial capacity so the builder rarely needs to
-   * regrow on the hot serialization path. The constants are tuned for typical
-   * mobile transactions (a few accounts, one or two instructions).
-   */
-  private fun estimateSize(): Int {
-    var bytes = 3 // header
-    bytes += ShortVec.MAX_BYTES + accountKeys.size * 32
-    bytes += 32 // recent blockhash
-    bytes += ShortVec.MAX_BYTES
-    for (ix in instructions) {
-      bytes += 1 // programIdIndex
-      bytes += ShortVec.MAX_BYTES + ix.accountIndexes.size
-      bytes += ShortVec.MAX_BYTES + ix.data.size
-    }
-    return bytes
-  }
+  /** Exact encoded length without allocating a message buffer. */
+  val serializedSize: Int
+    get() = 3 + ShortVec.encodedSize(accountKeys.size) + 32 * accountKeys.size +
+      32 + ShortVec.encodedSize(instructions.size) + instructions.sumOf { it.serializedSize }
 
   companion object {
     /** Decode a legacy message. Rejects versioned messages, truncated input and trailing bytes. */
@@ -53,7 +42,7 @@ data class Message(
      * error and not a silently accepted prefix.
      */
     fun deserialize(bytes: ByteArray, startOffset: Int, length: Int): Message {
-      require(startOffset >= 0 && length >= 0 && startOffset + length <= bytes.size) {
+      require(startOffset >= 0 && length >= 0 && startOffset <= bytes.size - length) {
         "Message range out of bounds"
       }
       val end = startOffset + length
@@ -74,6 +63,7 @@ data class Message(
       val (numKeys, keysLen) = readLen(bytes, offset, end)
       offset += keysLen
       require(numKeys <= (end - offset) / 32) { "Legacy message truncated in account keys" }
+      require(numKeys <= 256) { "Legacy message has more than 256 accounts" }
       val accountKeys = ArrayList<Pubkey>(numKeys)
       repeat(numKeys) {
         accountKeys.add(Pubkey(bytes.copyOfRange(offset, offset + 32)))
@@ -111,28 +101,19 @@ data class Message(
       return Message(header, accountKeys, recentBlockhash, instructions)
     }
 
-    /** Bounds-checked compact-u16 read. Returns the value and the bytes consumed. */
-    private fun readLen(bytes: ByteArray, offset: Int, end: Int): Pair<Int, Int> {
-      var value = 0
-      var read = 0
-      while (true) {
-        require(offset + read < end) { "compact-u16 truncated at offset ${offset + read}" }
-        require(read < ShortVec.MAX_BYTES) { "compact-u16 longer than ${ShortVec.MAX_BYTES} bytes" }
-        val byte = bytes[offset + read].toInt() and 0xFF
-        value = value or ((byte and 0x7F) shl (7 * read))
-        read++
-        if (byte and 0x80 == 0) break
-      }
-      require(value <= 0xFFFF) { "compact-u16 value $value out of range" }
-      return value to read
-    }
+    private fun readLen(bytes: ByteArray, offset: Int, end: Int): Pair<Int, Int> =
+      ShortVec.decodeLen(bytes, offset, end)
   }
 }
 
 data class CompiledInstruction(val programIdIndex: Int, val accountIndexes: ByteArray, val data: ByteArray) {
+  val serializedSize: Int
+    get() = 1 + ShortVec.encodedSize(accountIndexes.size) + accountIndexes.size +
+      ShortVec.encodedSize(data.size) + data.size
+
   fun serialize(): ByteArray {
     val out = ByteArrayBuilder(
-      initialCapacity = 1 + ShortVec.MAX_BYTES + accountIndexes.size + ShortVec.MAX_BYTES + data.size
+      initialCapacity = serializedSize
     )
     serializeInto(out)
     return out.toByteArray()

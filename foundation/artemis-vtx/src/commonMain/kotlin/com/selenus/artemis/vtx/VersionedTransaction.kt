@@ -82,21 +82,9 @@ data class VersionedTransaction(
      * Matches sol4k VersionedTransaction.from() for parity.
      */
     fun deserialize(bytes: ByteArray): VersionedTransaction {
-      var offset = 0
-
-      // Signatures
-      val (numSigs, sigLenBytes) = ShortVec.decodeLen(bytes)
-      offset += sigLenBytes
-      val signatures = ArrayList<ByteArray>()
-      for (i in 0 until numSigs) {
-        signatures.add(bytes.copyOfRange(offset, offset + 64))
-        offset += 64
-      }
-
-      // Message
-      val message = MessageV0.deserialize(bytes, offset, bytes.size - offset)
-
-      return VersionedTransaction(message, signatures)
+      val decoded = WireTransaction.decode(bytes)
+      require(decoded is WireTransaction.V0) { "Expected a v0 transaction; use WireTransaction for other formats" }
+      return VersionedTransaction(decoded.message, decoded.signatures.map { it.copyOf() }.toMutableList())
     }
 
     /**

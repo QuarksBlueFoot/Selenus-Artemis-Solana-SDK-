@@ -5,6 +5,7 @@ import com.selenus.artemis.runtime.Pubkey
 import com.selenus.artemis.tx.ByteArrayBuilder
 import com.selenus.artemis.tx.CompiledInstruction
 import com.selenus.artemis.tx.MessageHeader
+import com.selenus.artemis.tx.ShortVec
 
 data class AddressTableLookup(
   val accountKey: Pubkey,
@@ -29,7 +30,7 @@ data class MessageV0(
 ) {
 
   fun serialize(): ByteArray {
-    val out = ByteArrayBuilder()
+    val out = ByteArrayBuilder(initialCapacity = serializedSize)
 
     // prefix
     out.write(0x80)
@@ -71,23 +72,32 @@ data class MessageV0(
     return out.toByteArray()
   }
 
-  /**
-   * Resolve the full ordered account key list used for instruction account indexing:
-   * - static keys first
-   * - then, for each lookup table, writable keys then readonly keys (in the order referenced)
-   */
-  fun resolveAccountKeys(lookupTables: Map<Pubkey, AddressLookupTableAccount>): List<Pubkey> {
-    val full = staticAccountKeys.toMutableList()
-    for (lookup in addressTableLookups) {
-      val table = lookupTables[lookup.accountKey]
-        ?: error("Missing lookup table account for ${lookup.accountKey.toString()}")
-      lookup.writableIndexes.forEach { idx ->
-        full.add(table.addresses[idx.toInt() and 0xFF])
+  /** Exact v0 wire length, including table descriptors, without serializing. */
+  val serializedSize: Int
+    get() = 4 + ShortVec.encodedSize(staticAccountKeys.size) + 32 * staticAccountKeys.size +
+      32 + ShortVec.encodedSize(instructions.size) + instructions.sumOf { it.serializedSize } +
+      ShortVec.encodedSize(addressTableLookups.size) + addressTableLookups.sumOf {
+        32 + ShortVec.encodedSize(it.writableIndexes.size) + it.writableIndexes.size +
+          ShortVec.encodedSize(it.readonlyIndexes.size) + it.readonlyIndexes.size
       }
-      lookup.readonlyIndexes.forEach { idx ->
-        full.add(table.addresses[idx.toInt() and 0xFF])
+
+  /** Resolve static keys, then all writable lookup keys, then all readonly lookup keys. */
+  fun resolveAccountKeys(lookupTables: Map<Pubkey, AddressLookupTableAccount>): List<Pubkey> {
+    val tables = addressTableLookups.map { lookup ->
+      requireNotNull(lookupTables[lookup.accountKey]) { "Missing lookup table account for ${lookup.accountKey}" }
+    }
+    val total = staticAccountKeys.size + addressTableLookups.sumOf { it.writableIndexes.size + it.readonlyIndexes.size }
+    require(total <= 256) { "v0 message has more than 256 addressable accounts" }
+    val full = ArrayList<Pubkey>(total)
+    full.addAll(staticAccountKeys)
+    fun append(table: AddressLookupTableAccount, indexes: ByteArray) {
+      for (index in indexes) {
+        val address = table.addresses.getOrNull(index.toInt() and 0xff)
+        full.add(requireNotNull(address) { "Lookup index outside table ${table.key}" })
       }
     }
+    for (i in addressTableLookups.indices) append(tables[i], addressTableLookups[i].writableIndexes)
+    for (i in addressTableLookups.indices) append(tables[i], addressTableLookups[i].readonlyIndexes)
     return full
   }
 
@@ -95,7 +105,7 @@ data class MessageV0(
     fun deserialize(bytes: ByteArray): MessageV0 = deserialize(bytes, 0, bytes.size)
 
     fun deserialize(bytes: ByteArray, startOffset: Int, length: Int): MessageV0 {
-      require(startOffset >= 0 && length >= 0 && startOffset + length <= bytes.size) {
+      require(startOffset >= 0 && length >= 0 && startOffset <= bytes.size - length) {
         "MessageV0 range out of bounds"
       }
       var offset = startOffset
@@ -120,7 +130,8 @@ data class MessageV0(
       // Static Account Keys
       val (numKeys, keysLenBytes) = decodeShortVec(bytes, offset, endOffset)
       offset += keysLenBytes
-      val staticAccountKeys = ArrayList<Pubkey>()
+      require(numKeys <= 256 && numKeys <= (endOffset - offset) / 32) { "Invalid v0 account count" }
+      val staticAccountKeys = ArrayList<Pubkey>(numKeys)
       for (i in 0 until numKeys) {
         require(offset + 32 <= endOffset) { "MessageV0 truncated in static account keys" }
         staticAccountKeys.add(Pubkey(bytes.copyOfRange(offset, offset + 32)))
@@ -181,23 +192,14 @@ data class MessageV0(
       }
 
       require(offset == endOffset) { "MessageV0 had trailing bytes: ${endOffset - offset}" }
+      require(staticAccountKeys.size + addressTableLookups.sumOf { it.writableIndexes.size + it.readonlyIndexes.size } <= 256) {
+        "v0 message has more than 256 addressable accounts"
+      }
 
       return MessageV0(header, staticAccountKeys, recentBlockhash, instructions, addressTableLookups)
     }
 
-    private fun decodeShortVec(bytes: ByteArray, offset: Int, endOffset: Int): Pair<Int, Int> {
-      var value = 0
-      var shift = 0
-      var read = 0
-      while (true) {
-        require(offset + read < endOffset) { "short-vec length truncated at offset ${offset + read}" }
-        val byte = bytes[offset + read].toInt() and 0xFF
-        read++
-        value = value or ((byte and 0x7F) shl shift)
-        if ((byte and 0x80) == 0) return value to read
-        shift += 7
-        require(shift <= 21) { "short-vec length overflow" }
-      }
-    }
+    private fun decodeShortVec(bytes: ByteArray, offset: Int, endOffset: Int): Pair<Int, Int> =
+      ShortVec.decodeLen(bytes, offset, endOffset)
   }
 }

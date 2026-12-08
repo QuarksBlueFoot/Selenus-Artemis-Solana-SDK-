@@ -1,71 +1,53 @@
 package com.selenus.artemis.tx
 
-/**
- * Solana compact-u16 (short-vec) length codec.
- *
- * Solana on-chain wire format prefixes every variable-length sequence with a
- * compact-u16 length: 1 to 3 bytes, with a continuation flag in the high bit.
- * This object exposes the canonical encode and decode helpers used by every
- * transaction serializer in Artemis.
- *
- * Performance note: the encoder allocates a single 3-byte stack buffer and
- * trims it on return rather than building an `ArrayList<Byte>` and copying.
- * A zero-allocation variant lives on [ByteArrayBuilder.writeShortVec] for hot
- * paths that already own a builder.
- */
+/** Canonical Solana compact-u16. One to three bytes, with no alias encodings. */
 object ShortVec {
-
-    /** Maximum number of bytes a compact-u16 length can occupy. */
     const val MAX_BYTES: Int = 3
 
-    fun encodeLen(len: Int): ByteArray {
-        val temp = ByteArray(MAX_BYTES)
-        val written = encodeLenInto(len, temp, 0)
-        return if (written == temp.size) temp else temp.copyOf(written)
+    fun encodedSize(value: Int): Int {
+        require(value in 0..0xffff) { "compact-u16 out of range: $value" }
+        return when {
+            value < 128 -> 1
+            value < 16384 -> 2
+            else -> 3
+        }
     }
 
-    /**
-     * Encode [len] as a compact-u16 directly into [destination] starting at
-     * [offset]. Returns the number of bytes written. The caller is responsible
-     * for ensuring [destination] has at least [MAX_BYTES] bytes available.
-     */
+    fun encodeLen(len: Int): ByteArray =
+        ByteArray(encodedSize(len)).also { encodeLenInto(len, it, 0) }
+
+    /** Write directly into a caller-owned buffer. Returns the bytes written. */
     fun encodeLenInto(len: Int, destination: ByteArray, offset: Int): Int {
-        var rem = len
-        var pos = offset
-        while (true) {
-            val elem = rem and 0x7F
-            rem = rem ushr 7
-            if (rem == 0) {
-                destination[pos++] = elem.toByte()
-                break
-            }
-            destination[pos++] = (elem or 0x80).toByte()
+        val size = encodedSize(len)
+        require(offset >= 0 && offset <= destination.size - size) { "compact-u16 output range out of bounds" }
+        var remaining = len
+        for (i in 0 until size) {
+            val continuation = if (i + 1 < size) 0x80 else 0
+            destination[offset + i] = ((remaining and 0x7f) or continuation).toByte()
+            remaining = remaining ushr 7
         }
-        return pos - offset
+        return size
     }
 
-    fun decodeLen(bytes: ByteArray): Pair<Int, Int> = decodeLen(bytes, 0)
+    fun decodeLen(bytes: ByteArray): Pair<Int, Int> = decodeLen(bytes, 0, bytes.size)
 
-    /**
-     * Decode a ShortVec length starting at the given offset.
-     *
-     * @param bytes The byte array
-     * @param offset The offset to start decoding from
-     * @return Pair of (decoded length, number of bytes consumed)
-     */
-    fun decodeLen(bytes: ByteArray, offset: Int): Pair<Int, Int> {
-        var len = 0
-        var size = 0
-        var pos = offset
-        while (pos < bytes.size) {
-            size++
-            val elem = bytes[pos].toInt() and 0xFF
-            pos++
-            len = len or ((elem and 0x7F) shl ((size - 1) * 7))
-            if ((elem and 0x80) == 0) {
-                break
+    fun decodeLen(bytes: ByteArray, offset: Int): Pair<Int, Int> =
+        decodeLen(bytes, offset, bytes.size)
+
+    /** Read within an exclusive end offset, never into the following field. */
+    fun decodeLen(bytes: ByteArray, offset: Int, endOffset: Int): Pair<Int, Int> {
+        require(offset >= 0 && endOffset in offset..bytes.size) { "compact-u16 input range out of bounds" }
+        var value = 0
+        for (i in 0 until MAX_BYTES) {
+            require(i < endOffset - offset) { "Truncated compact-u16 at offset $offset" }
+            val octet = bytes[offset + i].toInt() and 0xff
+            if (i == 2) require(octet <= 3) { "compact-u16 overflow at offset $offset" }
+            value = value or ((octet and 0x7f) shl (7 * i))
+            if (octet and 0x80 == 0) {
+                require(i == 0 || octet != 0) { "Noncanonical compact-u16 at offset $offset" }
+                return value to (i + 1)
             }
         }
-        return Pair(len, size)
+        throw IllegalArgumentException("Overlong compact-u16 at offset $offset")
     }
 }

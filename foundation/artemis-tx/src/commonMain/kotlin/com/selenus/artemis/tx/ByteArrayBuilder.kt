@@ -89,7 +89,7 @@ class ByteArrayBuilder(initialCapacity: Int = 256) {
      * the backing buffer.
      */
     fun writeShortVec(value: Int): ByteArrayBuilder {
-        ensureCapacity(size + ShortVec.MAX_BYTES)
+        ensureCapacity(size + ShortVec.encodedSize(value))
         size += ShortVec.encodeLenInto(value, buffer, size)
         return this
     }
