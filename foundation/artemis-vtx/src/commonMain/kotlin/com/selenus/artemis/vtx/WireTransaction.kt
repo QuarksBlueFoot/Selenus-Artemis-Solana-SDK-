@@ -136,6 +136,21 @@ sealed class WireTransaction {
 
   val fitsSizeLimit: Boolean get() = serializedSize <= version.maxTransactionSize
 
+  /**
+   * Replace every signature slot in native signer order. A null entry becomes
+   * an empty slot. This copies each supplied signature once and retains the
+   * compiled message. It does not attest that a historical signature verifies.
+   */
+  fun withSignatureSlots(slots: List<ByteArray?>): WireTransaction {
+    require(slots.size == header.numRequiredSignatures) { "Signature slots must match the message header" }
+    return withOwnedSignatureSlots(slots.map { signature ->
+      if (signature == null) ByteArray(SIGNATURE_LENGTH) else {
+        require(signature.size == SIGNATURE_LENGTH) { "Signature must be 64 bytes" }
+        signature.copyOf()
+      }
+    })
+  }
+
   /** Internal fast path: the caller owns a complete, validated set of slots. */
   internal fun withOwnedSignatureSlots(slots: List<ByteArray>): WireTransaction {
     require(slots.size == header.numRequiredSignatures && slots.all { it.size == SIGNATURE_LENGTH })

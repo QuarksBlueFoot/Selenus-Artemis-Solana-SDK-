@@ -295,104 +295,71 @@
   L60  val lower = msg.lowercase()
 
 ## commonMain/kotlin/org/sol4k/Transaction.kt (package org.sol4k)
-  L25  class TransactionMessage internal constructor(
-  L26  val feePayer: PublicKey,
-  L27  val recentBlockhash: String,
-  L28  val instructions: List<Instruction>,
-  L29  val addressLookupTableAccounts: List<AddressLookupTableAccount>
-  L36  fun withNewBlockhash(newBlockhash: String): TransactionMessage = TransactionMessage(
-  L48  fun toBuilder(): Builder = Builder()
-  L59  fun serialize(): ByteArray {
-  L60  val artemisTx = toArtemisTransaction()
-  L66  val tx = ArtemisTransaction(
-  L75  class Builder {
-  L82  fun setFeePayer(feePayer: PublicKey): Builder = apply { this.feePayer = feePayer }
-  L83  fun setRecentBlockhash(blockhash: String): Builder = apply { this.recentBlockhash = blockhash }
-  L84  fun addInstruction(instruction: Instruction): Builder = apply { instructions.add(instruction) }
-  L85  fun addAddressLookupTableAccount(account: AddressLookupTableAccount): Builder =
-  L88  fun build(): TransactionMessage = TransactionMessage(
-  L103  fun newMessage(
-  L118  fun newMessage(
-  L139  fun deserialize(serialized: ByteArray): TransactionMessage {
-  L140  var offset = 0
-  L141  val numRequired = readByte(serialized, offset).also { offset++ }
-  L142  val numReadonlySigned = readByte(serialized, offset).also { offset++ }
-  L143  val numReadonlyUnsigned = readByte(serialized, offset).also { offset++ }
-  L144  val (numAccounts, accountLenBytes) = shortVecDecode(serialized, offset)
-  L149  val accountKeys = ArrayList<PublicKey>(numAccounts)
-  L154  val blockhashBytes = serialized.copyOfRange(offset, offset + 32)
-  L156  val recentBlockhash = com.selenus.artemis.runtime.Base58.encode(blockhashBytes)
-  L157  val (numInstructions, ixLenBytes) = shortVecDecode(serialized, offset)
-  L160  val writableSignedCount = numRequired - numReadonlySigned
-  L161  val writableUnsignedCount = numAccounts - numRequired - numReadonlyUnsigned
-  L163  fun metaForIndex(index: Int): AccountMeta {
-  L164  val isSigner = index < numRequired
-  L165  val isWritable = when {
-  L174  val instructions = ArrayList<Instruction>(numInstructions)
-  L177  val programIdIndex = serialized[offset++].toInt() and 0xFF
-  L178  val (numKeys, keyLenBytes) = shortVecDecode(serialized, offset)
-  L181  val keys = ArrayList<AccountMeta>(numKeys)
-  L183  val accIdx = serialized[offset++].toInt() and 0xFF
-  L186  val (dataLen, dataLenBytes) = shortVecDecode(serialized, offset)
-  L189  val data = serialized.copyOfRange(offset, offset + dataLen)
-  L214  var value = 0
-  L215  var shift = 0
-  L216  var read = 0
-  L221  val byte = bytes[offset + read].toInt() and 0xFF
-  L240  class Transaction private constructor(
-  L241  val message: TransactionMessage,
-  L268  val signatures: MutableList<String> get() = _signatures
-  L271  fun sign(keypair: Keypair) {
-  L272  val compiled = message.toArtemisTransaction().compileMessage().serialize()
-  L273  val sig = keypair.sign(compiled)
-  L278  fun addSignature(signature: String) {
-  L283  fun serialize(): ByteArray {
-  L284  val messageBytes = message.serialize()
-  L285  val sigCountBytes = shortVecEncode(_signatures.size)
-  L286  val sigsBytes = ByteArray(_signatures.size * 64)
-  L288  val raw = com.selenus.artemis.runtime.Base58.decode(sig)
-  L301  fun from(encodedTransaction: String): Transaction {
-  L302  val bytes = com.selenus.artemis.runtime.PlatformBase64.decode(encodedTransaction)
-  L304  var offset = 0
-  L305  val (sigCount, sigLenBytes) = TransactionMessage.decodeShortVec(bytes, offset)
-  L310  val sigs = mutableListOf<String>()
-  L312  val raw = bytes.copyOfRange(offset, offset + 64)
-  L316  val messageBytes = bytes.copyOfRange(offset, bytes.size)
-  L317  val message = TransactionMessage.deserialize(messageBytes)
-  L330  val first = bytes[0].toInt() and 0xFF
-  L344  class VersionedTransaction private constructor(
-  L345  val message: TransactionMessage,
-  L351  val signatures: MutableList<String?> get() = _signatures
-  L353  fun sign(keypair: Keypair) {
-  L354  val compiled = message.toArtemisTransaction().compileMessage().serialize()
-  L355  val sig = keypair.sign(compiled)
-  L364  fun addSignature(signature: String) {
-  L372  fun serialize(): ByteArray {
-  L373  val messageBytes = message.serialize()
-  L374  val filled = _signatures.map { it ?: "" }
-  L375  val sigCountBytes = shortVecEncode(filled.size)
-  L376  val sigsBytes = ByteArray(filled.size * 64)
-  L379  val raw = com.selenus.artemis.runtime.Base58.decode(sig)
-  L396  fun calculateFee(lamportsPerSignature: Int): java.math.BigDecimal {
-  L397  val sigs = _signatures.size.coerceAtLeast(1)
-  L403  fun from(encodedTransaction: String): VersionedTransaction {
-  L404  val bytes = com.selenus.artemis.runtime.PlatformBase64.decode(encodedTransaction)
-  L406  var offset = 0
-  L407  val (sigCount, sigLenBytes) = TransactionMessage.decodeShortVec(bytes, offset)
-  L412  val sigs = mutableListOf<String?>()
-  L414  val raw = bytes.copyOfRange(offset, offset + 64)
-  L415  val isEmpty = raw.all { it == 0.toByte() }
-  L419  val messageBytes = bytes.copyOfRange(offset, bytes.size)
-  L433  data class AddressLookupTableAccount(
-  L434  val address: PublicKey,
-  L435  val addresses: List<PublicKey>
-  L440  val out = mutableListOf<Byte>()
-  L441  var v = value
-  L443  var elem = v and 0x7F
-  L457  var value = 0
-  L458  var shift = 0
-  L459  var read = 0
-  L464  val byte = bytes[offset + read].toInt() and 0xFF
+  L20  class TransactionMessage private constructor(
+  L37  val version: TransactionVersion get() = compiled.version
+  L38  val feePayer: PublicKey get() = PublicKey(compiled.feePayer.bytes.copyOf())
+  L39  val recentBlockhash: String get() = compiled.recentBlockhash
+  L40  val addressLookupTableAccounts: List<AddressLookupTableAccount> get() = snapshotTables(tables)
+  L43  val instructions: List<Instruction> get() {
+  L44  val keys = resolvedKeys()
+  L45  val header = compiled.header
+  L46  val staticCount = compiled.staticAccountKeys.size
+  L47  val loadedWritable = compiled.addressTableLookups.sumOf { it.writableIndexes.size }
+  L52  val i = encoded.toInt() and 255
+  L53  val writable = when {
+  L72  fun withResolvedLookupTables(addressLookupTableAccounts: List<AddressLookupTableAccount>): TransactionMessage {
+  L75  val keys = it.resolvedKeys()
+  L81  fun withNewBlockhash(newBlockhash: String): TransactionMessage {
+  L82  val next = when (compiled) {
+  L91  fun toBuilder(): Builder {
+  L98  fun serialize(): ByteArray = compiled.messageBytes.copyOf()
+  L101  fun asArtemisWire(): WireTransaction = WireTransaction.fromMessage(compiled.messageBytes)
+  L106  val index = compiled.signerKeys.indexOf(keypair.publicKey.toArtemis())
+  L108  val sig = keypair.sign(serialize())
+  L115  val raw = WireBase58.decode(signature)
+  L117  val index = compiled.signerKeys.indexOfFirst { it.verify(raw, compiled.messageBytes) }
+  L127  class Builder {
+  L134  fun setFeePayer(feePayer: PublicKey): Builder = apply { this.feePayer = feePayer }
+  L135  fun setRecentBlockhash(blockhash: String): Builder = apply { recentBlockhash = blockhash }
+  L136  fun setVersion(version: TransactionVersion): Builder = apply {
+  L140  fun addInstruction(instruction: Instruction): Builder = apply { instructions.add(instruction) }
+  L141  fun addAddressLookupTableAccount(account: AddressLookupTableAccount): Builder = apply { tables.add(account) }
+  L143  fun build(): TransactionMessage = TransactionMessage(
+  L152  fun newMessage(feePayer: PublicKey, recentBlockhash: String, instruction: Instruction,
+  L159  fun newMessage(feePayer: PublicKey, recentBlockhash: String, instructions: List<Instruction>,
+  L167  fun newV1Message(feePayer: PublicKey, recentBlockhash: String, instructions: List<Instruction>,
+  L169  val message = V1MessageCompiler.compile(feePayer.toArtemis(), recentBlockhash,
+  L175  fun deserialize(serialized: ByteArray): TransactionMessage =
+  L182  val payer = feePayer.toArtemis()
+  L183  val native = instructions.map { it.toArtemis() }
+  L184  val bytes = when (version) {
+  L190  val keyOnly = object : Signer {
+  L208  val header = wire.header
+  L209  val static = wire.staticAccountKeys
+  L210  val maxSigners = if (wire.version.signaturesFirst) 127 else 255
+  L215  val count = static.size + wire.addressTableLookups.sumOf { it.writableIndexes.size + it.readonlyIndexes.size }
+  L227  class Transaction private constructor(
+  L228  val message: TransactionMessage,
+  L245  val signatures: MutableList<String> get() = _signatures
+  L247  fun sign(keypair: Keypair) {
+  L248  val (index, signature) = message.signSlot(keypair)
+  L252  fun addSignature(signature: String) { _signatures[message.matchSlot(signature)] = signature }
+  L254  fun serialize(): ByteArray = message.assemble(_signatures)
+  L258  fun from(encodedTransaction: String): Transaction {
+  L259  val bytes = PlatformBase64.decode(encodedTransaction)
+  L260  val version = TransactionVersion.detect(bytes)
+  L264  val wire = WireTransaction.decode(bytes)
+  L272  class VersionedTransaction private constructor(
+  L273  val message: TransactionMessage,
+  L278  val signatures: MutableList<String?> get() = _signatures
+  L280  fun sign(keypair: Keypair) {
+  L281  val (index, signature) = message.signSlot(keypair)
+  L285  fun addSignature(signature: String) { _signatures[message.matchSlot(signature)] = signature }
+  L287  fun serialize(): ByteArray = message.assemble(_signatures)
+  L290  fun calculateFee(lamportsPerSignature: Int): java.math.BigDecimal =
+  L295  fun from(encodedTransaction: String): VersionedTransaction {
+  L296  val wire = WireTransaction.decodeBase64(encodedTransaction)
+  L305  data class AddressLookupTableAccount(val address: PublicKey, val addresses: List<PublicKey>)
 
 ## commonMain/kotlin/org/sol4k/api/ApiTypes.kt (package org.sol4k.api)
   L26  typealias Commitment = org.sol4k.Commitment
@@ -569,9 +536,27 @@
   L138  val before = transport.calls
 
 ## jvmTest/kotlin/org/sol4k/TransactionVersionGuardTest.kt (package org.sol4k)
-  L14  class TransactionVersionGuardTest {
-  L17  val bytes = ByteArray(236)
-  L24  fun `Transaction from names the version it cannot read`() {
-  L25  val error = assertThrows(IllegalArgumentException::class.java) { Transaction.from(v1Bytes()) }
-  L30  fun `VersionedTransaction from names the version it cannot read`() {
-  L31  val error = assertThrows(IllegalArgumentException::class.java) { VersionedTransaction.from(v1Bytes()) }
+  L16  class TransactionVersionGuardTest {
+  L25  fun legacyRoundTripKeepsUnusedAccountsSignersAndProgramPrivileges() {
+  L26  val native = Message(
+  L33  val wire = WireTransaction.unsigned(native).signedBy(listOf(payer.asArtemis(), cosigner.asArtemis()))
+  L34  val original = wire.serialize()
+  L35  val restored = Transaction.from(PlatformBase64.encode(original))
+  L38  val projection = restored.message.instructions.single()
+  L41  val changed = restored.message.withNewBlockhash(PublicKey(ByteArray(32) { 8 }).toBase58()).asArtemisWire()
+  L47  fun versionedFactoryAndNativeV1UseCorrectEnvelopesAndSignerSlots() {
+  L48  val messages = listOf(
+  L54  val tx = VersionedTransaction(message)
+  L58  val wire = WireTransaction.decode(tx.serialize())
+  L66  fun nativeDecoderRejectsMalformedEnvelopes() {
+  L67  val message = TransactionMessage.newMessage(payer.publicKey, lifetime, instructions)
+  L68  val bytes = VersionedTransaction(message).serialize()
+  L70  val wrongVersion = bytes.copyOf().also { it[1 + 2 * 64] = 0x82.toByte() }
+  L72  val nonCanonical = byteArrayOf(0x82.toByte(), 0) + bytes.copyOfRange(1, bytes.size)
+  L77  fun lookupBackedV0RequiresResolvedAddressesOnlyForEditableProjection() {
+  L78  val first = PublicKey(ByteArray(32) { 10 })
+  L79  val second = PublicKey(ByteArray(32) { 11 })
+  L80  val table = AddressLookupTableAccount(PublicKey(ByteArray(32) { 12 }), listOf(first, second))
+  L81  val ix = BaseInstruction(program, listOf(AccountMeta.writable(first), AccountMeta.readonly(second)), byteArrayOf(8))
+  L82  val message = TransactionMessage.newMessage(payer.publicKey, lifetime, ix, listOf(table))
+  L83  val restored = TransactionMessage.deserialize(message.serialize())
