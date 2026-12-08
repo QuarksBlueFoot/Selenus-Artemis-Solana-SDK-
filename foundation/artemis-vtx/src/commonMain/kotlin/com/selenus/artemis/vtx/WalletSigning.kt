@@ -10,10 +10,8 @@ import com.selenus.artemis.runtime.Signer
  * Signers disagree on what they take and what they give back. MWA wallets
  * take a whole transaction and return it signed. Seed Vault and most key
  * stores sign exactly the bytes they are given and return a bare 64-byte
- * signature. Some wallets add instructions before signing. The functions
- * here accept all of these and check the result, so a signature over the
- * wrong bytes is caught here with a clear message rather than rejected by
- * the cluster later as a bare `SignatureFailure`.
+ * signature. Signatures are checked against the message they cover.
+ * A changed message is rejected unless the caller explicitly validates it.
  *
  * ```kotlin
  * // Signer side: sign what the message requires, whatever the format.
@@ -50,9 +48,9 @@ object WalletSigning {
    * Accepted responses:
    * - The transaction with the same message, signed. Its signatures are
    *   taken; slots it left empty keep what [unsigned] had.
-   * - A transaction with a different message: the signer changed the
-   *   transaction, as some wallets do to add a fee or an assertion. It is
-   *   returned as the signer sent it.
+   * A different message is rejected. Use the explicit validation overload
+   * when an application authorizes a wallet to modify the message.
+   *
    * - A bare 64-byte signature over the message by one of the required
    *   signers. Each required signer is tried, unfilled slots first.
    *
@@ -62,8 +60,26 @@ object WalletSigning {
    * @throws IllegalStateException when the response is none of the above or
    *   carries a signature that does not verify.
    */
-  fun accept(unsigned: WireTransaction, response: ByteArray): WireTransaction {
-    if (response.size == WireTransaction.SIGNATURE_LENGTH) return acceptSignature(unsigned, response)
+  fun accept(unsigned: WireTransaction, response: ByteArray): WireTransaction =
+    accept(unsigned, response) { _, _ -> false }
+
+  /**
+   * Accept a changed message only after [validateChange] approves the exact
+   * returned transaction. The validator must check instructions, accounts,
+   * fees, signers and lifetime against application policy. Valid signatures
+   * alone do not authorize changes. Existing signatures are never copied
+   * from a different message.
+   */
+  fun accept(
+    unsigned: WireTransaction,
+    response: ByteArray,
+    validateChange: (original: WireTransaction, returned: WireTransaction) -> Boolean
+  ): WireTransaction {
+    if (response.size == WireTransaction.SIGNATURE_LENGTH) {
+      val merged = acceptSignature(unsigned, response)
+      requireValidSignatures(merged, "the signed transaction")
+      return merged
+    }
 
     val returned = transactionOrNull(response)
       ?: throw IllegalStateException(
@@ -71,6 +87,9 @@ object WalletSigning {
       )
     if (!returned.messageBytes.contentEquals(unsigned.messageBytes)) {
       requireValidSignatures(returned, "the transaction the signer returned")
+      if (!validateChange(unsigned, returned)) {
+        throw WalletMessageChangedException()
+      }
       return returned
     }
 
@@ -123,3 +142,6 @@ object WalletSigning {
     }
   }
 }
+
+/** A signer returned a message that the application did not authorize. */
+class WalletMessageChangedException : IllegalStateException("Signer changed the transaction message without authorization")

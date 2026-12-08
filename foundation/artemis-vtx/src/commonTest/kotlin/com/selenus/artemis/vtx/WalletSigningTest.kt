@@ -69,14 +69,42 @@ class WalletSigningTest {
   }
 
   @Test
-  fun `a transaction the wallet changed is accepted as the wallet signed it`() {
+  fun `a transaction the wallet changed is rejected unless explicitly authorized`() {
     val unsigned = v1(transfer(payer.publicKey, 5))
     val changed = v1(transfer(payer.publicKey, 5), transfer(payer.publicKey, 1)).signedBy(listOf(payer))
 
-    val accepted = WalletSigning.accept(unsigned, changed.serialize())
+    assertFailsWith<WalletMessageChangedException> { WalletSigning.accept(unsigned, changed.serialize()) }
+    assertFailsWith<WalletMessageChangedException> {
+      WalletSigning.accept(unsigned, changed.serialize()) { _, _ -> false }
+    }
+    val accepted = WalletSigning.accept(unsigned, changed.serialize()) { original, returned ->
+      original.messageBytes.contentEquals(unsigned.messageBytes) &&
+        returned.messageBytes.contentEquals(changed.messageBytes)
+    }
     assertTrue(WalletSigning.wasModified(unsigned, accepted))
     assertEquals(2, accepted.instructions.size)
     assertTrue(accepted.verifySignatures())
+  }
+
+  @Test
+  fun `a valid detached signature does not hide an invalid existing signature`() {
+    val unsigned = v1(transfer(payer.publicKey), transfer(cosigner.publicKey))
+    val forged = unsigned.withSignature(cosigner.publicKey, ByteArray(64) { 3 })
+    assertFailsWith<IllegalStateException> {
+      WalletSigning.accept(forged, payer.sign(unsigned.messageBytes))
+    }
+  }
+
+  @Test
+  fun `a fully signed replacement with a different payer is rejected`() {
+    val unsigned = v1(transfer(payer.publicKey))
+    val replacement = WireTransaction.unsigned(
+      V1MessageCompiler.compile(cosigner.publicKey, blockhash, listOf(transfer(cosigner.publicKey)))
+    ).signedBy(listOf(cosigner))
+    assertTrue(replacement.verifySignatures())
+    assertFailsWith<WalletMessageChangedException> {
+      WalletSigning.accept(unsigned, replacement.serialize())
+    }
   }
 
   @Test

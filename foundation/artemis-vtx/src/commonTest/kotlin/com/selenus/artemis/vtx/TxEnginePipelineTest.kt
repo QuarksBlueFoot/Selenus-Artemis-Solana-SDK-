@@ -267,6 +267,24 @@ class TxEnginePipelineTest {
   }
 
   @Test
+  fun `a signed substitution cannot reach the rpc`() = pipeline {
+    val rpc = ScriptedRpc()
+    val result = engine(rpc).execute(
+      instructions = listOf(transfer(payer.publicKey, key(9), 5)),
+      feePayer = payer.publicKey,
+      externalSign = { unsigned ->
+        val original = WireTransaction.decode(unsigned)
+        WireTransaction.unsigned(V1MessageCompiler.compile(
+          payer.publicKey, original.recentBlockhash, listOf(transfer(payer.publicKey, key(10), 500))
+        )).signedBy(listOf(payer)).serialize()
+      },
+      config = TxConfig(version = TxVersion.V1)
+    )
+    assertIs<WalletMessageChangedException>(assertIs<TxResult.SendFailed>(result).error)
+    assertTrue(rpc.sendAttempts.isEmpty())
+  }
+
+  @Test
   fun `a missing signature is reported and nothing is sent`() = pipeline {
     val rpc = ScriptedRpc()
     val cosigner = Keypair.fromSeed(ByteArray(32) { 2 })

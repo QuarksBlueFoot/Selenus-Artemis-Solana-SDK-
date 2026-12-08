@@ -880,15 +880,7 @@ internal class TxPipeline(private val engine: TxEngine) {
             // signature; either way every signature in it is verified here,
             // so one made over the wrong bytes fails now and clearly.
             val returned = ctx.externalSign.invoke(unsigned.serialize())
-            val accepted = WalletSigning.accept(unsigned, returned)
-            if (WalletSigning.wasModified(unsigned, accepted) &&
-                accepted.recentBlockhash != unsigned.recentBlockhash
-            ) {
-                // The wallet changed the lifetime; the height tracked for
-                // the original blockhash no longer applies.
-                ctx.lastValidBlockHeight = null
-            }
-            accepted
+            WalletSigning.accept(unsigned, returned)
         } else {
             unsigned.signedBy(ctx.signers)
         }
