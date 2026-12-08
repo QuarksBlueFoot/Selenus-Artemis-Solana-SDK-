@@ -8,8 +8,8 @@ import com.selenus.artemis.tx.Instruction
  *
  * A plan describes intent: these steps in order, these in any order, these
  * together or not at all, and this much data written in pieces.
- * [TransactionPlanner] turns it into the fewest transactions that fit the
- * chosen format, and [TxEngine.execute] runs the result.
+ * [TransactionPlanner] packs it into transactions that fit the chosen
+ * format, and [TxEngine.execute] runs the result.
  *
  * ```kotlin
  * val plan = InstructionPlan.sequence(
@@ -39,8 +39,10 @@ sealed class InstructionPlan {
   /**
    * [totalLength] units of data written in pieces, in order, as large as
    * each transaction allows. [build] makes the instruction for the piece
-   * that starts at `offset` and covers `length` units; its size has to grow
-   * with `length`. Typical use is writing a buffer or account in chunks.
+   * that starts at `offset` and covers `length` units. The builder must be
+   * deterministic, with fit monotonic in length for each offset and open
+   * transaction; it may be called for probes that are not selected.
+   * Typical use is writing a buffer or account in chunks.
    */
   class Packed(val totalLength: Int, val build: (offset: Int, length: Int) -> Instruction) : InstructionPlan() {
     init {

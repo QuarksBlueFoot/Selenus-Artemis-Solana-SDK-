@@ -5,7 +5,7 @@ import com.selenus.artemis.tx.Instruction
 import com.selenus.artemis.tx.TransactionVersion
 
 /**
- * Splits an [InstructionPlan] into the fewest transactions that fit.
+ * Packs an [InstructionPlan] into transactions that fit the active constraints.
  *
  * Candidates use the execution compiler's structural footprint without
  * serializing intermediate messages. The same configured protocol limits,
@@ -14,7 +14,8 @@ import com.selenus.artemis.tx.TransactionVersion
  * Packing is greedy and keeps order: an instruction joins the open
  * transaction when it fits there and starts the next one when it does
  * not. Atomic groups are never split. Parallel branches small enough to
- * share a transaction are packed together, first fit.
+ * share a transaction are packed by marginal wire cost, favoring reuse of
+ * account and signer slots. The packing is heuristic, not globally optimal.
  *
  * Planning sees bytes and accounts, not compute: what an instruction costs
  * is only known once it runs. The engine simulates every transaction before
@@ -112,8 +113,8 @@ class TransactionPlanner internal constructor(
         is InstructionPlan.Parallel -> {
           // Joins the open transaction whole when it fits; otherwise it is
           // planned on its own and everything after it waits for all of it.
-          val all = flatten(plan)
-          if (fits(open + all)) {
+          val all = flattenOrNull(plan)
+          if (all != null && fits(open + all)) {
             open.addAll(all)
           } else {
             close()
@@ -123,14 +124,14 @@ class TransactionPlanner internal constructor(
         is InstructionPlan.Packed -> {
           var offset = 0
           while (offset < plan.totalLength) {
-            val length = largestChunk(open, plan, offset)
-            if (length == 0) {
+            val chunk = largestChunk(open, plan, offset)
+            if (chunk == null) {
               if (open.isEmpty()) throw tooLarge("The smallest piece of a packed plan")
               close()
               continue
             }
-            open.add(plan.build(offset, length))
-            offset += length
+            open.add(chunk.instruction)
+            offset += chunk.length
           }
         }
       }
@@ -141,59 +142,112 @@ class TransactionPlanner internal constructor(
     return TransactionPlan.Sequential(steps)
   }
 
-  /** Longest piece of [plan] from [offset] that still fits after [open]. */
-  private fun largestChunk(open: List<Instruction>, plan: InstructionPlan.Packed, offset: Int): Int {
-    val remaining = plan.totalLength - offset
-    if (fits(open + plan.build(offset, remaining))) return remaining
-    var low = 0
-    var high = remaining
-    while (low + 1 < high) {
-      val mid = (low + high) / 2
-      if (fits(open + plan.build(offset, mid))) low = mid else high = mid
-    }
-    return low
-  }
-
-  // ── Parallel ────────────────────────────────────────────────────────────
+  private data class Chunk(val length: Int, val instruction: Instruction)
 
   /**
-   * Branches that fit in one transaction are packed together first fit;
-   * the rest are planned as sequences of their own. All of them may be
-   * sent at the same time.
+   * Exponential probing finds a failing upper bound without first building
+   * the entire remaining payload. Binary refinement retains the winning
+   * instruction rather than constructing it again. Requires monotonic fit
+   * as specified by Packed's builder contract.
    */
-  private fun planParallel(plan: InstructionPlan.Parallel): TransactionPlan {
-    val bins = ArrayList<MutableList<Instruction>>()
-    val branches = ArrayList<TransactionPlan>()
-
-    for (branch in plan.plans) {
-      if (branch is InstructionPlan.Parallel) {
-        // Nested parallel plans are the same as one flat parallel plan.
-        when (val nested = planParallel(branch)) {
-          is TransactionPlan.Parallel -> branches.addAll(nested.plans)
-          else -> branches.add(nested)
-        }
-        continue
+  private fun largestChunk(open: List<Instruction>, plan: InstructionPlan.Packed, offset: Int): Chunk? {
+    val remaining = plan.totalLength - offset
+    var best: Chunk? = null
+    var probe = 1
+    var high: Int
+    while (true) {
+      val candidate = plan.build(offset, probe)
+      if (!fits(open + candidate)) {
+        high = probe
+        break
       }
-      val unit = if (branch is InstructionPlan.Packed) null else flatten(branch)
-      if (unit != null && fits(unit)) {
-        val bin = bins.firstOrNull { fits(it + unit) }
-        if (bin != null) bin.addAll(unit) else bins.add(unit.toMutableList())
+      best = Chunk(probe, candidate)
+      if (probe == remaining) return best
+      probe = minOf(remaining.toLong(), probe.toLong() * 2).toInt()
+    }
+    var low = best?.length ?: 0
+    while (high - low > 1) {
+      val mid = low + (high - low) / 2
+      val candidate = plan.build(offset, mid)
+      if (fits(open + candidate)) {
+        low = mid
+        best = Chunk(mid, candidate)
       } else {
-        branches.add(planSequence(listOf(branch)))
+        high = mid
       }
     }
-    return TransactionPlan.Parallel(bins.map { TransactionPlan.Single(it) } + branches)
+    return best
   }
 
-  // ── Helpers ─────────────────────────────────────────────────────────────
+  private class Bin(
+    val instructions: MutableList<Instruction>,
+    var footprint: TransactionFootprint
+  )
 
-  private fun flatten(plan: InstructionPlan): List<Instruction> = when (plan) {
-    is InstructionPlan.Single -> listOf(plan.instruction)
-    is InstructionPlan.Sequential -> plan.plans.flatMap(::flatten)
-    is InstructionPlan.Parallel -> plan.plans.flatMap(::flatten)
-    is InstructionPlan.Packed -> throw IllegalArgumentException(
+  /**
+   * Choose the feasible bin with the smallest additional wire size. Account
+   * reuse is reflected in the compiler's exact footprint, including signature
+   * slots, lookup tables and transaction configuration. Ties prefer fewer
+   * additional accounts, then the earlier bin for deterministic output.
+   */
+  private fun planParallel(plan: InstructionPlan.Parallel): TransactionPlan {
+    val bins = ArrayList<Bin>()
+    val branches = ArrayList<TransactionPlan>()
+
+    fun visit(branch: InstructionPlan) {
+      if (branch is InstructionPlan.Parallel) {
+        branch.plans.forEach(::visit)
+        return
+      }
+      val unit = flattenOrNull(branch)
+      if (unit != null && unit.isEmpty()) return
+      val own = unit?.let(::footprint)
+      if (unit == null || own == null) {
+        branches.add(planSequence(listOf(branch)))
+        return
+      }
+      var chosen: Bin? = null
+      var chosenFootprint: TransactionFootprint? = null
+      var bestBytes = Int.MAX_VALUE
+      var bestAccounts = Int.MAX_VALUE
+      for (bin in bins) {
+        val combined = footprint(bin.instructions + unit) ?: continue
+        val extraBytes = combined.serializedBytes - bin.footprint.serializedBytes
+        val extraAccounts = combined.accounts - bin.footprint.accounts
+        if (extraBytes < bestBytes || (extraBytes == bestBytes && extraAccounts < bestAccounts)) {
+          chosen = bin
+          chosenFootprint = combined
+          bestBytes = extraBytes
+          bestAccounts = extraAccounts
+        }
+      }
+      if (chosen == null) {
+        bins.add(Bin(unit.toMutableList(), own))
+      } else {
+        chosen.instructions.addAll(unit)
+        chosen.footprint = checkNotNull(chosenFootprint)
+      }
+    }
+
+    plan.plans.forEach(::visit)
+    return TransactionPlan.Parallel(bins.map { TransactionPlan.Single(it.instructions.toList()) } + branches)
+  }
+
+  private fun flatten(plan: InstructionPlan): List<Instruction> =
+    requireNotNull(flattenOrNull(plan)) {
       "A packed plan cannot be part of an atomic group; its size is only known when it is split"
-    )
+    }
+
+  /** Packed descendants require their own planning pass, including inside parallel branches. */
+  private fun flattenOrNull(plan: InstructionPlan): List<Instruction>? {
+    val result = ArrayList<Instruction>()
+    fun append(node: InstructionPlan): Boolean = when (node) {
+      is InstructionPlan.Single -> { result.add(node.instruction); true }
+      is InstructionPlan.Sequential -> node.plans.all(::append)
+      is InstructionPlan.Parallel -> node.plans.all(::append)
+      is InstructionPlan.Packed -> false
+    }
+    return if (append(plan)) result else null
   }
 
   private fun tooLarge(what: String): IllegalArgumentException {

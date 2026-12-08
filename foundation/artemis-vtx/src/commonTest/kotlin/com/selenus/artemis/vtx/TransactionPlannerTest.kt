@@ -154,6 +154,58 @@ class TransactionPlannerTest {
     assertEquals(1, plan.transactionCount)
   }
 
+  @Test
+  fun `parallel packing prefers the bin with shared accounts`() {
+    val p = engine.planner(payer.publicKey, TxConfig(version = TxVersion.V1), maxTransactionSize = 1600)
+    val left = Instruction(WRITER, (10..19).map { AccountMeta.readOnly(key(it)) }, ByteArray(800))
+    val right = Instruction(WRITER, (30..39).map { AccountMeta.readOnly(key(it)) }, ByteArray(800))
+    val shared = Instruction(WRITER, (30..34).map { AccountMeta.readOnly(key(it)) }, byteArrayOf(1))
+    assertTrue(p.fits(listOf(left, shared)))
+    assertTrue(p.fits(listOf(right, shared)))
+    assertTrue(!p.fits(listOf(left, right)))
+    val plan = p.plan(InstructionPlan.parallel(listOf(left, right, shared)))
+    assertEquals(listOf(listOf(left), listOf(right, shared)), plan.transactions())
+  }
+
+  @Test
+  fun `packed probes do not allocate the entire remaining payload`() {
+    var largest = 0
+    val total = 100_000
+    val packed = InstructionPlan.packed(total) { offset, length ->
+      largest = maxOf(largest, length)
+      check(length <= 8192) { "probe exceeded twice the active packet size" }
+      write(offset, length)
+    }
+    val p = planner(TxVersion.V1)
+    val plan = p.plan(packed)
+    assertTrue(largest <= 8192)
+    val pieces = plan.transactions().flatten().map(::decodeWrite)
+    assertEquals(total, pieces.sumOf { it.second })
+    var next = 0
+    for ((offset, length) in pieces) {
+      assertEquals(next, offset)
+      next += length
+    }
+  }
+
+  @Test
+  fun `nested packed branches preserve the enclosing sequence`() {
+    val packed = InstructionPlan.packed(9000) { offset, length -> write(offset, length) }
+    val before = transfer(9)
+    val after = transfer(10)
+    val plan = planner(TxVersion.V1).plan(InstructionPlan.sequence(
+      InstructionPlan.single(before),
+      InstructionPlan.parallel(InstructionPlan.sequence(packed, InstructionPlan.single(after))),
+      InstructionPlan.single(transfer(11))
+    ))
+    val instructions = plan.transactions().flatten()
+    assertEquals(before, instructions.first())
+    val writes = instructions.filter { it.programId == WRITER }.map(::decodeWrite)
+    assertEquals(9000, writes.sumOf { it.second })
+    assertTrue(instructions.indexOf(after) > instructions.indexOfLast { it.programId == WRITER })
+    assertEquals(transfer(11).programId, instructions.last().programId)
+  }
+
   // ── Running a plan ──────────────────────────────────────────────────────
 
   @Test
