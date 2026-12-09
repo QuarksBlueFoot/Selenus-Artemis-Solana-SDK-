@@ -56,6 +56,71 @@ open class RpcApi(private val client: RpcClient) {
     return readRpcU64(result["value"], "lamports")
   }
 
+  /** Unsigned balance with a locally checked provider-reported evaluation slot. */
+  suspend fun getBalanceUnsignedWithContext(
+    pubkeyBase58: String,
+    options: RpcReadOptions = RpcReadOptions()
+  ): RpcContextValue<ULong> =
+    contextualRead("getBalance", JsonPrimitive(pubkeyBase58), options, null) {
+      readRpcU64(it["value"], "lamports")
+    }
+
+  /** Full account bytes and metadata; an absent account retains its evaluation context. */
+  suspend fun getAccountInfoUnsignedWithContext(
+    pubkeyBase58: String,
+    options: RpcReadOptions = RpcReadOptions()
+  ): RpcContextValue<UnsignedAccountInfo?> =
+    contextualRead("getAccountInfo", JsonPrimitive(pubkeyBase58), options, "base64",
+      UnsignedAccountInfo::fromJson)
+
+  /** One snapshot response, in input order. Does not silently split across slots. */
+  suspend fun getMultipleAccountsUnsignedWithContext(
+    pubkeys: List<String>,
+    options: RpcReadOptions = RpcReadOptions()
+  ): RpcContextValue<List<UnsignedAccountInfo?>> {
+    require(pubkeys.size in 1..100) { "Contextual account batch requires 1 to 100 addresses" }
+    return contextualRead("getMultipleAccounts", JsonArray(pubkeys.map { JsonPrimitive(it) }),
+      options, "base64") { decodeUnsignedAccounts(it, pubkeys.size) }
+  }
+
+  private suspend fun <T> contextualRead(
+    method: String,
+    input: JsonElement,
+    options: RpcReadOptions,
+    encoding: String?,
+    decode: (JsonObject) -> T
+  ): RpcContextValue<T> {
+    val params = buildJsonArray {
+      add(input)
+      add(buildJsonObject {
+        put("commitment", options.commitment)
+        if (encoding != null) put("encoding", encoding)
+        options.minContextSlot?.let { minimum ->
+          // Keep a JSON integer, never a quoted decimal or floating point.
+          put("minContextSlot", if (minimum <= Long.MAX_VALUE.toULong())
+            JsonPrimitive(minimum.toLong()) else Json.parseToJsonElement(minimum.toString()))
+        }
+      })
+    }
+    val envelope = client.call(method, params)
+    val error = envelope["error"]?.takeUnless { it is JsonNull }
+    if (error != null) {
+      if (error !is JsonObject || envelope.containsKey("result")) throw RpcProtocolException("Invalid contextual RPC error")
+      throw RpcResponseException(error, envelope.toString(), requestCorrelated = false)
+    }
+    val result = envelope["result"] as? JsonObject ?: throw RpcProtocolException("Invalid contextual RPC result")
+    val context = result["context"] as? JsonObject ?: throw RpcProtocolException("Missing RPC evaluation context")
+    val slot = readRpcU64(context["slot"], "context.slot")
+    options.checkSlot(slot)
+    val version = context["apiVersion"]?.takeUnless { it is JsonNull }?.let {
+      val token = it as? JsonPrimitive
+      if (token == null || !token.isString) throw RpcProtocolException("Invalid RPC API version")
+      token.content
+    }
+    // Check the slot before decoding potentially large account payloads.
+    return RpcContextValue(RpcReadContext(slot, version, options.commitment), decode(result))
+  }
+
   suspend fun getAccountInfo(pubkeyBase58: String, commitment: String = "confirmed", encoding: String = "base64"): JsonObject {
     val params = buildJsonArray {
       add(JsonPrimitive(pubkeyBase58))
@@ -129,9 +194,13 @@ open class RpcApi(private val client: RpcClient) {
   /** One entry per requested address, including null for a missing account. */
   suspend fun getMultipleAccountsUnsigned(pubkeys: List<String>, commitment: String = "confirmed"): List<UnsignedAccountInfo?> {
     if (pubkeys.isEmpty()) return emptyList()
-    val value = getMultipleAccounts(pubkeys, commitment, "base64")["value"] as? JsonArray
+    return decodeUnsignedAccounts(getMultipleAccounts(pubkeys, commitment, "base64"), pubkeys.size)
+  }
+
+  private fun decodeUnsignedAccounts(result: JsonObject, expected: Int): List<UnsignedAccountInfo?> {
+    val value = result["value"] as? JsonArray
       ?: throw RpcProtocolException("Invalid getMultipleAccounts value")
-    if (value.size != pubkeys.size) throw RpcProtocolException("Account result count mismatch")
+    if (value.size != expected) throw RpcProtocolException("Account result count mismatch")
     return value.map { entry ->
       when (entry) {
         JsonNull -> null
