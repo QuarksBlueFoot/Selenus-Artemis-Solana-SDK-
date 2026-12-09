@@ -78,7 +78,8 @@ sealed class AssociationUri {
 
     /**
      * Negotiated MWA protocol version. Wire form is the lowercase string
-     * the dApp emits in the `v` query parameter (`legacy`, `v1`).
+     * the dApp emits in the `v` query parameter (`legacy`, `v1`). The bare
+     * `1` that the specification's association URI uses is read as `v1`.
      */
     enum class ProtocolVersion(val wireValue: String) {
         LEGACY("legacy"),
@@ -86,7 +87,7 @@ sealed class AssociationUri {
 
         companion object {
             fun fromWireValue(value: String): ProtocolVersion =
-                values().firstOrNull { it.wireValue == value || (it == V1 && value == "v1") }
+                values().firstOrNull { it.wireValue == value || (it == V1 && value == "1") }
                     ?: throw MwaAssociationException("unknown protocol version: $value")
         }
     }
