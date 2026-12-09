@@ -2,10 +2,12 @@ package com.selenus.artemis.wallet.mwa.protocol
 
 import android.app.Activity
 import android.net.Uri
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonPrimitive
@@ -28,32 +30,23 @@ open class MwaClient(
     activity: Activity,
     walletUriPrefix: Uri? = null,
     protocolVersionMajor: Int = 2,
-    timeoutMs: Long = 10_000
+    timeoutMs: Long = 30_000
   ): Pair<MwaSession, KeyPair> {
+    require(protocolVersionMajor in 0..2) { "Unsupported MWA protocol version" }
     val associationKeypair = MwaAndroid.generateAssociationKeypair()
-    val server = MwaWebSocketServer()
-    val port = server.bind(0) // Bind to random port
-
-    val base = (walletUriPrefix ?: Uri.parse("solana-wallet:/"))
-    val local = Uri.parse(base.toString().trimEnd('/') + "/v1/associate/local")
-      .buildUpon()
-      .appendQueryParameter("association", MwaAndroid.associationToken(associationKeypair))
-      .appendQueryParameter("port", port.toString())
-      .appendQueryParameter("v", protocolVersionMajor.toString())
-      .build()
-
-    MwaAndroid.launchWallet(activity, local)
-    val session = MwaSession.connectLocal(
-      server = server,
-      associationKeypair = associationKeypair,
-      protocolVersionMajor = protocolVersionMajor,
-      timeoutMs = timeoutMs
-    )
+    val port = MwaLocalWebSocketClient.randomPort()
+    val uri = if (walletUriPrefix == null) {
+      MwaAndroid.buildLocalUri(port, associationKeypair, protocolVersionMajor)
+    } else {
+      MwaAndroid.buildEndpointSpecificUri(walletUriPrefix.toString(), port, associationKeypair, protocolVersionMajor)
+    }
+    MwaAndroid.launchWallet(activity, uri)
+    val session = MwaSession.connectLocal(port, associationKeypair, protocolVersionMajor, timeoutMs)
     return session to associationKeypair
   }
 
   open suspend fun getCapabilities(session: MwaSession, timeoutMs: Long = 10_000): MwaCapabilities {
-    val rsp = withTimeout(timeoutMs) { session.sendJsonRpc("get_capabilities").await() }
+    val rsp = session.request("get_capabilities", timeoutMs = timeoutMs)
     return parseResult(rsp)
   }
 
@@ -78,7 +71,7 @@ open class MwaClient(
         signInPayload = signInPayload
       )
     )
-    val rsp = withTimeout(timeoutMs) { session.sendJsonRpc("authorize", params).await() }
+    val rsp = session.request("authorize", params, timeoutMs = timeoutMs)
     return parseResult(rsp)
   }
 
@@ -90,7 +83,7 @@ open class MwaClient(
     val b64 = payloads.map { java.util.Base64.getEncoder().encodeToString(it) }
     val params = json.encodeToJsonElement(MwaSignTransactionsRequest.serializer(), MwaSignTransactionsRequest(b64))
 
-    val rsp = withTimeout(timeoutMs) { session.sendJsonRpc("sign_transactions", params).await() }
+    val rsp = session.request("sign_transactions", params, timeoutMs = timeoutMs)
     val result: MwaSignTransactionsResult = parseResult(rsp)
     return result.signedPayloads.map { java.util.Base64.getDecoder().decode(it) }
   }
@@ -103,7 +96,7 @@ open class MwaClient(
   ): List<String> {
     val b64 = payloads.map { java.util.Base64.getEncoder().encodeToString(it) }
     val params = json.encodeToJsonElement(MwaSignAndSendRequest.serializer(), MwaSignAndSendRequest(b64, options))
-    val rsp = withTimeout(timeoutMs) { session.sendJsonRpc("sign_and_send_transactions", params).await() }
+    val rsp = session.request("sign_and_send_transactions", params, timeoutMs = timeoutMs)
     val result: MwaSignAndSendResult = parseResult(rsp)
     return result.signatures
   }
@@ -129,9 +122,7 @@ open class MwaClient(
       MwaAuthorizeRequest(identity = identity, authToken = authToken)
     )
     try {
-      val rsp = withTimeout(timeoutMs) {
-        session.sendJsonRpc("authorize", authorizeParams).await()
-      }
+      val rsp = session.request("authorize", authorizeParams, timeoutMs = timeoutMs)
       return parseResult(rsp)
     } catch (e: MwaProtocolException) {
       // Retry via legacy method only for "method not found" style rejections.
@@ -141,7 +132,7 @@ open class MwaClient(
       MwaReauthorizeRequest.serializer(),
       MwaReauthorizeRequest(identity = identity, authToken = authToken)
     )
-    val rsp = withTimeout(timeoutMs) { session.sendJsonRpc("reauthorize", legacyParams).await() }
+    val rsp = session.request("reauthorize", legacyParams, timeoutMs = timeoutMs)
     return parseResult(rsp)
   }
 
@@ -154,7 +145,7 @@ open class MwaClient(
       MwaDeauthorizeRequest.serializer(),
       MwaDeauthorizeRequest(authToken = authToken)
     )
-    withTimeout(timeoutMs) { session.sendJsonRpc("deauthorize", params).await() }
+    parseResult<JsonElement>(session.request("deauthorize", params, timeoutMs = timeoutMs))
   }
 
   open suspend fun signMessages(
@@ -170,7 +161,7 @@ open class MwaClient(
       MwaSignMessagesRequest(b64Payloads, b64Addresses)
     )
 
-    val rsp = withTimeout(timeoutMs) { session.sendJsonRpc("sign_messages", params).await() }
+    val rsp = session.request("sign_messages", params, timeoutMs = timeoutMs)
     val result: MwaSignMessagesResult = parseResult(rsp)
     return result.signedPayloads.map { java.util.Base64.getDecoder().decode(it) }
   }
@@ -198,7 +189,7 @@ open class MwaClient(
     // code sent an `auth_token` field which some wallets reject as an
     // unknown param. The [authToken] argument is retained for source
     // compatibility with older callers but intentionally not forwarded.
-    val rsp = withTimeout(timeoutMs) { session.sendJsonRpc("clone_authorization", null).await() }
+    val rsp = session.request("clone_authorization", null, timeoutMs = timeoutMs)
     val result: MwaCloneAuthorizationResult = parseResult(rsp)
     return result.authToken
   }
@@ -227,7 +218,7 @@ open class MwaClient(
       MwaSignMessagesRequest(b64Messages, b64Addresses)
     )
 
-    val rsp = withTimeout(timeoutMs) { session.sendJsonRpc("sign_messages", params).await() }
+    val rsp = session.request("sign_messages", params, timeoutMs = timeoutMs)
     
     // MWA 2.0 spec: the result may contain a structured detached response 
     // with separate messages, signatures[][], and addresses[][].
@@ -274,8 +265,13 @@ open class MwaClient(
   }
 
   private inline fun <reified T> parseResult(rsp: JsonObject): T {
-    val err = rsp["error"]
-    if (err != null) throw IllegalStateException("MWA error: $err")
+    val err = rsp["error"]?.takeUnless { it is JsonNull }
+    if (err != null) {
+      val details = err as? JsonObject ?: throw IllegalStateException("Malformed MWA error")
+      val code = (details["code"] as? JsonPrimitive)?.intOrNull ?: throw IllegalStateException("Missing MWA error code")
+      val message = (details["message"] as? JsonPrimitive)?.content ?: "MWA request failed"
+      throw MwaProtocolException(code, message, details["data"]?.toString())
+    }
     val result = rsp["result"] ?: throw IllegalStateException("Missing result")
     return json.decodeFromJsonElement(result)
   }

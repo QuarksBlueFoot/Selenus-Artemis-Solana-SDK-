@@ -6,6 +6,8 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Correct local MWA association roles: the dapp connects to the wallet's loopback listener using the standard path and negotiates binary or Base64 transport. One native frame engine replaces duplicate local framing; writes use bounded reusable buffers. Ordered request emission, explicit queue limits, request deadlines, strict encrypted-response handling and typed wallet errors prevent silent hangs and miscorrelation. External-wallet and full Android conformance remain unqualified.
+
 - V1 footprint analysis shares configuration and structural validation with compilation, measuring candidates without ordering keys or constructing compiled instructions/index buffers. The isolated scan passed 10,000 randomized equivalence checks; full compiler/engine regression and an opt-in JVM allocation/latency workload are included.
 - Sol4k transaction compatibility now uses retained native wire snapshots, canonical decoding and signer-address slots. `TransactionMessage.newMessage` builds V0 as upstream does; `newV1Message` and `VersionedTransaction` cover native V1. V0 lookup contents are required for an editable projection, not for round-trip serialization. Legacy `Transaction` remains legacy-only. The API snapshot and focused regression fixtures were updated; full conformance is pending.
 

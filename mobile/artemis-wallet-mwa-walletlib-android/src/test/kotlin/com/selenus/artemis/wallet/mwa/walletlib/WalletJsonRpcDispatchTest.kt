@@ -161,6 +161,25 @@ class WalletJsonRpcDispatchTest {
     }
 
     @Test
+    fun `invalid capabilities params produce one error and keep the next response correlated`() = runBlocking<Unit> {
+        val server = newDispatcher(NoOpCallbacks())
+        try {
+            pushRequest("get_capabilities", id = 1, params = buildJsonObject { put("unexpected", true) })
+            val first = nextReply()
+            assertEquals(1, first["id"]?.jsonPrimitive?.intOrNull)
+            assertEquals(-32602, first["error"]?.jsonObject?.get("code")?.jsonPrimitive?.intOrNull)
+            assertNull(first["result"])
+            pushRequest("get_capabilities", id = 2, params = JsonObject(emptyMap()))
+            val second = nextReply()
+            assertEquals(2, second["id"]?.jsonPrimitive?.intOrNull)
+            assertNotNull(second["result"])
+            assertNull(second["error"])
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
     fun `authorize fires callback and serializes accounts on completion`() = runBlocking<Unit> {
         val seenRequest = CompletableDeferred<AuthorizeRequest>()
         val cb = object : NoOpCallbacks() {

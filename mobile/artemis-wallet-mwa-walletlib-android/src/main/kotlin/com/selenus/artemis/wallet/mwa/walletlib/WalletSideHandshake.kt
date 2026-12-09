@@ -16,7 +16,7 @@ import java.security.PublicKey
  *   session key. Subsequent JSON-RPC frames are encrypted under this.
  * @property protocolVersion The version we agreed on. Wallet picks
  *   the highest version it supports that the dApp also advertised; we
- *   pin to V1 for any dApp that claimed V1, else LEGACY.
+ *   select the highest mutually supported version.
  * @property initialRecvSeq The next sequence number the dispatcher
  *   expects on inbound RPC frames. Always 1 because the wallet did
  *   not consume any encrypted frames during the handshake.
@@ -64,9 +64,9 @@ internal object WalletSideHandshake {
         val helloReq = withTimeout(timeoutMs) { transport.incoming.receive() }
         // 65 bytes Qd || 64 bytes Sa. Anything shorter cannot be a
         // valid HELLO_REQ.
-        if (helloReq.size < 129) {
+        if (helloReq.size != 129) {
             throw MwaHandshakeException(
-                "HELLO_REQ too short: ${helloReq.size} bytes (expected >= 129)"
+                "HELLO_REQ length ${helloReq.size} bytes (expected 129)"
             )
         }
         val qd = helloReq.copyOfRange(0, 65)
@@ -118,7 +118,7 @@ internal object WalletSideHandshake {
         // version so the wire shape matches what the dApp is parsing.
         val helloRsp: ByteArray
         val initialSendSeq: Int
-        if (negotiated == AssociationUri.ProtocolVersion.V1) {
+        if (dappAdvertisedVersions.isNotEmpty()) {
             val propsJson = JsonObject(mapOf("v" to JsonPrimitive(negotiated.wireValue)))
             val propsBytes = json.encodeToString(JsonObject.serializer(), propsJson)
                 .encodeToByteArray()
@@ -152,9 +152,10 @@ internal object WalletSideHandshake {
         // Prefer V1 when both sides allow it; fall back to LEGACY.
         if (advertised.isEmpty()) {
             // dApp omitted `v`; per the MWA spec this implies LEGACY.
-            return if (AssociationUri.ProtocolVersion.LEGACY in supported)
-                AssociationUri.ProtocolVersion.LEGACY
-            else supported.first()
+            if (AssociationUri.ProtocolVersion.LEGACY !in supported) {
+                throw MwaHandshakeException("legacy session is not supported")
+            }
+            return AssociationUri.ProtocolVersion.LEGACY
         }
         val intersection = advertised.filter { it in supported }
         if (intersection.isEmpty()) {

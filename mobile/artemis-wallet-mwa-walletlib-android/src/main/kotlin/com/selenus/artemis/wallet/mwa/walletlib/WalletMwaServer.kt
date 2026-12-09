@@ -138,7 +138,16 @@ internal class WalletMwaServer(
         val params = envelope["params"] as? JsonObject ?: JsonObject(emptyMap())
         try {
             when (method) {
-                MwaMethods.GET_CAPABILITIES -> handleGetCapabilities(id)
+                MwaMethods.GET_CAPABILITIES -> {
+                    val raw = envelope["params"]
+                    if (raw != null && raw !is JsonNull &&
+                        !(raw is JsonObject && raw.isEmpty()) &&
+                        !(raw is JsonArray && raw.isEmpty())) {
+                        sendError(id, MwaErrorCodes.INVALID_PARAMS, "params expected to be empty", null)
+                    } else {
+                        handleGetCapabilities(id)
+                    }
+                }
                 MwaMethods.AUTHORIZE -> handleAuthorize(id, params)
                 MwaMethods.REAUTHORIZE -> handleReauthorize(id, params)
                 MwaMethods.DEAUTHORIZE -> handleDeauthorize(id, params)

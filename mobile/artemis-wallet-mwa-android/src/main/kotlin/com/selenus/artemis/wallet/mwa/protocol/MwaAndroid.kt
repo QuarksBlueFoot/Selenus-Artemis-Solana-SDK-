@@ -17,10 +17,11 @@ internal object MwaAndroid {
   }
 
   fun buildLocalUri(port: Int, associationKeypair: KeyPair, protocolVersionMajor: Int = 2): Uri {
-    val assoc = associationToken(associationKeypair)
-    return Uri.parse(
-      "solana-wallet:/v1/associate/local?association=$assoc&port=$port&v=$protocolVersionMajor"
-    )
+    return Uri.parse("solana-wallet:/v1/associate/local").buildUpon()
+      .appendQueryParameter("association", associationToken(associationKeypair))
+      .appendQueryParameter("port", port.toString())
+      .apply { appendVersions(protocolVersionMajor) }
+      .build()
   }
 
   /**
@@ -49,8 +50,18 @@ internal object MwaAndroid {
       .appendEncodedPath("local")
       .appendQueryParameter("association", assoc)
       .appendQueryParameter("port", port.toString())
-      .appendQueryParameter("v", protocolVersionMajor.toString())
+      .apply { appendVersions(protocolVersionMajor) }
       .build()
+  }
+
+  // The API's historical default 2 refers to the MWA 2.0 RPC spec,
+  // whose negotiated session protocol is 1. Explicit 0 is legacy.
+  private fun Uri.Builder.appendVersions(version: Int) {
+    require(version in 0..2) { "Unsupported MWA protocol version" }
+    if (version != 0) {
+      appendQueryParameter("v", "1")
+      appendQueryParameter("v", "legacy")
+    }
   }
 
   fun launchWallet(activity: Activity, associationUri: Uri) {

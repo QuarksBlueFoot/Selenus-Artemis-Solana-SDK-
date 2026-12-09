@@ -2,338 +2,344 @@ package com.selenus.artemis.wallet.mwa.protocol
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import java.io.InputStream
-import java.io.OutputStream
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.io.EOFException
+import java.io.IOException
+import java.net.ConnectException
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.Base64
-import java.util.Scanner
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Public so the wallet-side walletlib (a separate Gradle module)
- * round-trip test can drive the dApp end. Production callers go
- * through [MwaSession] which hides this seam.
- */
 interface MwaTransport {
     fun send(data: ByteArray)
     fun close(code: Int, reason: String)
     val incoming: Channel<ByteArray>
 }
 
-/**
- * Local WebSocket server used by the MWA local-association flow.
- *
- * Hardened against three common failure modes:
- * - Binds to the loopback interface only so other apps on the device cannot
- *   inject connections into the association port.
- * - Rejects WebSocket upgrade requests whose `Origin` header is not
- *   `null` / `solana-wallet:` - MWA wallets don't send browser origins, so
- *   a non-empty origin almost always signals a wrong-protocol peer.
- * - Sends periodic ping frames and enforces a pong timeout so idle stale
- *   sockets tear down instead of hanging the dapp indefinitely.
- */
-class MwaWebSocketServer {
-    private var serverSocket: ServerSocket? = null
+private const val BINARY = "com.solana.mobilewalletadapter.v1"
+private const val TEXT = "com.solana.mobilewalletadapter.v1.base64"
+private const val PATH = "/solana-wallet"
+private const val HEADER_LIMIT = 16 * 1024
+private val LOOPBACK = InetAddress.getByName("127.0.0.1")
+private val random = SecureRandom()
 
+private fun deadline(timeoutMs: Long): Long {
+    require(timeoutMs in 1..300_000) { "Invalid association timeout" }
+    return System.nanoTime() + timeoutMs * 1_000_000L
+}
+
+private fun remainingMs(end: Long): Int {
+    val remaining = end - System.nanoTime()
+    if (remaining <= 0) throw SocketTimeoutException("MWA association timed out")
+    return ((remaining + 999_999) / 1_000_000).toInt().coerceAtLeast(1)
+}
+
+private data class Upgrade(val line: String, val headers: Map<String, String>) {
+    fun tokens(name: String): List<String> = headers[name].orEmpty().split(',').map { it.trim() }
+}
+
+/** Consume exactly the HTTP header. The same buffered stream reads subsequent frames. */
+private fun readUpgrade(socket: Socket, input: DataInputStream, end: Long): Upgrade {
+    val bytes = ByteArray(HEADER_LIMIT)
+    var size = 0
+    var timeout = -1
+    while (size < bytes.size) {
+        val left = remainingMs(end)
+        if (left != timeout) { socket.soTimeout = left; timeout = left }
+        val b = input.read()
+        if (b == -1) throw EOFException("Connection closed during WebSocket upgrade")
+        require(b == 13 || b == 10 || b == 9 || b in 32..126) { "Invalid HTTP upgrade bytes" }
+        bytes[size++] = b.toByte()
+        if (size >= 4 && bytes[size - 4] == 13.toByte() && bytes[size - 3] == 10.toByte() &&
+            bytes[size - 2] == 13.toByte() && bytes[size - 1] == 10.toByte()) {
+            val lines = String(bytes, 0, size - 4, Charsets.US_ASCII).split("\r\n")
+            val headers = LinkedHashMap<String, String>()
+            for (line in lines.drop(1)) {
+                val colon = line.indexOf(':')
+                require(colon > 0 && !line.first().isWhitespace()) { "Malformed HTTP upgrade header" }
+                val name = line.substring(0, colon).lowercase(Locale.ROOT)
+                require(name.all { it in 'a'..'z' || it in '0'..'9' || it == '-' }) { "Invalid HTTP header name" }
+                val value = line.substring(colon + 1).trim()
+                val old = headers.put(name, value)
+                if (old != null) {
+                    require(name == "connection" || name == "sec-websocket-protocol") { "Duplicate HTTP header" }
+                    headers[name] = "$old, $value"
+                }
+            }
+            return Upgrade(lines.first(), headers)
+        }
+    }
+    throw IOException("WebSocket upgrade exceeds 16 KiB")
+}
+
+private fun acceptKey(key: String): String = Base64.getEncoder().encodeToString(
+    MessageDigest.getInstance("SHA-1").digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray(Charsets.US_ASCII))
+)
+
+private fun Socket.writeUpgrade(value: String) {
+    getOutputStream().write(value.toByteArray(Charsets.US_ASCII))
+    getOutputStream().flush()
+}
+
+/** Wallet-side listener. A local association accepts one connection only. */
+class MwaWebSocketServer {
+    @Volatile private var serverSocket: ServerSocket? = null
+
+    @Synchronized
     fun bind(port: Int = 0): Int {
-        // Loopback-only bind: the MWA association URI is consumed on-device,
-        // so binding 0.0.0.0 would only widen the attack surface without
-        // serving any legitimate caller.
-        val loopback = InetAddress.getByName("127.0.0.1")
-        val s = ServerSocket(port, /* backlog */ 1, loopback)
-        serverSocket = s
-        return s.localPort
+        check(serverSocket == null) { "Already bound" }
+        require(port in 0..65535) { "Invalid association port" }
+        return ServerSocket(port, 1, LOOPBACK).also { serverSocket = it }.localPort
     }
 
-    suspend fun accept(timeoutMs: Long): MwaTransport = withContext(Dispatchers.IO) {
-        val s = serverSocket ?: throw IllegalStateException("Not bound")
-        s.soTimeout = timeoutMs.toInt()
-        val client = s.accept()
-        // Post-accept read timeout: the connected wallet is expected to
-        // keep the channel lively (via PONGs + RPC replies). An accepted
-        // socket with no read timeout could hang the reader thread
-        // indefinitely if the peer silently vanished. 60s strikes a
-        // balance with the 45s PING/PONG window.
-        client.soTimeout = 60_000
-        // Read the upgrade request and validate the Origin before completing
-        // the 101 Switching Protocols handshake.
-        doHandshake(client)
-        val transport = SocketTransport(client)
-        transport.startReader()
-        transport.startKeepalive()
-        transport
+    suspend fun accept(timeoutMs: Long): MwaTransport {
+        val end = deadline(timeoutMs)
+        val listener = checkNotNull(serverSocket) { "Not bound" }
+        var accepted: Socket? = null
+        try {
+            return withContext(Dispatchers.IO) {
+                listener.soTimeout = remainingMs(end)
+                val socket = listener.accept().also { accepted = it }
+                close()
+                val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
+                val request = readUpgrade(socket, input, end)
+                require(request.line == "GET $PATH HTTP/1.1") { "Invalid MWA upgrade path" }
+                require(request.tokens("connection").any { it.equals("upgrade", true) } &&
+                    request.headers["upgrade"].equals("websocket", true) &&
+                    request.headers["sec-websocket-version"] == "13") { "Invalid WebSocket upgrade" }
+                val host = request.headers["host"]?.lowercase(Locale.ROOT)
+                require(host in setOf("localhost", "127.0.0.1", "localhost:${socket.localPort}", "127.0.0.1:${socket.localPort}")) {
+                    "Invalid loopback Host header"
+                }
+                val origin = request.headers["origin"]
+                // Native clients omit Origin. Web clients need an origin to use MWA;
+                // association authentication remains the signed HELLO, not Origin.
+                require(origin == null || origin.length <= 2048) { "Invalid Origin header" }
+                val key = requireNotNull(request.headers["sec-websocket-key"]) { "Missing WebSocket key" }
+                require(key.length == 24 && Base64.getDecoder().decode(key).size == 16) { "Invalid WebSocket key" }
+                val offered = request.tokens("sec-websocket-protocol")
+                val selected = when {
+                    BINARY in offered -> BINARY
+                    TEXT in offered -> TEXT
+                    else -> throw IOException("No supported MWA WebSocket subprotocol")
+                }
+                socket.writeUpgrade("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" +
+                    "Sec-WebSocket-Accept: ${acceptKey(key)}\r\nSec-WebSocket-Protocol: $selected\r\n\r\n")
+                socket.soTimeout = 60_000
+                socket.tcpNoDelay = true
+                SocketTransport(socket, input, client = false, text = selected == TEXT).also { it.start() }
+            }
+        } catch (e: Throwable) {
+            runCatching { accepted?.close() }
+            throw e
+        } finally {
+            close()
+        }
+    }
+
+    @Synchronized
+    fun close() {
+        val listener = serverSocket
+        serverSocket = null
+        runCatching { listener?.close() }
     }
 
     companion object {
-        /**
-         * Maximum decoded payload bytes per frame (or per reassembled message
-         * when the peer fragments). The MWA wire message is an AES-GCM-wrapped
-         * JSON-RPC envelope: real messages stay well under 64 KiB. 1 MiB is a
-         * generous upper bound that still prevents a malicious peer from
-         * claiming a 64-bit length and exhausting heap before any bytes are
-         * actually read.
-         */
         const val MAX_FRAME_SIZE_BYTES: Int = 1 shl 20
     }
+}
 
-    fun close() {
-        try { serverSocket?.close() } catch (_: Throwable) {}
-    }
+/** Dapp-side local association client, with bounded connection startup retry. */
+object MwaLocalWebSocketClient {
+    fun randomPort(): Int = 49152 + random.nextInt(16384)
 
-    private fun doHandshake(socket: Socket) {
-        val input = socket.getInputStream()
-        val output = socket.getOutputStream()
-        val scanner = Scanner(input, "UTF-8")
-        val data = scanner.useDelimiter("\\r\\n\\r\\n").next()
-
-        val get = java.util.regex.Pattern.compile("^GET").matcher(data)
-        if (!get.find()) throw IllegalStateException("Not a GET request")
-
-        val match = java.util.regex.Pattern.compile("Sec-WebSocket-Key: (.*)").matcher(data)
-        if (!match.find()) throw IllegalStateException("Missing Sec-WebSocket-Key")
-        val key = match.group(1).trim()
-
-        // Origin policy: MWA wallets running on-device do not advertise a
-        // browser origin. Accept requests that either omit the header or
-        // present the MWA scheme. Any other origin (e.g. `Origin: https://
-        // attacker.com`) is rejected to prevent DNS-rebinding / cross-origin
-        // browser-initiated attachments.
-        val originMatch = java.util.regex.Pattern
-            .compile("(?im)^Origin:\\s*(.*?)$").matcher(data)
-        if (originMatch.find()) {
-            val origin = originMatch.group(1).trim().lowercase()
-            val allowed = origin.isEmpty() ||
-                origin.startsWith("solana-wallet:") ||
-                origin == "null"
-            if (!allowed) {
-                // 403 Forbidden, NO upgrade. Close the socket.
-                val err = "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n"
-                output.write(err.toByteArray(Charsets.UTF_8))
-                output.flush()
-                socket.close()
-                throw IllegalStateException("rejected non-MWA Origin: $origin")
+    suspend fun connect(port: Int, timeoutMs: Long = 30_000): MwaTransport {
+        require(port in 1..65535) { "Invalid association port" }
+        val end = deadline(timeoutMs)
+        while (true) {
+            var opened: Socket? = null
+            var connected = false
+            try {
+                return withContext(Dispatchers.IO) {
+                    val socket = Socket().also { opened = it }
+                    socket.connect(InetSocketAddress(LOOPBACK, port), minOf(remainingMs(end), 1000))
+                    connected = true
+                    val key = Base64.getEncoder().encodeToString(ByteArray(16).also(random::nextBytes))
+                    socket.writeUpgrade("GET $PATH HTTP/1.1\r\nHost: localhost:$port\r\nUpgrade: websocket\r\n" +
+                        "Connection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n" +
+                        "Sec-WebSocket-Protocol: $BINARY, $TEXT\r\n\r\n")
+                    val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
+                    val response = readUpgrade(socket, input, end)
+                    require(response.line.split(' ', limit = 3).take(2) == listOf("HTTP/1.1", "101") &&
+                        response.headers["upgrade"].equals("websocket", true) &&
+                        response.tokens("connection").any { it.equals("upgrade", true) } &&
+                        response.headers["sec-websocket-accept"] == acceptKey(key) &&
+                        !response.headers.containsKey("sec-websocket-extensions")) { "Invalid WebSocket upgrade response" }
+                    val selected = response.headers["sec-websocket-protocol"]
+                    require(selected == BINARY || selected == TEXT) { "Invalid MWA WebSocket subprotocol" }
+                    socket.soTimeout = 60_000
+                    socket.tcpNoDelay = true
+                    SocketTransport(socket, input, client = true, text = selected == TEXT).also { it.start() }
+                }
+            } catch (e: Throwable) {
+                runCatching { opened?.close() }
+                // Retry only when the wallet is not listening yet. Never retry
+                // a rejected upgrade or a connection that has carried MWA data.
+                if (connected || e !is ConnectException && e !is SocketTimeoutException) throw e
+                delay(minOf(remainingMs(end).toLong(), 100L))
             }
         }
-
-        val response = "HTTP/1.1 101 Switching Protocols\r\n" +
-            "Connection: Upgrade\r\n" +
-            "Upgrade: websocket\r\n" +
-            "Sec-WebSocket-Accept: ${makeAcceptKey(key)}\r\n\r\n"
-
-        output.write(response.toByteArray(Charsets.UTF_8))
-        output.flush()
     }
+}
 
-    private fun makeAcceptKey(key: String): String {
-        val guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-        val sha1 = MessageDigest.getInstance("SHA-1")
-        return Base64.getEncoder().encodeToString(sha1.digest((key + guid).toByteArray()))
-    }
+/** Shared RFC 6455 frame engine. The role controls masking, not MWA encryption. */
+private class SocketTransport(
+    private val socket: Socket,
+    private val input: DataInputStream,
+    private val client: Boolean,
+    private val text: Boolean
+) : MwaTransport {
+    override val incoming = Channel<ByteArray>(16)
+    private val out = BufferedOutputStream(socket.getOutputStream(), 8192)
+    private val running = AtomicBoolean(true)
+    private val mask = ByteArray(4)
+    private val scratch = ByteArray(4096)
+    private val header = ByteArray(14)
+    private val fragments = java.io.ByteArrayOutputStream()
+    private var fragmented = false
+    @Volatile private var lastPong = System.nanoTime()
+    private var keepalive: Thread? = null
+    private val maxSize = MwaWebSocketServer.MAX_FRAME_SIZE_BYTES
+    private val dataOpcode = if (text) 1 else 2
 
-    private class SocketTransport(private val socket: Socket) : MwaTransport {
-        override val incoming = Channel<ByteArray>(Channel.BUFFERED)
-        private val out = socket.getOutputStream()
-        private val inp = socket.getInputStream()
-        @Volatile private var running = true
-        @Volatile private var lastPongAt: Long = System.currentTimeMillis()
-
-        fun startReader() {
-            Thread {
+    fun start() {
+        if (!client) {
+            keepalive = Thread {
                 try {
-                    while (running && !socket.isClosed) {
-                        readFrame()
-                    }
-                } catch (e: Exception) {
-                    close(1001, "Error")
-                }
-            }.start()
-        }
-
-        /**
-         * Periodic ping + pong deadline. Sends a ping every 15s and closes
-         * the socket if no pong arrives within 45s. Prevents stale sockets
-         * from wedging the dapp when the wallet app is force-killed without
-         * a clean WebSocket close frame.
-         */
-        fun startKeepalive() {
-            Thread {
-                while (running && !socket.isClosed) {
-                    try {
+                    while (running.get()) {
                         Thread.sleep(15_000)
-                        if (!running) return@Thread
-                        sendControl(opcode = 0x9, payload = "ping".toByteArray())
-                        if (System.currentTimeMillis() - lastPongAt > 45_000) {
-                            close(1011, "pong timeout")
-                            return@Thread
-                        }
-                    } catch (_: InterruptedException) {
-                        return@Thread
-                    } catch (_: Exception) {
-                        close(1001, "keepalive error")
-                        return@Thread
+                        if (!running.get()) break
+                        if (System.nanoTime() - lastPong > 45_000_000_000L) throw IOException("MWA pong timeout")
+                        writeFrame(9, byteArrayOf())
                     }
+                } catch (e: Exception) { terminate(e) }
+            }.apply { isDaemon = true; start() }
+        }
+        Thread {
+            try {
+                while (running.get()) readFrame()
+            } catch (e: Exception) { terminate(e) }
+        }.apply { isDaemon = true; start() }
+    }
+
+    override fun send(data: ByteArray) {
+        require(data.size <= if (text) maxSize / 4 * 3 else maxSize) { "MWA payload too large" }
+        writeFrame(dataOpcode, if (text) Base64.getEncoder().encode(data) else data)
+    }
+
+    override fun close(code: Int, reason: String) = terminate(null)
+
+    private fun terminate(cause: Throwable?) {
+        if (!running.compareAndSet(true, false)) return
+        runCatching { socket.close() }
+        keepalive?.interrupt()
+        incoming.close(cause)
+    }
+
+    private fun deliver(payload: ByteArray) {
+        val decoded = if (text) Base64.getDecoder().decode(payload) else payload
+        require(decoded.size <= maxSize) { "MWA message too large" }
+        // A full queue is a session failure, not permission to drop a frame.
+        if (!incoming.trySend(decoded).isSuccess) throw IOException("MWA receive queue exhausted")
+    }
+
+    private fun readFrame() {
+        val b0 = input.readUnsignedByte()
+        val b1 = input.readUnsignedByte()
+        val fin = b0 and 128 != 0
+        val opcode = b0 and 15
+        val masked = b1 and 128 != 0
+        require(b0 and 112 == 0 && masked == !client) { "Invalid WebSocket frame flags" }
+        var size = (b1 and 127).toLong()
+        if (opcode >= 8) require(fin && size <= 125 && opcode in 8..10) { "Invalid WebSocket control frame" }
+        if (opcode < 8) require(opcode == 0 || opcode == dataOpcode) { "Unexpected WebSocket opcode" }
+        if (size == 126L) {
+            size = input.readUnsignedShort().toLong()
+            require(size >= 126) { "Noncanonical WebSocket length" }
+        } else if (size == 127L) {
+            size = input.readLong()
+            require(size >= 65536) { "Noncanonical WebSocket length" }
+        }
+        require(size in 0..maxSize.toLong()) { "WebSocket frame too large" }
+        if (opcode < 8) {
+            require((opcode == 0) == fragmented) { "Invalid fragmented WebSocket message" }
+            require(size <= maxSize - fragments.size()) { "WebSocket message too large" }
+        }
+        val inboundMask = if (masked) ByteArray(4).also(input::readFully) else null
+        val payload = ByteArray(size.toInt()).also(input::readFully)
+        if (inboundMask != null) for (i in payload.indices) payload[i] = (payload[i].toInt() xor inboundMask[i and 3].toInt()).toByte()
+        when (opcode) {
+            8 -> { require(size != 1L) { "Invalid close frame" }; terminate(null) }
+            9 -> writeFrame(10, payload)
+            10 -> lastPong = System.nanoTime()
+            else -> {
+                if (!fragmented && fin) deliver(payload)
+                else {
+                    fragments.write(payload)
+                    fragmented = !fin
+                    if (fin) { val message = fragments.toByteArray(); fragments.reset(); deliver(message) }
                 }
-            }.apply {
-                isDaemon = true
-                start()
             }
         }
+    }
 
-        override fun send(data: ByteArray) {
-            synchronized(out) {
-                out.write(encodeFrame(data, opcode = 0x2))
-                out.flush()
-            }
-        }
-
-        private fun sendControl(opcode: Int, payload: ByteArray) {
-            synchronized(out) {
-                out.write(encodeFrame(payload, opcode = opcode))
-                out.flush()
-            }
-        }
-
-        override fun close(code: Int, reason: String) {
-            running = false
-            try { socket.close() } catch (_: Throwable) {}
-            incoming.close()
-        }
-
-        // Buffer for reassembling a fragmented data message. Continuation
-        // frames (opcode 0x0) accumulate here; terminal frame (FIN=1)
-        // emits the full payload and clears the buffer.
-        private var fragmentOpcode: Int = 0
-        private val fragmentBuffer = java.io.ByteArrayOutputStream()
-
-        private fun readFrame() {
-            val b0 = inp.read()
-            if (b0 == -1) throw java.io.EOFException()
-            val fin = (b0 and 0x80) != 0
-            val opcode = b0 and 0x0F
-
-            val b1 = inp.read()
-            if (b1 == -1) throw java.io.EOFException()
-            val masked = (b1 and 0x80) != 0
-            var len = (b1 and 0x7F).toLong()
-
-            if (len == 126L) {
-                val l1 = inp.read(); val l2 = inp.read()
-                if (l1 == -1 || l2 == -1) throw java.io.EOFException()
-                len = ((l1 shl 8) or l2).toLong()
-            } else if (len == 127L) {
-                var l = 0L
-                for (i in 0 until 8) {
-                    val b = inp.read()
-                    if (b == -1) throw java.io.EOFException()
-                    l = (l shl 8) or b.toLong()
-                }
-                len = l
-            }
-
-            // Reject outsized frames before allocating. An attacker could
-            // claim len = 2^63-1 to DoS the reader; cap against a real
-            // upper bound that still accommodates honest MWA messages.
-            if (len < 0L || len > MAX_FRAME_SIZE_BYTES) {
-                close(1009, "frame too large: $len")
-                throw IllegalStateException("frame size $len exceeds cap $MAX_FRAME_SIZE_BYTES")
-            }
-
-            val maskKey = ByteArray(4)
-            if (masked) {
-                if (inp.read(maskKey) != 4) throw java.io.EOFException()
-            }
-
-            val payload = ByteArray(len.toInt())
-            var read = 0
-            while (read < payload.size) {
-                val r = inp.read(payload, read, payload.size - read)
-                if (r == -1) throw java.io.EOFException()
-                read += r
-            }
-
-            if (masked) {
-                for (i in payload.indices) {
-                    payload[i] = (payload[i].toInt() xor maskKey[i % 4].toInt()).toByte()
-                }
-            }
-
-            when (opcode) {
-                0x0 -> { // Continuation
-                    if (fragmentOpcode == 0) {
-                        close(1002, "continuation without starter")
-                        throw IllegalStateException("continuation frame without leading data frame")
-                    }
-                    if (fragmentBuffer.size() + payload.size > MAX_FRAME_SIZE_BYTES) {
-                        close(1009, "reassembled message too large")
-                        throw IllegalStateException("reassembled message exceeds cap")
-                    }
-                    fragmentBuffer.write(payload)
-                    if (fin) {
-                        incoming.trySend(fragmentBuffer.toByteArray())
-                        fragmentBuffer.reset()
-                        fragmentOpcode = 0
-                    }
-                }
-                0x1, 0x2 -> { // Text or Binary
-                    if (fin) {
-                        incoming.trySend(payload)
-                    } else {
-                        // Start of a fragmented message. Reset any partial
-                        // state from a malformed prior fragment and begin
-                        // accumulating. RFC 6455 forbids interleaving
-                        // data frames from different messages, so only one
-                        // in-flight stream needs to be tracked.
-                        if (fragmentOpcode != 0) {
-                            close(1002, "interleaved fragments")
-                            throw IllegalStateException("interleaved fragmented messages")
-                        }
-                        fragmentOpcode = opcode
-                        fragmentBuffer.reset()
-                        fragmentBuffer.write(payload)
-                    }
-                }
-                0x8 -> { // Close
-                    close(1000, "Remote close"); return
-                }
-                0x9 -> { // Ping -> respond Pong.
-                    sendControl(opcode = 0xA, payload = payload)
-                }
-                0xA -> { // Pong
-                    lastPongAt = System.currentTimeMillis()
+    /** Write header and payload separately; clients mask through a reusable bounded scratch buffer. */
+    private fun writeFrame(opcode: Int, data: ByteArray) = synchronized(out) {
+        check(running.get()) { "MWA transport is closed" }
+        require(data.size <= maxSize) { "WebSocket frame too large" }
+        try {
+            header[0] = (128 or opcode).toByte()
+            val flag = if (client) 128 else 0
+            var offset = 2
+            when {
+                data.size <= 125 -> header[1] = (flag or data.size).toByte()
+                data.size <= 65535 -> {
+                    header[1] = (flag or 126).toByte()
+                    header[2] = (data.size ushr 8).toByte(); header[3] = data.size.toByte(); offset = 4
                 }
                 else -> {
-                    close(1002, "unknown opcode: $opcode")
-                    throw IllegalStateException("unknown opcode $opcode")
+                    header[1] = (flag or 127).toByte()
+                    for (i in 0..7) header[2 + i] = (data.size.toLong() ushr (56 - i * 8)).toByte()
+                    offset = 10
                 }
             }
-        }
-
-        private fun encodeFrame(data: ByteArray, opcode: Int): ByteArray {
-            val len = data.size
-            val headerLen = if (len <= 125) 2 else if (len <= 65535) 4 else 10
-            val frame = ByteArray(headerLen + len)
-
-            frame[0] = (0x80 or (opcode and 0x0F)).toByte() // FIN + opcode
-
-            if (len <= 125) {
-                frame[1] = len.toByte()
-                System.arraycopy(data, 0, frame, 2, len)
-            } else if (len <= 65535) {
-                frame[1] = 126.toByte()
-                frame[2] = ((len shr 8) and 0xFF).toByte()
-                frame[3] = (len and 0xFF).toByte()
-                System.arraycopy(data, 0, frame, 4, len)
-            } else {
-                frame[1] = 127.toByte()
-                for (i in 0 until 8) {
-                    frame[2 + i] = ((len.toLong() shr ((7 - i) * 8)) and 0xFF).toByte()
+            if (client) { random.nextBytes(mask); mask.copyInto(header, offset); offset += 4 }
+            out.write(header, 0, offset)
+            if (!client) out.write(data)
+            else {
+                var sent = 0
+                while (sent < data.size) {
+                    val n = minOf(scratch.size, data.size - sent)
+                    for (i in 0 until n) scratch[i] = (data[sent + i].toInt() xor mask[(sent + i) and 3].toInt()).toByte()
+                    out.write(scratch, 0, n)
+                    sent += n
                 }
-                System.arraycopy(data, 0, frame, 10, len)
             }
-            return frame
+            out.flush()
+        } catch (e: Exception) {
+            terminate(e)
+            throw e
         }
     }
 }

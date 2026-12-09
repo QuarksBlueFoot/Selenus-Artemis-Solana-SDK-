@@ -7,197 +7,233 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
 import java.io.Closeable
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
+import java.io.IOException
+import java.security.KeyPair
 
+/** Owns an authenticated session, its ordered writer, and outstanding requests. */
 class MwaSession internal constructor(
   private val transport: MwaTransport,
   private val cipher: Aes128Gcm,
   private val json: Json = Json { ignoreUnknownKeys = true }
 ) : Closeable {
-
-  // Scope owns the receive loop + any child coroutines the session spawns.
-  // Retained so [close] can tear it down deterministically instead of leaking
-  // background work past session teardown.
   private val scope = CoroutineScope(Dispatchers.IO + Job())
-  private val closed = AtomicBoolean(false)
+  private val stateLock = Any()
+  private val receiveLock = Any()
+  private var closed = false
+  private var nextId = 1
+  private var sendSeq = 1
+  private var recvSeq = 1
+  private val pending = LinkedHashMap<Int, CompletableDeferred<JsonObject>>()
+  private data class Outbound(val id: Int, val bytes: ByteArray, val response: CompletableDeferred<JsonObject>)
+  private val outbound = Channel<Outbound>(MAX_PENDING)
 
-  // AES-GCM with deterministic counter-based nonces REQUIRES that no counter
-  // value is ever reused. The previous implementation incremented plain Ints
-  // which could race under coroutine dispatch: two concurrent sendJsonRpc
-  // calls could capture the same seq, producing two ciphertexts under the
-  // same nonce (catastrophic confidentiality failure). AtomicInteger forces
-  // every increment to be a single CAS, so each encrypted frame gets a
-  // unique sequence number.
-  private val sendSeq = AtomicInteger(1)
-  private val recvSeq = AtomicInteger(1)
-
-  private val nextId = AtomicInteger(1)
-  private val pending = ConcurrentHashMap<Int, CompletableDeferred<JsonObject>>()
-
-  /**
-   * Session properties advertised by the wallet (protocol version, etc).
-   * Populated by [connectLocal] after HELLO_RSP is decrypted.
-   */
   @Volatile
   var sessionProperties: MwaSessionProperties? = null
     private set
 
+  init {
+    scope.launch {
+      try {
+        for (request in outbound) {
+          val active = synchronized(stateLock) { !closed && pending[request.id] === request.response }
+          if (!active) continue
+          // Assign sequence numbers on the only writer, in actual wire order.
+          check(sendSeq < Int.MAX_VALUE) { "MWA send sequence exhausted" }
+          transport.send(cipher.encrypt(sendSeq++, request.bytes))
+        }
+      } catch (e: Exception) {
+        terminate(e)
+      }
+    }
+  }
+
   fun sendJsonRpc(method: String, params: JsonElement? = null): CompletableDeferred<JsonObject> {
-    val def = CompletableDeferred<JsonObject>()
-    if (closed.get()) {
-      // Reject cleanly instead of dispatching a request whose reply can
-      // never arrive. Callers that awaited() get an immediate exception
-      // rather than hanging until their own timeout fires.
-      def.completeExceptionally(
-        IllegalStateException("MWA session is closed; cannot send $method")
+    val response = CompletableDeferred<JsonObject>()
+    synchronized(stateLock) {
+      if (closed || pending.size >= MAX_PENDING || nextId == Int.MAX_VALUE) {
+        response.completeExceptionally(IllegalStateException("MWA session closed or request capacity exhausted"))
+        return response
+      }
+      val id = nextId++
+      val fields = linkedMapOf<String, JsonElement>(
+        "jsonrpc" to JsonPrimitive("2.0"), "id" to JsonPrimitive(id), "method" to JsonPrimitive(method)
       )
-      return def
+      if (params != null) fields["params"] = params
+      val bytes = json.encodeToString(JsonObject.serializer(), JsonObject(fields)).encodeToByteArray()
+      pending[id] = response
+      response.invokeOnCompletion {
+        synchronized(stateLock) {
+          if (pending[id] === response) pending.remove(id)
+        }
+      }
+      if (!outbound.trySend(Outbound(id, bytes, response)).isSuccess) {
+        response.completeExceptionally(IllegalStateException("MWA outbound queue exhausted"))
+      }
     }
-    val id = nextId.getAndIncrement()
-    val req = buildJsonRpcRequest(id, method, params)
-    val bytes = json.encodeToString(JsonObject.serializer(), req).encodeToByteArray()
-    val packet = cipher.encrypt(sendSeq.getAndIncrement(), bytes)
-    pending[id] = def
+    return response
+  }
+
+  /**
+   * A deadline covers queueing, transport write and wallet approval. A timed
+   * out or cancelled request closes the session, not the wallet's transaction.
+   * The caller must reconcile any potentially broadcast transaction.
+   */
+  suspend fun request(method: String, params: JsonElement? = null, timeoutMs: Long): JsonObject {
+    require(timeoutMs > 0) { "Invalid MWA request timeout" }
+    currentCoroutineContext().ensureActive()
     try {
-      transport.send(packet)
-    } catch (e: Throwable) {
-      pending.remove(id)
-      def.completeExceptionally(e)
+      return withTimeout(timeoutMs) { sendJsonRpc(method, params).await() }
+    } catch (e: CancellationException) {
+      terminate(e)
+      throw e
     }
-    return def
   }
 
   fun handleIncoming(packet: ByteArray) {
-    if (closed.get()) return
-    val plain = cipher.decrypt(recvSeq.getAndIncrement(), packet)
-    val obj = json.parseToJsonElement(plain.decodeToString()) as? JsonObject ?: return
-    val id = (obj["id"] as? JsonPrimitive)?.intOrNull
-    if (id != null) {
-      pending.remove(id)?.complete(obj)
+    synchronized(receiveLock) {
+      if (synchronized(stateLock) { closed }) return
+      try {
+        check(recvSeq < Int.MAX_VALUE) { "MWA receive sequence exhausted" }
+        val plain = cipher.decrypt(recvSeq++, packet)
+        val obj = json.parseToJsonElement(plain.decodeToString(throwOnInvalidSequence = true)) as? JsonObject
+          ?: throw IOException("Expected MWA JSON-RPC response object")
+        val version = obj["jsonrpc"] as? JsonPrimitive
+        val idField = obj["id"] as? JsonPrimitive
+        val id = idField?.takeUnless { it.isString }?.intOrNull
+        require(version?.isString == true && version.content == "2.0" && id != null) {
+          "Malformed MWA JSON-RPC response"
+        }
+        val error = obj["error"]?.takeUnless { it is JsonNull }
+        require(obj.containsKey("result") != (error != null)) { "Invalid MWA result/error shape" }
+        if (error != null) {
+          val details = error as? JsonObject ?: throw IOException("Malformed MWA RPC error")
+          val code = details["code"] as? JsonPrimitive
+          val message = details["message"] as? JsonPrimitive
+          require(code != null && !code.isString && code.intOrNull != null && message?.isString == true) {
+            "Malformed MWA RPC error fields"
+          }
+        }
+        // Late or duplicate replies must not satisfy another request.
+        val response = synchronized(stateLock) { pending.remove(id) }
+        response?.complete(obj)
+      } catch (e: Exception) {
+        terminate(e)
+        throw e
+      }
     }
   }
 
-  override fun close() {
-    if (!closed.compareAndSet(false, true)) return
-    // Fail every pending JSON-RPC future immediately so awaiting callers
-    // (authorize, signMessages, etc.) unblock with a typed exception
-    // instead of hanging until their own timeout. This was the original
-    // "hung futures / resource leak" bug from the audit.
-    val cancel = CancellationException("MWA session closed")
-    val snapshot = pending.values.toList()
-    pending.clear()
-    for (def in snapshot) {
-      def.completeExceptionally(cancel)
+  private fun startReceiver() {
+    scope.launch {
+      try {
+        for (packet in transport.incoming) handleIncoming(packet)
+        terminate(IOException("MWA peer closed the connection"))
+      } catch (e: Exception) {
+        terminate(e)
+      }
     }
-    try { transport.close(1000, "bye") } catch (_: Throwable) {}
-    scope.cancel(cancel)
   }
 
-  private fun buildJsonRpcRequest(id: Int, method: String, params: JsonElement?): JsonObject {
-    val m = mutableMapOf<String, JsonElement>(
-      "jsonrpc" to JsonPrimitive("2.0"),
-      "id" to JsonPrimitive(id),
-      "method" to JsonPrimitive(method)
-    )
-    if (params != null) m["params"] = params
-    return JsonObject(m)
+  override fun close() = terminate(CancellationException("MWA session closed"))
+
+  private fun terminate(cause: Throwable) {
+    val responses = synchronized(stateLock) {
+      if (closed) return
+      closed = true
+      pending.values.toList().also { pending.clear() }
+    }
+    outbound.cancel()
+    runCatching { transport.close(1000, "session closed") }
+    for (response in responses) response.completeExceptionally(cause)
+    scope.cancel(CancellationException("MWA session closed"))
   }
 
   companion object {
-    /**
-     * Test-only factory that returns a session backed by an in-memory
-     * transport and a throwaway AES-128-GCM key. The returned session will
-     * throw on any send/receive attempt. It exists only so behavior tests
-     * can pass an opaque token through a stubbed [MwaClient] without
-     * standing up a real association socket. Never call this from
-     * production code paths.
-     */
+    private const val MAX_PENDING = 64
+
     internal fun testSession(): MwaSession {
       val transport = object : MwaTransport {
         override fun send(data: ByteArray) = error("test session: send not supported")
         override fun close(code: Int, reason: String) = Unit
         override val incoming: Channel<ByteArray> = Channel()
       }
-      return MwaSession(transport = transport, cipher = Aes128Gcm(ByteArray(16)))
+      return MwaSession(transport, Aes128Gcm(ByteArray(16)))
     }
 
-    /**
-     * Public so the wallet-side walletlib's round-trip integration test
-     * can drive the dApp end without going through Activity/Intent
-     * machinery. Production dApp callers still go through [MwaClient].
-     */
+    /** Production dapp endpoint connects to the wallet's listener. */
+    suspend fun connectLocal(
+      port: Int,
+      associationKeypair: KeyPair,
+      protocolVersionMajor: Int = 2,
+      timeoutMs: Long = 30_000
+    ): MwaSession {
+      require(protocolVersionMajor in 0..2) { "Unsupported MWA protocol version" }
+      val transport = MwaLocalWebSocketClient.connect(port, timeoutMs)
+      return establish(transport, associationKeypair, protocolVersionMajor, timeoutMs)
+    }
+
+    /** Retained for callers that supply their own already-bound transport listener. */
     suspend fun connectLocal(
       server: MwaWebSocketServer,
-      associationKeypair: java.security.KeyPair,
+      associationKeypair: KeyPair,
       protocolVersionMajor: Int = 2,
       timeoutMs: Long = 10_000
     ): MwaSession {
-      val transport = server.accept(timeoutMs)
+      require(protocolVersionMajor in 0..2) { "Unsupported MWA protocol version" }
+      return establish(server.accept(timeoutMs), associationKeypair, protocolVersionMajor, timeoutMs)
+    }
 
-      // HELLO_REQ
-      val eph = EcP256.generateKeypair()
-      val qd = EcP256.x962Uncompressed(eph.public)
-      val sa = EcP256.signP1363(associationKeypair.private, qd)
-      transport.send(qd + sa)
-
-      // HELLO_RSP
-      val helloRsp = withTimeout(timeoutMs) { transport.incoming.receive() }
-      require(helloRsp.size >= 65) { "HELLO_RSP too short" }
-      val qwBytes = helloRsp.copyOfRange(0, 65)
-      val walletEphPub = EcP256.publicKeyFromX962(qwBytes)
-
-      val ikm = EcP256.ecdhSecret(eph.private, walletEphPub)
-      val salt = EcP256.x962Uncompressed(associationKeypair.public)
-      val key16 = HkdfSha256.derive(ikm = ikm, salt = salt, length = 16)
-      val cipher = Aes128Gcm(key16)
-
-      val session = MwaSession(transport = transport, cipher = cipher)
-
-      // Any additional bytes after Qw are encrypted session props (v param
-      // present). When present, parse the protocol version so subsequent
-      // RPC calls can branch on MWA 1.x vs 2.x wallets instead of assuming.
-      if (helloRsp.size > 65) {
-        val propsPacket = helloRsp.copyOfRange(65, helloRsp.size)
-        // Only advance recvSeq when we successfully consumed the props
-        // frame. Bumping unconditionally desyncs the next real frame
-        // when a malformed props envelope arrives (the wallet sent
-        // junk past Qw, but the seq counter would be incremented
-        // anyway).
-        runCatching {
-          val plain = cipher.decrypt(expectedSeq = 1, packet = propsPacket)
-          val propsJson = session.json.parseToJsonElement(plain.decodeToString()) as? JsonObject
-          val versionWire = (propsJson?.get("v") as? JsonPrimitive)?.content
-          if (versionWire != null) {
-            val parsedVersion = MwaSessionProperties.ProtocolVersion.fromWireValueOrDefault(
-              versionWire,
-              MwaSessionProperties.ProtocolVersion.V1
-            )
-            session.sessionProperties = MwaSessionProperties(protocolVersion = parsedVersion)
-          }
-        }.onSuccess {
-          session.recvSeq.set(2)
+    private suspend fun establish(
+      transport: MwaTransport,
+      associationKeypair: KeyPair,
+      protocolVersionMajor: Int,
+      timeoutMs: Long
+    ): MwaSession {
+      var created: MwaSession? = null
+      try {
+        val ephemeral = EcP256.generateKeypair()
+        val qd = EcP256.x962Uncompressed(ephemeral.public)
+        val sa = EcP256.signP1363(associationKeypair.private, qd)
+        transport.send(qd + sa)
+        val hello = withTimeout(timeoutMs) { transport.incoming.receive() }
+        require(hello.size >= 65) { "HELLO_RSP too short" }
+        val publicKey = EcP256.publicKeyFromX962(hello.copyOfRange(0, 65))
+        val ikm = EcP256.ecdhSecret(ephemeral.private, publicKey)
+        val salt = EcP256.x962Uncompressed(associationKeypair.public)
+        val key = try { HkdfSha256.derive(ikm, salt, 16) } finally { ikm.fill(0) }
+        val cipher = Aes128Gcm(key)
+        val session = MwaSession(transport, cipher).also { created = it }
+        if (hello.size == 65) {
+          // Legacy wallets do not append properties, even when a modern dapp
+          // advertises support. No malformed encrypted properties are ignored.
+          session.sessionProperties = MwaSessionProperties(MwaSessionProperties.ProtocolVersion.LEGACY)
+        } else {
+          require(protocolVersionMajor != 0) { "Unexpected legacy session properties" }
+          val plain = cipher.decrypt(1, hello.copyOfRange(65, hello.size))
+          val props = session.json.parseToJsonElement(plain.decodeToString(throwOnInvalidSequence = true)) as? JsonObject
+            ?: throw IOException("Invalid MWA session properties")
+          val version = props["v"] as? JsonPrimitive ?: throw IOException("Missing MWA session version")
+          require(version.isString) { "Invalid MWA session version" }
+          session.sessionProperties = MwaSessionProperties(MwaSessionProperties.ProtocolVersion.fromWireValue(version.content))
+          session.recvSeq = 2
         }
+        session.startReceiver()
+        return session
+      } catch (e: Throwable) {
+        if (created != null) created.close() else runCatching { transport.close(1002, "handshake failed") }
+        throw e
       }
-
-      // Wire the receive loop onto the session's own scope so close()
-      // cancels it deterministically. Previous implementation launched on
-      // a fresh CoroutineScope that nobody held a handle to, leaking the
-      // receive coroutine past teardown.
-      session.scope.launch {
-        for (pkt in transport.incoming) session.handleIncoming(pkt)
-      }
-
-      return session
     }
   }
 }

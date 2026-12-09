@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Local-association [Scenario] implementation.
  *
  * Lifecycle:
- *  1. `start(callbacks)` opens a WS client to `127.0.0.1:port`.
+ *  1. `start(callbacks)` listens on the association loopback port.
  *  2. The wallet runs the HELLO handshake; on success the cipher and
  *     negotiated protocol version are wired into the [WalletMwaServer]
  *     dispatcher.
@@ -59,7 +59,7 @@ class LocalScenario internal constructor(
 ) : Scenario {
 
     /**
-     * Public constructor that wires the production [WalletWebSocketClient]
+     * Public constructor that wires the production local wallet listener
      * implementation. Most callers go through this; tests use the
      * internal one above to swap in a paired in-memory transport.
      */
@@ -74,7 +74,7 @@ class LocalScenario internal constructor(
         associationUri = associationUri,
         config = config,
         authRepository = authRepository,
-        transportFactory = { port -> WalletWebSocketClient().connect(port) },
+        transportFactory = { port -> acceptLocalWalletTransport(port) },
         powerConfigProvider = powerConfigProvider
     )
 

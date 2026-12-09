@@ -185,7 +185,7 @@ class MwaWebSocketServerTest {
     }
 
     @Test
-    fun `handshake rejects a non-MWA Origin header`() = runBlocking<Unit> {
+    fun `handshake rejects an unsupported subprotocol`() = runBlocking<Unit> {
         val server = MwaWebSocketServer().also { openServers.add(it) }
         val port = server.bind(0)
 
@@ -203,13 +203,13 @@ class MwaWebSocketServerTest {
         }
         val key = Base64.getEncoder().encodeToString(Random.nextBytes(16))
         val request = (
-            "GET /mwa HTTP/1.1\r\n" +
+            "GET /solana-wallet HTTP/1.1\r\n" +
                 "Host: 127.0.0.1\r\n" +
                 "Upgrade: websocket\r\n" +
                 "Connection: Upgrade\r\n" +
                 "Sec-WebSocket-Version: 13\r\n" +
                 "Sec-WebSocket-Key: $key\r\n" +
-                "Origin: https://attacker.com\r\n" +
+                "Sec-WebSocket-Protocol: invalid-protocol\r\n" +
                 "\r\n"
             ).toByteArray(Charsets.UTF_8)
         socket.getOutputStream().write(request)
@@ -220,8 +220,8 @@ class MwaWebSocketServerTest {
         val responseLine = socket.getInputStream().bufferedReader(Charsets.UTF_8)
             .readLine().orEmpty()
         assertTrue(
-            "expected 403, got '$responseLine'",
-            responseLine.contains("403") || responseLine.isEmpty()
+            "expected rejection, got '$responseLine'",
+            !responseLine.contains("101")
         )
 
         // The accept() call returned null (failure) on the server side.
@@ -263,12 +263,13 @@ class MwaWebSocketServerTest {
         openSockets.add(socket)
         val key = Base64.getEncoder().encodeToString(Random.nextBytes(16))
         val builder = StringBuilder().apply {
-            append("GET /mwa HTTP/1.1\r\n")
+            append("GET /solana-wallet HTTP/1.1\r\n")
             append("Host: 127.0.0.1\r\n")
             append("Upgrade: websocket\r\n")
             append("Connection: Upgrade\r\n")
             append("Sec-WebSocket-Version: 13\r\n")
             append("Sec-WebSocket-Key: ").append(key).append("\r\n")
+            append("Sec-WebSocket-Protocol: com.solana.mobilewalletadapter.v1\r\n")
             if (originHeader != null) append("Origin: $originHeader\r\n")
             append("\r\n")
         }

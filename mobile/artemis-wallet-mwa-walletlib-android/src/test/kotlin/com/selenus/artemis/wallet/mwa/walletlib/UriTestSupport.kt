@@ -37,6 +37,7 @@ object UriTestSupport {
                 every { it.scheme } returns null
                 every { it.path } returns null
                 every { it.getQueryParameter(any()) } returns null
+                every { it.getQueryParameters(any()) } returns emptyList()
                 every { it.toString() } returns raw
             }
         }
@@ -52,20 +53,23 @@ object UriTestSupport {
         val pathDecoded = pathPart
             .let { if (it.startsWith("//")) it.removePrefix("//") else it }
             .let { if (it.startsWith("/")) it else "/$it" }
-        val queryParams: Map<String, String> = if (queryPart.isEmpty()) emptyMap() else {
-            queryPart.split('&').filter { it.isNotEmpty() }.associate { kv ->
+        val queryParams: Map<String, List<String>> = if (queryPart.isEmpty()) emptyMap() else {
+            queryPart.split('&').filter { it.isNotEmpty() }.map { kv ->
                 val eq = kv.indexOf('=')
                 if (eq == -1) kv to ""
                 else java.net.URLDecoder.decode(kv.substring(0, eq), "UTF-8") to
                     java.net.URLDecoder.decode(kv.substring(eq + 1), "UTF-8")
-            }
+            }.groupBy({ it.first }, { it.second })
         }
         return mockk<Uri>(relaxed = true).also { uri ->
             every { uri.scheme } returns javaUri.scheme
             every { uri.path } returns pathDecoded
             every { uri.toString() } returns raw
             every { uri.getQueryParameter(any()) } answers {
-                queryParams[firstArg<String>()]
+                queryParams[firstArg<String>()]?.firstOrNull()
+            }
+            every { uri.getQueryParameters(any()) } answers {
+                queryParams[firstArg<String>()].orEmpty()
             }
         }
     }
