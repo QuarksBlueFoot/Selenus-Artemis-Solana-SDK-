@@ -2,11 +2,14 @@ package com.selenus.artemis.vtx
 
 import com.selenus.artemis.rpc.RpcApi
 import com.selenus.artemis.rpc.RpcException
+import com.selenus.artemis.rpc.RpcResponseException
 import com.selenus.artemis.runtime.Keypair
 import com.selenus.artemis.runtime.Pubkey
 import com.selenus.artemis.tx.AccountMeta
 import com.selenus.artemis.tx.Instruction
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -304,7 +307,7 @@ class TransactionPlannerTest {
     )
     rpc.onSend = {
       sends++
-      if (sends == 2) throw RpcException("Transaction simulation failed: custom program error: 0x1")
+      if (sends == 2) throw preflightRejection()
     }
 
     val result = engine.execute(plan, listOf(payer), config = TxConfig(confirmSleepMs = 1))
@@ -317,6 +320,41 @@ class TransactionPlannerTest {
     assertEquals(1, result.signatures.size)
     assertEquals(2, sends)
   }
+
+  @Test
+  fun `a send the node never classified keeps its signature and still stops the sequence`() = runBlocking {
+    val rpc = ScriptedRpc()
+    rpc.status = { confirmedStatus() }
+    var sends = 0
+    val plan = TransactionPlan.Sequential(
+      listOf(
+        TransactionPlan.Single(listOf(transfer(1))),
+        TransactionPlan.Single(listOf(transfer(2))),
+        TransactionPlan.Single(listOf(transfer(3)))
+      )
+    )
+    rpc.onSend = {
+      sends++
+      // No structured preflight verdict: the node may have taken the bytes.
+      if (sends == 2) throw RpcException("Transaction simulation failed: custom program error: 0x1")
+    }
+
+    val result = TxEngine(RpcApi(rpc)).execute(plan, listOf(payer), config = TxConfig(confirmSleepMs = 1))
+
+    val outcomes = result.outcomes()
+    assertIs<TxResult.Success>(outcomes[0])
+    assertIs<UnconfirmedSendException>(assertIs<TxResult.SendFailed>(outcomes[1]).error)
+    assertNull(outcomes[2], "not sent after the uncertain send")
+    assertEquals(2, result.signatures.size, "the uncertain signature is kept for reconciliation")
+    assertEquals(2, sends)
+  }
+
+  private fun preflightRejection(): RpcResponseException =
+    RpcResponseException(buildJsonObject {
+      put("code", -32002)
+      put("message", "Transaction simulation failed")
+      put("data", buildJsonObject { put("err", buildJsonObject { put("InstructionError", "Custom") }) })
+    }, "", requestCorrelated = true)
 
   @Test
   fun `parallel transactions are all sent`() = runBlocking {
