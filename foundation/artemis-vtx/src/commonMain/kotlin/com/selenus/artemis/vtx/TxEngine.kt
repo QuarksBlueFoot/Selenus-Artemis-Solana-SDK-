@@ -814,7 +814,20 @@ internal class TxPipeline(private val engine: TxEngine) {
         configureCandidate(ctx)
         return selectFormat(ctx.config) { version ->
             val candidate = when (version) {
-                TransactionVersion.V1 -> buildV1(ctx, measured = null, provisional = provisional)
+                TransactionVersion.V1 -> {
+                    val built = buildV1(ctx, measured = null, provisional = provisional)
+                    // Provisional simulation omits a price-derived fee when
+                    // the compute limit is unknown. Reserve its eight bytes
+                    // before selecting a format; never discover a larger
+                    // final wire size after simulation.
+                    if (provisional && ctx.body.isNotEmpty() &&
+                        ctx.config.priorityFeeLamports == null &&
+                        ctx.requestedBudget.computeUnitLimit == null &&
+                        (ctx.requestedBudget.computeUnitPrice ?: 0L) > 0L) {
+                        requireFits(built.footprint.copy(serializedBytes = built.footprint.serializedBytes + 8), ctx.config)
+                    }
+                    built
+                }
                 TransactionVersion.V0 -> buildV0(ctx, ctx.body, ctx.requestedBudget)
                 TransactionVersion.LEGACY -> buildLegacy(ctx, ctx.body, ctx.requestedBudget)
             }

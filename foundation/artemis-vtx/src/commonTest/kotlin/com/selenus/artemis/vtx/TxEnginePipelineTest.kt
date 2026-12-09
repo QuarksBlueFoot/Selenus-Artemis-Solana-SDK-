@@ -121,6 +121,20 @@ class TxEnginePipelineTest {
   }
 
   @Test
+  fun `provisional simulation reserves the final v1 fee width before dispatch`() = pipeline {
+    val rpc = ScriptedRpc()
+    val engine = engine(rpc)
+    val instructions = listOf(transfer(payer.publicKey, key(9), 5))
+    val config = TxConfig(version = TxVersion.V1, computeUnitPrice = 5000)
+    val full = requireNotNull(engine.planner(payer.publicKey, config).footprint(instructions))
+    val capped = config.copy(v1Limits = config.v1Limits.copy(maxTransactionSize = full.serializedBytes - 1))
+    assertNull(engine.planner(payer.publicKey, capped).footprint(instructions))
+    assertIs<TxResult.SendFailed>(engine.execute(instructions, payer, capped))
+    assertTrue(rpc.simulated.isEmpty())
+    assertTrue(rpc.sent.isEmpty())
+  }
+
+  @Test
   fun `v1 loaded size margin is proportional for large transactions`() = pipeline {
     val rpc = ScriptedRpc()
     rpc.loadedAccountsDataSize = 2_000_000

@@ -65,12 +65,16 @@ class RpcRouter private constructor(
             selected[method] ?: (chooseEndpoint(method) ?: throw RpcMethodUnavailableException(method))
                 .also { selected[method] = it }
         }
-        return partitionRpcBatch(methods, endpoints)
+        val groups = partitionRpcBatch(methods, endpoints)
+        // Validate every group's cost before issuing the first HTTP request.
+        rateLimiter?.let { limiter ->
+            for (group in groups) limiter.validateBatch(group.indexes.map { methods[it] })
+        }
+        return groups
     }
 
     internal suspend fun acquireBatch(methods: List<String>) {
-        val limiter = rateLimiter ?: return
-        for (method in methods) limiter.acquire(method)
+        rateLimiter?.acquireBatch(methods)
     }
 
     internal fun reportBatch(methods: List<String>, endpoint: String, latencyMs: Long?) {
@@ -217,56 +221,82 @@ class RpcMethodUnavailableException(val method: String) :
     RpcException("No configured endpoint currently supports RPC method $method")
 
 /**
- * Simple token-bucket rate limiter for RPC methods.
- *
- * Prevents hammering endpoints beyond their rate limits.
+ * Fixed-window limiter counting logical RPC calls, including batch items.
+ * Reserve global and method budgets together; never suspend while holding
+ * the lock. A batch must fit one window rather than accumulate tokens over
+ * multiple windows and emit an unbounded burst.
  */
 class RateLimiter(private val config: Config) {
 
     data class Config(
-        /** Max requests per second across all methods. */
+        /** Max logical RPC calls per second across all methods. */
         val maxRequestsPerSecond: Int = 40,
         /** Per-method overrides. */
         val methodLimits: Map<String, Int> = emptyMap()
-    )
-
-    private val globalTokens = java.util.concurrent.atomic.AtomicInteger(config.maxRequestsPerSecond)
-    private val methodTokens = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
-    @Volatile private var lastRefillMs = System.currentTimeMillis()
-
-    /**
-     * Acquire a token for the given method. Suspends briefly if rate limit is hit.
-     */
-    suspend fun acquire(method: String) {
-        refillIfNeeded()
-
-        val methodLimit = config.methodLimits[method]
-        if (methodLimit != null) {
-            val tokens = methodTokens.getOrPut(method) {
-                java.util.concurrent.atomic.AtomicInteger(methodLimit)
+    ) {
+        init {
+            require(maxRequestsPerSecond > 0 && methodLimits.values.all { it > 0 }) {
+                "RPC rate limits must be positive"
             }
-            while (tokens.get() <= 0) {
-                kotlinx.coroutines.delay(50)
-                refillIfNeeded()
-            }
-            tokens.decrementAndGet()
         }
-
-        while (globalTokens.get() <= 0) {
-            kotlinx.coroutines.delay(50)
-            refillIfNeeded()
-        }
-        globalTokens.decrementAndGet()
     }
 
-    private fun refillIfNeeded() {
-        val now = System.currentTimeMillis()
-        if (now - lastRefillMs >= 1000) {
-            lastRefillMs = now
-            globalTokens.set(config.maxRequestsPerSecond)
-            for ((method, limit) in config.methodLimits) {
-                methodTokens[method]?.set(limit)
-            }
+    private val lock = Any()
+    private val limits = config.methodLimits.toMap()
+    private var available = config.maxRequestsPerSecond
+    private val used = HashMap<String, Int>()
+    private var windowStart = System.nanoTime()
+
+    suspend fun acquire(method: String) =
+        reserve(1, if (method in limits) mapOf(method to 1) else emptyMap())
+
+    private fun costs(methods: List<String>): Map<String, Int> {
+        require(methods.size <= config.maxRequestsPerSecond) {
+            "RPC batch exceeds the global per-window limit; split the batch"
         }
+        val counts = HashMap<String, Int>()
+        for (method in methods) {
+            val limit = limits[method] ?: continue
+            val count = (counts[method] ?: 0) + 1
+            require(count <= limit) { "RPC batch exceeds the per-method limit for $method; split the batch" }
+            counts[method] = count
+        }
+        return counts
+    }
+
+    internal fun validateBatch(methods: List<String>) {
+        costs(methods)
+    }
+
+    internal suspend fun acquireBatch(methods: List<String>) =
+        reserve(methods.size, costs(methods))
+
+    private suspend fun reserve(total: Int, counts: Map<String, Int>) {
+        if (total == 0) return
+        while (true) {
+            val remaining = synchronized(lock) {
+                val now = System.nanoTime()
+                if (now - windowStart >= WINDOW_NANOS) {
+                    windowStart = now
+                    available = config.maxRequestsPerSecond
+                    used.clear()
+                }
+                if (available >= total && counts.all { (method, count) ->
+                        (used[method] ?: 0) <= limits.getValue(method) - count
+                    }) {
+                    available -= total
+                    for ((method, count) in counts) used[method] = (used[method] ?: 0) + count
+                    0L
+                } else {
+                    WINDOW_NANOS - (now - windowStart)
+                }
+            }
+            if (remaining == 0L) return
+            kotlinx.coroutines.delay(maxOf(1L, (remaining + 999_999L) / 1_000_000L))
+        }
+    }
+
+    companion object {
+        private const val WINDOW_NANOS = 1_000_000_000L
     }
 }

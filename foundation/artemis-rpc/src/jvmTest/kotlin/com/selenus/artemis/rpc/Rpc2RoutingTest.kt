@@ -144,6 +144,21 @@ class Rpc2RoutingTest {
     }
 
     @Test
+    fun invalidBatchRateReservationFailsBeforeAnyGroupIsPosted(): Unit = runBlocking {
+        assertFailsWith<IllegalArgumentException> { RateLimiter.Config(maxRequestsPerSecond = 0) }
+        assertFailsWith<IllegalArgumentException> { RateLimiter.Config(methodLimits = mapOf("getBalance" to -1)) }
+        val router = RpcRouter.rpc2(listOf(account), listOf(history), listOf(live)) {
+            rateLimit(RateLimiter.Config(maxRequestsPerSecond = 4, methodLimits = mapOf("getBalance" to 1)))
+        }
+        val transport = Transport { _, _ -> error("unexpected post") }
+        val client = JsonRpcClient(router, transport = transport)
+        assertFailsWith<IllegalArgumentException> {
+            client.callBatch(listOf("getBlock" to null, "getBalance" to null, "getBalance" to null))
+        }
+        assertTrue(transport.calls.isEmpty())
+    }
+
+    @Test
     fun aBatchDoesNotReplayWriteOnTransportFailure(): Unit = runBlocking {
         var count = 0
         val transport = object : HttpTransport {
