@@ -2,6 +2,7 @@ package com.selenus.artemis.wallet.mwa.protocol
 
 import android.app.Activity
 import android.net.Uri
+import com.selenus.artemis.runtime.Base58
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -47,7 +48,13 @@ open class MwaClient(
 
   open suspend fun getCapabilities(session: MwaSession, timeoutMs: Long = 10_000): MwaCapabilities {
     val rsp = session.request("get_capabilities", timeoutMs = timeoutMs)
-    return parseResult(rsp)
+    val capabilities: MwaCapabilities = parseResult(rsp)
+    // Mandatory MWA 2.0 features need not be in the optional feature list.
+    @Suppress("DEPRECATION")
+    return if (session.sessionProperties?.protocolVersion == MwaSessionProperties.ProtocolVersion.V1 &&
+        capabilities.supportsSignAndSendTransactions == null) {
+        capabilities.copy(supportsSignAndSendTransactions = true)
+    } else capabilities
   }
 
   open suspend fun authorize(
@@ -85,6 +92,7 @@ open class MwaClient(
 
     val rsp = session.request("sign_transactions", params, timeoutMs = timeoutMs)
     val result: MwaSignTransactionsResult = parseResult(rsp)
+    check(result.signedPayloads.size == payloads.size) { "Wallet returned an unexpected signed payload count" }
     return result.signedPayloads.map { java.util.Base64.getDecoder().decode(it) }
   }
 
@@ -98,7 +106,8 @@ open class MwaClient(
     val params = json.encodeToJsonElement(MwaSignAndSendRequest.serializer(), MwaSignAndSendRequest(b64, options))
     val rsp = session.request("sign_and_send_transactions", params, timeoutMs = timeoutMs)
     val result: MwaSignAndSendResult = parseResult(rsp)
-    return result.signatures
+    // MWA returns Base64; Solana RPC and WalletSession use Base58 IDs.
+    return MwaSignatureCodec.decodeBatch(result.signatures, payloads.size).map(Base58::encode)
   }
 
   /**

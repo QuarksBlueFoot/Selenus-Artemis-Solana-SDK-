@@ -133,7 +133,8 @@ class WalletJsonRpcDispatchTest {
                 maxMessagesPerSigningRequest = 3,
                 supportedTransactionVersions = listOf(
                     MobileWalletAdapterConfig.TxVersion.Legacy,
-                    MobileWalletAdapterConfig.TxVersion.V0
+                    MobileWalletAdapterConfig.TxVersion.V0,
+                    MobileWalletAdapterConfig.TxVersion.V1
                 ),
                 optionalFeatures = setOf(
                     MobileWalletAdapterConfig.FEATURE_SIGN_TRANSACTIONS
@@ -149,6 +150,7 @@ class WalletJsonRpcDispatchTest {
             val versions = result["supported_transaction_versions"] as JsonArray
             assertEquals("legacy", (versions[0] as JsonPrimitive).contentOrNull)
             assertEquals(0, (versions[1] as JsonPrimitive).intOrNull)
+            assertEquals(1, (versions[2] as JsonPrimitive).intOrNull)
             assertTrue((result["features"] as JsonArray).any {
                 (it as JsonPrimitive).contentOrNull == MobileWalletAdapterConfig.FEATURE_SIGN_AND_SEND_TRANSACTIONS
             })

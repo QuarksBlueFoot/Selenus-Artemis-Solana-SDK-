@@ -18,7 +18,7 @@ import com.selenus.artemis.wallet.mwa.walletlib.MobileWalletAdapterConfig as Art
  * optionalFeatures, timeout)`.
  *
  * Transaction versions on the wire are either the string `"legacy"` or
- * the integer `0`; upstream uses `Object[]` to carry both shapes. The
+ * integers 0 or 1; upstream uses `Object[]` to carry both shapes. The
  * shim accepts the upstream `Object[]` and projects each entry onto
  * the typed Artemis [TxVersion].
  */
@@ -31,17 +31,9 @@ class MobileWalletAdapterConfig(
 ) {
     /** Bridge into the Artemis type the runtime actually operates on. */
     fun toArtemis(): ArtemisMobileWalletAdapterConfig {
-        val versions = supportedTransactionVersions.map { entry ->
-            when (entry) {
-                is Number -> ArtemisMobileWalletAdapterConfig.TxVersion.V0
-                is String -> when (entry.lowercase()) {
-                    "legacy" -> ArtemisMobileWalletAdapterConfig.TxVersion.Legacy
-                    "0" -> ArtemisMobileWalletAdapterConfig.TxVersion.V0
-                    else -> ArtemisMobileWalletAdapterConfig.TxVersion.Legacy
-                }
-                else -> ArtemisMobileWalletAdapterConfig.TxVersion.Legacy
-            }
-        }
+        val versions = supportedTransactionVersions.map {
+            ArtemisMobileWalletAdapterConfig.TxVersion.fromWireValue(it)
+        }.distinct()
         return ArtemisMobileWalletAdapterConfig(
             maxTransactionsPerSigningRequest = maxTransactionsPerSigningRequest,
             maxMessagesPerSigningRequest = maxMessagesPerSigningRequest,

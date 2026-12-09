@@ -81,6 +81,24 @@ class MwaSessionLifecycleTest {
     }
 
     @Test(timeout = 10_000)
+    fun transactionSignaturesCrossTheRpcBoundaryAsBase58() = runBlocking<Unit> {
+        val transport = Transport()
+        val session = MwaSession(transport, Aes128Gcm(key))
+        val peer = Aes128Gcm(key)
+        val expected = ByteArray(64) { (it + 1).toByte() }
+        try {
+            val pending = async { MwaClient().signAndSend(session, listOf(byteArrayOf(1))) }
+            val frame = withTimeout(2000) { transport.outgoing.receive() }
+            val id = Json.parseToJsonElement(peer.decrypt(1, frame).decodeToString()).jsonObject["id"]!!.jsonPrimitive.int
+            val encoded = java.util.Base64.getEncoder().encodeToString(expected)
+            session.handleIncoming(peer.encrypt(1, """{"jsonrpc":"2.0","id":$id,"result":{"signatures":["$encoded"]}}""".toByteArray()))
+            assertEquals(com.selenus.artemis.runtime.Base58.encode(expected), pending.await().single())
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test(timeout = 10_000)
     fun typedProtocolErrorsReachTheClient() = runBlocking<Unit> {
         val transport = Transport()
         val session = MwaSession(transport, Aes128Gcm(key))

@@ -91,6 +91,20 @@ class MwaWalletlibCompatParityTest {
         assertEquals(2, artemis.supportedTransactionVersions.size)
     }
 
+    @Test
+    fun `compat V1 capability is distinct from V0 and unknown versions fail closed`() {
+        val native = MobileWalletAdapterConfig(
+            supportedTransactionVersions = arrayOf<Any>(1, "1", 1L)
+        ).toArtemis()
+        assertEquals(listOf(com.selenus.artemis.wallet.mwa.walletlib.MobileWalletAdapterConfig.TxVersion.V1),
+            native.supportedTransactionVersions)
+        for (unsupported in listOf<Any>(2, -1, 1.5, "unknown")) {
+            assertTrue(runCatching {
+                MobileWalletAdapterConfig(supportedTransactionVersions = arrayOf(unsupported)).toArtemis()
+            }.isFailure)
+        }
+    }
+
     // ─── AuthIssuerConfig + InMemoryAuthRepository ──────────────────
 
     @Test

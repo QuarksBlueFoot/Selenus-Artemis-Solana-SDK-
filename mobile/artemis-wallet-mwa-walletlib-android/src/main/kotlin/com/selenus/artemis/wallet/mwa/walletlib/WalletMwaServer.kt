@@ -181,6 +181,7 @@ internal class WalletMwaServer(
                 when (v) {
                     is MobileWalletAdapterConfig.TxVersion.Legacy -> add("legacy")
                     is MobileWalletAdapterConfig.TxVersion.V0 -> add(0)
+                    is MobileWalletAdapterConfig.TxVersion.V1 -> add(1)
                 }
             }
         }

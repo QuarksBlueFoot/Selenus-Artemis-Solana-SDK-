@@ -58,12 +58,12 @@
 ## main/kotlin/com/solana/mobilewalletadapter/walletlib/protocol/MobileWalletAdapterConfig.kt (package com.solana.mobilewalletadapter.walletlib.protocol)
   L25  class MobileWalletAdapterConfig(
   L33  fun toArtemis(): ArtemisMobileWalletAdapterConfig {
-  L34  val versions = supportedTransactionVersions.map { entry ->
-  L60  const val OPTIONAL_FEATURE_SIGN_TRANSACTIONS: String = "solana:signTransactions"
-  L61  const val OPTIONAL_FEATURE_SIGN_AND_SEND_TRANSACTIONS: String =
-  L63  const val OPTIONAL_FEATURE_SIGN_MESSAGES: String = "solana:signMessages"
-  L64  const val OPTIONAL_FEATURE_SIGN_IN_WITH_SOLANA: String = "solana:signInWithSolana"
-  L65  const val OPTIONAL_FEATURE_CLONE_AUTHORIZATION: String = "solana:cloneAuthorization"
+  L34  val versions = supportedTransactionVersions.map {
+  L52  const val OPTIONAL_FEATURE_SIGN_TRANSACTIONS: String = "solana:signTransactions"
+  L53  const val OPTIONAL_FEATURE_SIGN_AND_SEND_TRANSACTIONS: String =
+  L55  const val OPTIONAL_FEATURE_SIGN_MESSAGES: String = "solana:signMessages"
+  L56  const val OPTIONAL_FEATURE_SIGN_IN_WITH_SOLANA: String = "solana:signInWithSolana"
+  L57  const val OPTIONAL_FEATURE_CLONE_AUTHORIZATION: String = "solana:cloneAuthorization"
 
 ## main/kotlin/com/solana/mobilewalletadapter/walletlib/protocol/MobileWalletAdapterServer.kt (package com.solana.mobilewalletadapter.walletlib.protocol)
   L29  class MobileWalletAdapterServer {
@@ -168,30 +168,32 @@
   L81  fun `MobileWalletAdapterConfig translates legacy + V0 string and number`() {
   L82  val config = MobileWalletAdapterConfig(
   L88  val artemis = config.toArtemis()
-  L97  fun `compat InMemoryAuthRepository round-trips an AuthRecord`() {
-  L98  val repo: AuthRepository = InMemoryAuthRepository(AuthIssuerConfig(name = "Parity Wallet"))
-  L101  val accounts = arrayOf(
-  L112  val issued: AuthRecord = repo.issue(
-  L125  val looked = repo.fromAuthToken(issued.authToken)
-  L140  fun `MobileWalletAdapterServer typed exceptions carry the expected payload`() {
-  L141  val invalid = MobileWalletAdapterServer.InvalidPayloadsException(
-  L147  val notSubmitted = MobileWalletAdapterServer.NotSubmittedException(
-  L153  val chain = MobileWalletAdapterServer.ChainNotSupportedException("solana:devnet")
-  L157  val cluster = MobileWalletAdapterServer.ClusterNotSupportedException("devnet")
-  L164  fun `JsonRpc20Server defines the canonical error codes and version`() {
-  L179  fun `DefaultWalletIconProvider returns null when either input is missing`() {
-  L180  val provider: WalletIconProvider = DefaultWalletIconProvider()
-  L188  fun `marker interfaces are reachable at upstream FQN`() {
-  L191  val markers: Array<Class<*>> = arrayOf(
-  L202  fun `RemoteWebSocketServerScenario is constructible for remote association`() {
-  L203  val callbacks = object : Scenario.Callbacks {
-  L211  val uri = Uri.parse("solana-wallet:/v1/associate/remote?association=BNXVtVHa2-FNJtcLqJlh-ofyKAFVHZNs9-PPGRoBlgklgwgnmwOLUzEDJSc8FdMHK0fY3sd5DVCsoaTcEGr0lwk&reflector=test.example&id=AQID")
-  L212  val remote = AssociationUri.parse(uri) as RemoteAssociationUri
-  L213  val scenario = RemoteWebSocketServerScenario(
-  L225  val javaUri = try {
-  L236  val ssp = javaUri.rawSchemeSpecificPart
-  L237  val (pathPart, queryPart) = if (ssp.contains('?')) {
-  L238  val q = ssp.indexOf('?')
-  L241  val pathDecoded = pathPart
-  L244  val queryParams: Map<String, String> = if (queryPart.isEmpty()) emptyMap() else {
-  L246  val eq = kv.indexOf('=')
+  L95  fun `compat V1 capability is distinct from V0 and unknown versions fail closed`() {
+  L96  val native = MobileWalletAdapterConfig(
+  L111  fun `compat InMemoryAuthRepository round-trips an AuthRecord`() {
+  L112  val repo: AuthRepository = InMemoryAuthRepository(AuthIssuerConfig(name = "Parity Wallet"))
+  L115  val accounts = arrayOf(
+  L126  val issued: AuthRecord = repo.issue(
+  L139  val looked = repo.fromAuthToken(issued.authToken)
+  L154  fun `MobileWalletAdapterServer typed exceptions carry the expected payload`() {
+  L155  val invalid = MobileWalletAdapterServer.InvalidPayloadsException(
+  L161  val notSubmitted = MobileWalletAdapterServer.NotSubmittedException(
+  L167  val chain = MobileWalletAdapterServer.ChainNotSupportedException("solana:devnet")
+  L171  val cluster = MobileWalletAdapterServer.ClusterNotSupportedException("devnet")
+  L178  fun `JsonRpc20Server defines the canonical error codes and version`() {
+  L193  fun `DefaultWalletIconProvider returns null when either input is missing`() {
+  L194  val provider: WalletIconProvider = DefaultWalletIconProvider()
+  L202  fun `marker interfaces are reachable at upstream FQN`() {
+  L205  val markers: Array<Class<*>> = arrayOf(
+  L216  fun `RemoteWebSocketServerScenario is constructible for remote association`() {
+  L217  val callbacks = object : Scenario.Callbacks {
+  L225  val uri = Uri.parse("solana-wallet:/v1/associate/remote?association=BNXVtVHa2-FNJtcLqJlh-ofyKAFVHZNs9-PPGRoBlgklgwgnmwOLUzEDJSc8FdMHK0fY3sd5DVCsoaTcEGr0lwk&reflector=test.example&id=AQID")
+  L226  val remote = AssociationUri.parse(uri) as RemoteAssociationUri
+  L227  val scenario = RemoteWebSocketServerScenario(
+  L239  val javaUri = try {
+  L250  val ssp = javaUri.rawSchemeSpecificPart
+  L251  val (pathPart, queryPart) = if (ssp.contains('?')) {
+  L252  val q = ssp.indexOf('?')
+  L255  val pathDecoded = pathPart
+  L258  val queryParams: Map<String, String> = if (queryPart.isEmpty()) emptyMap() else {
+  L260  val eq = kv.indexOf('=')
