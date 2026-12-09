@@ -10,7 +10,9 @@ package com.selenus.artemis.rpc
  * Implementations should perform one HTTP dispatch per call without hidden
  * retries or redirects. JsonRpcClient owns read retry policy; TxEngine owns
  * transaction rebroadcast. A custom transport that replays writes violates
- * that boundary.
+ * that boundary. The JVM client runs this method on interruptible IO.
+ * Custom transports must honor thread interruption (or implement their own
+ * timeouts); the SDK cannot forcibly stop arbitrary blocking user code.
  */
 interface HttpTransport {
   data class Response(val code: Int, val body: String, val headers: Map<String, String> = emptyMap())

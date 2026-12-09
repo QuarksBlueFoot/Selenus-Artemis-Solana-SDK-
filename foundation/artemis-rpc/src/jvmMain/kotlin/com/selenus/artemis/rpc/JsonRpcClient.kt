@@ -3,15 +3,22 @@ package com.selenus.artemis.rpc
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Authenticator
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody
 import okio.BufferedSink
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -34,6 +41,10 @@ class JsonRpcClient(
 ) : RpcClient {
   private val id = AtomicLong(1)
   private val mediaType = "application/json".toMediaType()
+
+  init {
+    require(config.maxAttempts > 0) { "RPC client attempt limit must be positive" }
+  }
 
   // Share the connection pool, but suppress transport-level follow-ups for
   // calls whose application semantics are not replay-safe.
@@ -84,7 +95,32 @@ class JsonRpcClient(
     router = router
   )
 
-  override suspend fun call(method: String, params: JsonElement?): JsonObject {
+  override suspend fun call(method: String, params: JsonElement?): JsonObject =
+    call(method, params, DEFAULT_REQUEST_OPTIONS)
+
+  /** Apply a deadline and a reduced retry budget to this logical request only. */
+  suspend fun call(
+    method: String,
+    params: JsonElement? = null,
+    options: RpcRequestOptions
+  ): JsonObject = executeRpcRequest(options, config.maxAttempts) { attempts ->
+    callInternal(method, params, attempts)
+  }
+
+  /**
+   * Share transport, routing, request IDs and connection pools with this client.
+   * The options apply to each logical call made through the returned client,
+   * not to an entire multi-call transaction workflow.
+   */
+  fun withRequestOptions(options: RpcRequestOptions): RpcClient = object : RpcClient {
+    override suspend fun call(method: String, params: JsonElement?): JsonObject =
+      this@JsonRpcClient.call(method, params, options)
+
+    override suspend fun callBatch(requests: List<Pair<String, JsonElement?>>): List<JsonObject> =
+      this@JsonRpcClient.callBatch(requests, options)
+  }
+
+  private suspend fun callInternal(method: String, params: JsonElement?, attemptLimit: Int): JsonObject {
     val requestId = id.getAndIncrement()
     val retrySafe = Rpc2Methods.isReadOnly(method) || method == "simulateTransaction"
     val payload = buildJsonObject {
@@ -98,11 +134,11 @@ class JsonRpcClient(
     var lastErr: Throwable? = null
     var missingEndpoints: Set<String> = emptySet()
 
-    while (attempt <= config.maxAttempts) {
+    while (attempt <= attemptLimit) {
       val target = router?.selectEndpoint(method, missingEndpoints) ?: endpointPool?.selectEndpoint() ?: endpoint
       val start = System.currentTimeMillis()
       try {
-        val bodyText = withContext(Dispatchers.IO) { doPost(payload, target, retrySafe) }
+        val bodyText = doPost(payload, target, retrySafe)
         val json = RpcEnvelope.single(bodyText, requestId)
         val error = json["error"] as? JsonObject
         val latency = System.currentTimeMillis() - start
@@ -123,7 +159,7 @@ class JsonRpcClient(
           // Only explicitly known reads may discover another configured route.
           // Never convert method-not-found into an empty account or balance.
           if (router != null && json["id"] !is JsonNull && errorCode == -32601 &&
-              Rpc2Methods.isReadOnly(method) && attempt < config.maxAttempts) {
+              Rpc2Methods.isReadOnly(method) && attempt < attemptLimit) {
             missingEndpoints = missingEndpoints + target
             if (router.hasEligibleEndpoint(method, missingEndpoints)) {
               attempt++
@@ -143,7 +179,7 @@ class JsonRpcClient(
         else endpointPool?.reportFailure(target)
         // Submission retries belong to the transaction engine, which knows
         // the signature and whether any earlier delivery was uncertain.
-        if (!retrySafe || !shouldRetry(t, attempt)) break
+        if (!retrySafe || !shouldRetry(t, attempt, attemptLimit)) break
         val sleep = backoff.backoffMs(attempt, config)
         delay(sleep)
         attempt += 1
@@ -170,14 +206,28 @@ class JsonRpcClient(
    * ))
    * ```
    */
-  override suspend fun callBatch(requests: List<Pair<String, JsonElement?>>): List<JsonObject> {
+  override suspend fun callBatch(requests: List<Pair<String, JsonElement?>>): List<JsonObject> =
+    callBatch(requests, DEFAULT_REQUEST_OPTIONS)
+
+  /** The deadline covers every group; the attempt limit applies per group. */
+  suspend fun callBatch(
+    requests: List<Pair<String, JsonElement?>>,
+    options: RpcRequestOptions
+  ): List<JsonObject> = executeRpcRequest(options, config.maxAttempts) { attempts ->
+    callBatchInternal(requests, attempts)
+  }
+
+  private suspend fun callBatchInternal(
+    requests: List<Pair<String, JsonElement?>>,
+    attemptLimit: Int
+  ): List<JsonObject> {
     if (requests.isEmpty()) return emptyList()
-    val routed = router ?: return callBatchGroup(requests, null)
+    val routed = router ?: return callBatchGroup(requests, null, attemptLimit)
     val groups = routed.planBatch(requests.map { it.first })
     val ordered = arrayOfNulls<JsonObject>(requests.size)
     for (group in groups) {
       val part = group.indexes.map { requests[it] }
-      val responses = callBatchGroup(part, group.endpoint)
+      val responses = callBatchGroup(part, group.endpoint, attemptLimit)
       group.indexes.forEachIndexed { local, original -> ordered[original] = responses[local] }
     }
     return ordered.map { checkNotNull(it) }
@@ -185,7 +235,8 @@ class JsonRpcClient(
 
   private suspend fun callBatchGroup(
     requests: List<Pair<String, JsonElement?>>,
-    fixedEndpoint: String?
+    fixedEndpoint: String?,
+    attemptLimit: Int
   ): List<JsonObject> {
     val methods = requests.map { it.first }
     val retrySafe = methods.all(Rpc2Methods::isReadOnly)
@@ -210,12 +261,12 @@ class JsonRpcClient(
     var attempt = 1
     var lastErr: Throwable? = null
 
-    while (attempt <= config.maxAttempts) {
+    while (attempt <= attemptLimit) {
       val target = fixedEndpoint ?: endpointPool?.selectEndpoint() ?: endpoint
       router?.acquireBatch(methods)
       val start = System.currentTimeMillis()
       try {
-        val bodyText = withContext(Dispatchers.IO) { doPost(batchPayload, target, retrySafe) }
+        val bodyText = doPost(batchPayload, target, retrySafe)
         val mapped = RpcEnvelope.batch(bodyText, idToIndex)
         val latency = System.currentTimeMillis() - start
         if (router != null) {
@@ -239,7 +290,7 @@ class JsonRpcClient(
         if (router != null) router.reportBatch(methods, target, null)
         else endpointPool?.reportFailure(target)
         // Whole-batch replay is unsafe when even one method may mutate state.
-        if (!retrySafe || !shouldRetry(t, attempt)) break
+        if (!retrySafe || !shouldRetry(t, attempt, attemptLimit)) break
         val sleep = backoff.backoffMs(attempt, config)
         delay(sleep)
         attempt += 1
@@ -249,15 +300,18 @@ class JsonRpcClient(
     throw (lastErr ?: RpcException("unknown_rpc_error"))
   }
 
-  private fun doPost(body: String, targetUrl: String, retrySafe: Boolean): String {
+  private suspend fun doPost(body: String, targetUrl: String, retrySafe: Boolean): String {
+    currentCoroutineContext().ensureActive()
     if (transport != null) {
-      val resp = transport.postJson(
-        url = targetUrl,
-        body = body,
-        headers = mapOf("Content-Type" to "application/json")
-      )
-      if (resp.code < 200 || resp.code >= 300) throw RpcHttpException(resp.code)
-      return resp.body
+      return runInterruptible(Dispatchers.IO) {
+        val resp = transport.postJson(
+          url = targetUrl,
+          body = body,
+          headers = mapOf("Content-Type" to "application/json")
+        )
+        if (resp.code < 200 || resp.code >= 300) throw RpcHttpException(resp.code)
+        resp.body
+      }
     }
 
     val payload = body.toRequestBody(mediaType)
@@ -275,14 +329,31 @@ class JsonRpcClient(
       .build()
 
     val client = if (retrySafe) http else singleDispatchHttp
-    client.newCall(req).execute().use { resp ->
-      if (!resp.isSuccessful) throw RpcHttpException(resp.code)
-      return resp.body?.string() ?: throw RpcException("Empty response body")
+    val call = client.newCall(req)
+    return suspendCancellableCoroutine { continuation ->
+      continuation.invokeOnCancellation { call.cancel() }
+      call.enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+          continuation.resumeWith(Result.failure(e))
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+          // Consume and close the response on OkHttp's dispatcher even if
+          // cancellation wins the race with successful completion.
+          val outcome = runCatching {
+            response.use { resp ->
+              if (!resp.isSuccessful) throw RpcHttpException(resp.code)
+              resp.body?.string() ?: throw RpcException("Empty response body")
+            }
+          }
+          continuation.resumeWith(outcome)
+        }
+      })
     }
   }
 
-  private fun shouldRetry(t: Throwable, attempt: Int): Boolean {
-    if (attempt >= config.maxAttempts) return false
+  private fun shouldRetry(t: Throwable, attempt: Int, attemptLimit: Int): Boolean {
+    if (attempt >= attemptLimit) return false
     if (t is RpcResponseException || t is RpcProtocolException) return false
     if (t is RpcHttpException) {
       if (t.code == 429) return config.retryOnHttp429
@@ -315,5 +386,9 @@ class JsonRpcClient(
       return config.retryOnTimeout
     }
     return false
+  }
+
+  private companion object {
+    val DEFAULT_REQUEST_OPTIONS = RpcRequestOptions()
   }
 }
