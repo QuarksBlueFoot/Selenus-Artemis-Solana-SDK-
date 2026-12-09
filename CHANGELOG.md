@@ -6,6 +6,9 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Walletlib independently advertises Solana transaction V1; unsupported compatibility configuration tokens fail rather than masquerading as V0 or legacy. Decode MWA Base64 transaction signatures at the protocol boundary and return canonical Base58 IDs to native callers. Validate response cardinality. Negotiated modern MWA sessions recognize mandatory sign-and-send even when omitted from optional feature lists.
+- Forward wallet confirmation and batch sequencing options. Stop subsequent chunks after a failed or uncertain send, retain valid partial IDs reported by the wallet and reject error-bearing outcomes in WalletSession and the compatibility bridge. A local broadcaster returning only a signature does not prove confirmation. Wire-value codec checks passed in isolation; full Android and compatibility suites remain unqualified.
+
 - Correct local MWA association roles: the dapp connects to the wallet's loopback listener using the standard path and negotiates binary or Base64 transport. One native frame engine replaces duplicate local framing; writes use bounded reusable buffers. Ordered request emission, explicit queue limits, request deadlines, strict encrypted-response handling and typed wallet errors prevent silent hangs and miscorrelation. External-wallet and full Android conformance remain unqualified.
 
 - V1 footprint analysis shares configuration and structural validation with compilation, measuring candidates without ordering keys or constructing compiled instructions/index buffers. The isolated scan passed 10,000 randomized equivalence checks; full compiler/engine regression and an opt-in JVM allocation/latency workload are included.

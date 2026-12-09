@@ -15,3 +15,9 @@ The signed HELLO and ephemeral ECDH remain the association boundary. Browser ori
 The shared transport source was exercised independently on Kotlin/JVM with real loopback TCP sockets. Tests cover binary messages in both directions at length boundaries, a raw Base64 peer and upgrade/frame pipelining, delayed listener startup, invalid masking/RSV/control framing and interleaving, unsupported subprotocols and explicit queue failure. The module includes regression tests for the native request queue, typed errors and corrected dapp/wallet round trip.
 
 Full Android compilation, device lifecycle testing, real external-wallet conformance and compatibility across MWA releases remain release gates. No complete MWA parity claim is made on the basis of the isolated transport checks.
+
+## Transaction capabilities and submission outcomes
+
+Solana V1 is live; wallets opt into V1 capability advertisement only after their signing backend supports that wire format. This is independent of the negotiated MWA session protocol. The native client converts canonical Base64 wallet transaction signatures to Base58 IDs for RPC and rejects wrong response counts. Modern negotiated sessions recognize mandatory sign-and-send when its legacy boolean is absent. The compatibility configuration rejects unknown transaction versions rather than advertising a different format.
+
+Native wallet sends forward the requested commitment and batch sequencing policy. A successful wallet response to a requested commitment is wallet-reported confirmation; a custom RPC broadcaster that returns only a signature does not establish confirmation. Batch processing stops at the first failed or uncertain chunk. Valid partial IDs in NOT_SUBMITTED are retained as error-bearing results, not success. Callers must reconcile them before retrying. The wire-value helper passed 200,000 randomized padded/unpadded signature encoding round trips; full Android and external-wallet qualification remain pending.

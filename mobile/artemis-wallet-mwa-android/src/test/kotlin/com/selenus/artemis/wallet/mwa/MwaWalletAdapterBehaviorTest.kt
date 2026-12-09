@@ -242,6 +242,7 @@ class MwaWalletAdapterBehaviorTest {
         val call = client.signAndSendCalls.single()
         assertEquals(true, call.options?.skipPreflight)
         assertEquals(2, call.options?.maxRetries)
+        assertEquals("confirmed", call.options?.commitment)
     }
 
     /**
@@ -289,6 +290,7 @@ class MwaWalletAdapterBehaviorTest {
 
         assertEquals("ONCHAIN-SIG", res.signature)
         assertNull(res.error)
+        assertFalse(res.confirmed)
         assertTrue(broadcasted?.contentEquals(signedPayload) == true)
     }
 
@@ -309,6 +311,39 @@ class MwaWalletAdapterBehaviorTest {
         val res = adapter.signAndSendTransactions(txs, SendTransactionOptions())
 
         assertEquals(listOf("S1", "S2", "S3"), res.results.map { it.signature })
+    }
+
+    @Test
+    fun `wallet batch stops after a partial submission and retains reported ids`() = runBlocking {
+        val signature = ByteArray(64) { 7 }
+        val encoded = base64(signature)
+        val client = RecordingMwaClient(
+            capabilities = capsWithFeatures(MwaCapabilities.FEATURE_SIGN_AND_SEND_TRANSACTIONS)
+                .copy(maxTransactionsPerRequest = 2),
+            authorizeResponse = authResult("T", "addr"),
+            signAndSendError = MwaProtocolException(MwaErrorCodes.NOT_SUBMITTED, "partial",
+                """{"signatures":["$encoded",null]}""")
+        )
+        val batch = adapter(client).signAndSendTransactions(List(5) { ByteArray(8) }, SendTransactionOptions())
+        assertEquals(5, batch.results.size)
+        assertEquals(1, client.signAndSendCalls.size)
+        assertEquals(com.selenus.artemis.runtime.Base58.encode(signature), batch.results.first().signature)
+        assertTrue(batch.results.all { it.isFailure && !it.confirmed })
+        assertTrue(batch.results.drop(2).all { it.error!!.contains("Not attempted") })
+    }
+
+    @Test
+    fun `wallet batch rejects extra responses instead of producing extra results`() = runBlocking {
+        val client = RecordingMwaClient(
+            capabilities = capsWithFeatures(MwaCapabilities.FEATURE_SIGN_AND_SEND_TRANSACTIONS)
+                .copy(maxTransactionsPerRequest = 1),
+            authorizeResponse = authResult("T", "addr"),
+            signAndSendResponse = listOf("S1", "S2")
+        )
+        val batch = adapter(client).signAndSendTransactions(List(3) { ByteArray(8) }, SendTransactionOptions())
+        assertEquals(3, batch.results.size)
+        assertEquals(1, client.signAndSendCalls.size)
+        assertTrue(batch.results.all { it.isFailure })
     }
 
     /**

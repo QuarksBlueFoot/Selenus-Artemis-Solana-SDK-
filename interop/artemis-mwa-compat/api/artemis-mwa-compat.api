@@ -150,13 +150,13 @@
   L95  val signerAddr = addresses.getOrNull(i) ?: addresses.first()
   L96  val sig = adapter.signArbitraryMessage(
   L117  val options = com.selenus.artemis.wallet.SendTransactionOptions(
-  L126  val batch = adapter.signAndSendTransactions(transactions.toList(), options)
-  L127  val signatures = batch.results.map { result ->
-  L134  fun close() {
-  L148  val decoded = accounts.map { it.toAuthorizedAccount() }.toTypedArray()
-  L149  val signIn = signInResult?.let { sir ->
-  L185  fun attach(
-  L189  val bridge = MwaSessionBridge(adapter)
+  L127  val batch = adapter.signAndSendTransactions(transactions.toList(), options)
+  L132  val signatures = batch.results.map { result ->
+  L139  fun close() {
+  L153  val decoded = accounts.map { it.toAuthorizedAccount() }.toTypedArray()
+  L154  val signIn = signInResult?.let { sir ->
+  L190  fun attach(
+  L194  val bridge = MwaSessionBridge(adapter)
 
 ## main/kotlin/com/solana/mobilewalletadapter/clientlib/TransactionResult.kt (package com.solana.mobilewalletadapter.clientlib)
   L19  sealed class TransactionResult<out T> {

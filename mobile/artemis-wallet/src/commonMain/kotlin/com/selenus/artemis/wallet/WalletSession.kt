@@ -12,6 +12,7 @@ import com.selenus.artemis.vtx.TxPrepareResult
 import com.selenus.artemis.vtx.TxResult
 import com.selenus.artemis.vtx.TxVersion
 import com.selenus.artemis.vtx.UnsupportedTransactionVersionException
+import com.selenus.artemis.vtx.UnconfirmedSendException
 import com.selenus.artemis.vtx.WalletSubmissionIntegrityException
 import com.selenus.artemis.vtx.WireTransaction
 import kotlinx.serialization.json.JsonArray
@@ -189,6 +190,11 @@ class WalletSession private constructor(
             throw e
         } catch (e: Exception) {
             return TxResult.SendFailed(e, attempts = 1)
+        }
+        if (sent.error != null) {
+            val cause = IllegalStateException(sent.error)
+            val error = if (sent.signature.isNotEmpty()) UnconfirmedSendException(sent.signature, cause) else cause
+            return TxResult.SendFailed(error, attempts = 1)
         }
         if (sent.signature.isEmpty()) {
             return TxResult.SendFailed(IllegalStateException("The wallet did not return a signature"), attempts = 1)

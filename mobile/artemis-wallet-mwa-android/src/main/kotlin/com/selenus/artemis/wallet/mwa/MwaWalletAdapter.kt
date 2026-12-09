@@ -19,6 +19,16 @@ import com.selenus.artemis.wallet.mwa.protocol.MwaSignInPayload
 import com.selenus.artemis.wallet.mwa.protocol.MwaSignInResult
 import com.selenus.artemis.wallet.mwa.protocol.MwaAccount
 import com.selenus.artemis.wallet.mwa.protocol.MwaAuthorizeResult
+import com.selenus.artemis.wallet.mwa.protocol.MwaProtocolException
+import com.selenus.artemis.wallet.mwa.protocol.MwaErrorCodes
+import com.selenus.artemis.wallet.mwa.protocol.MwaSignatureCodec
+import com.selenus.artemis.runtime.Base58
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 
 
 /**
@@ -28,7 +38,7 @@ import com.selenus.artemis.wallet.mwa.protocol.MwaAuthorizeResult
  * - Full MWA 2.0 client API coverage (authorize, reauthorize, deauthorize, cloneAuthorization)
  * - Feature detection via get_capabilities
  * - Fallback routing between sign-only and sign-and-send
- * - Support for transaction versions (legacy + v0)
+ * - Support for transaction versions (legacy, v0 and v1 when advertised)
  * - Sequential transaction support via waitForCommitmentToSendNextTransaction
  * 
  * Source-compatible with Solana Mobile clientlib-ktx flows through the compat shims.
@@ -302,7 +312,8 @@ class MwaWalletAdapter(
         // Use MWA sign-and-send with options mapped to MwaSendOptions
         val mwaOptions = mapToMwaOptions(options)
         val sigs = client.signAndSend(s, listOf(transaction), options = mwaOptions)
-        val signature = sigs.firstOrNull() ?: ""
+        check(sigs.size == 1 && sigs.single().isNotEmpty()) { "Wallet returned an invalid signature count" }
+        val signature = sigs.single()
         SendTransactionResult(
           signature = signature,
           confirmed = options.waitForConfirmation,
@@ -317,22 +328,22 @@ class MwaWalletAdapter(
         //   2. Otherwise return the signed raw bytes in `signedRaw` so the
         //      caller can broadcast from their own RPC. Never discard the
         //      signed artifact.
-        val signed = client.signTransactions(s, listOf(transaction)).firstOrNull()
-          ?: return SendTransactionResult(
-            signature = "",
-            confirmed = false,
-            slot = null,
-            error = "Wallet returned no signed payload"
-          )
+        check(c.supportsSignTransactions()) { "Wallet does not support transaction signing" }
+        val signedPayloads = client.signTransactions(s, listOf(transaction))
+        check(signedPayloads.size == 1) { "Wallet returned an unexpected signed payload count" }
+        val signed = signedPayloads.single()
         val localBroadcaster = broadcaster
         if (localBroadcaster != null) {
-          val signature = localBroadcaster.broadcast(signed, options)
-          SendTransactionResult(
-            signature = signature,
-            confirmed = options.waitForConfirmation,
-            slot = null,
-            error = null
-          )
+          try {
+            val signature = localBroadcaster.broadcast(signed, options)
+            check(signature.isNotEmpty()) { "RPC broadcaster returned no signature" }
+            SendTransactionResult(signature, confirmed = false)
+          } catch (e: CancellationException) {
+            throw e
+          } catch (_: Exception) {
+            SendTransactionResult("", confirmed = false,
+              error = "Broadcast outcome uncertain; reconcile before retrying", signedRaw = signed)
+          }
         } else {
           SendTransactionResult(
             signature = "",
@@ -343,13 +354,10 @@ class MwaWalletAdapter(
           )
         }
       }
+    } catch (e: CancellationException) {
+      throw e
     } catch (e: Exception) {
-      SendTransactionResult(
-        signature = "",
-        confirmed = false,
-        slot = null,
-        error = e.message ?: "Unknown error during signAndSendTransaction"
-      )
+      failedWalletBatch(e, 1).single()
     }
   }
 
@@ -375,95 +383,55 @@ class MwaWalletAdapter(
     val parts = chunk(transactions, max)
     val results = ArrayList<SendTransactionResult>(transactions.size)
 
-    if (c.supportsSignAndSend()) {
-      val mwaOptions = mapToMwaOptions(options)
-      
-      for (part in parts) {
-        try {
-          val sigs = client.signAndSend(s, part, options = mwaOptions)
-          // Map each signature to a result
-          for ((index, sig) in sigs.withIndex()) {
-            results.add(SendTransactionResult(
-              signature = sig,
-              confirmed = options.waitForConfirmation,
-              slot = null,
-              error = null
-            ))
-          }
-        } catch (e: Exception) {
-          // Mark all transactions in this batch as failed
-          for (i in part.indices) {
-            results.add(SendTransactionResult(
-              signature = "",
-              confirmed = false,
-              slot = null,
-              error = e.message ?: "Batch send failed"
-            ))
-          }
-        }
+    // Do not advance into another wallet approval after a failed or
+    // uncertain chunk. Preserve earlier IDs and any signed artifacts.
+    var stopped = false
+    val walletSends = c.supportsSignAndSend()
+    val mwaOptions = mapToMwaOptions(options)
+    for (part in parts) {
+      if (stopped) {
+        repeat(part.size) { results.add(notAttempted()) }
+        continue
       }
-    } else {
-      // Wallet-only signing path. For each batch, sign via the wallet and
-      // either route through the injected broadcaster or return the signed
-      // raw bytes. Never discard a signed artifact.
-      val localBroadcaster = broadcaster
-      for (part in parts) {
-        try {
+      try {
+        if (walletSends) {
+          val signatures = client.signAndSend(s, part, options = mwaOptions)
+          check(signatures.size == part.size && signatures.all { it.isNotEmpty() }) {
+            "Wallet returned an unexpected signature count"
+          }
+          for (signature in signatures) {
+            results.add(SendTransactionResult(signature, confirmed = options.waitForConfirmation))
+          }
+        } else {
+          check(c.supportsSignTransactions()) { "Wallet does not support transaction signing" }
           val signedBatch = client.signTransactions(s, part)
-          for ((index, signed) in signedBatch.withIndex()) {
-            if (localBroadcaster != null) {
-              try {
-                val signature = localBroadcaster.broadcast(signed, options)
-                results.add(SendTransactionResult(
-                  signature = signature,
-                  confirmed = options.waitForConfirmation,
-                  slot = null,
-                  error = null
-                ))
-              } catch (e: Exception) {
-                // Broadcast failed; hand the signed bytes back so the caller
-                // can retry at their own RPC boundary.
-                results.add(SendTransactionResult(
-                  signature = "",
-                  confirmed = false,
-                  slot = null,
-                  error = "Broadcast failed: ${e.message ?: "unknown"}",
-                  signedRaw = signed
-                ))
-              }
+          check(signedBatch.size == part.size) { "Wallet returned an unexpected signed payload count" }
+          for (signed in signedBatch) {
+            if (stopped) {
+              results.add(notAttempted(signed))
+            } else if (broadcaster == null) {
+              results.add(SendTransactionResult("", confirmed = false, signedRaw = signed))
             } else {
-              results.add(SendTransactionResult(
-                signature = "",
-                confirmed = false,
-                slot = null,
-                error = null,
-                signedRaw = signed
-              ))
+              try {
+                val signature = broadcaster.broadcast(signed, options)
+                check(signature.isNotEmpty()) { "RPC broadcaster returned no signature" }
+                // A signature alone is not evidence of confirmation.
+                results.add(SendTransactionResult(signature, confirmed = false))
+              } catch (e: CancellationException) {
+                throw e
+              } catch (_: Exception) {
+                results.add(SendTransactionResult("", confirmed = false,
+                  error = "Broadcast outcome uncertain; reconcile before retrying", signedRaw = signed))
+                stopped = true
+              }
             }
-          }
-          // Guard against wallets that return fewer signed payloads than
-          // requested. Mark the missing slots explicitly rather than
-          // silently returning a shorter list.
-          if (signedBatch.size < part.size) {
-            for (i in signedBatch.size until part.size) {
-              results.add(SendTransactionResult(
-                signature = "",
-                confirmed = false,
-                slot = null,
-                error = "Wallet returned fewer signed payloads than requested"
-              ))
-            }
-          }
-        } catch (e: Exception) {
-          for (i in part.indices) {
-            results.add(SendTransactionResult(
-              signature = "",
-              confirmed = false,
-              slot = null,
-              error = e.message ?: "Sign failed"
-            ))
           }
         }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        results.addAll(failedWalletBatch(e, part.size))
+        stopped = true
       }
     }
 
@@ -473,13 +441,45 @@ class MwaWalletAdapter(
   /**
    * Maps Artemis SendTransactionOptions to MWA-specific options.
    */
+  private fun notAttempted(signed: ByteArray? = null) =
+    SendTransactionResult("", confirmed = false, error = "Not attempted after an earlier batch failure", signedRaw = signed)
+
+  /** Keep reported IDs without treating a partial response as success. */
+  private fun failedWalletBatch(error: Exception, size: Int): List<SendTransactionResult> {
+    val known = if (error is MwaProtocolException && error.code == MwaErrorCodes.NOT_SUBMITTED) {
+      runCatching {
+        val data = Json.parseToJsonElement(requireNotNull(error.data)) as JsonObject
+        val signatures = data["signatures"] as JsonArray
+        require(signatures.size == size)
+        signatures.map { entry ->
+          if (entry is JsonNull) "" else {
+            require(entry is JsonPrimitive && entry.isString)
+            Base58.encode(MwaSignatureCodec.decode(entry.content))
+          }
+        }
+      }.getOrNull()
+    } else null
+    val message = if (error is MwaProtocolException)
+      "MWA ${error.code}: ${error.message}; reconcile before retrying"
+    else "MWA submission or signing outcome unavailable; reconcile before retrying"
+    return List(size) { i ->
+      SendTransactionResult(known?.get(i).orEmpty(), confirmed = false, error = message)
+    }
+  }
+
   private fun mapToMwaOptions(options: SendTransactionOptions): MwaSendOptions? {
     // Create MWA options from Artemis options
     return MwaSendOptions(
       minContextSlot = options.minContextSlot,
+      commitment = when {
+        options.waitForConfirmation -> options.commitment.name.lowercase()
+        options.waitForCommitmentToSendNextTransaction -> options.batchCommitment.name.lowercase()
+        else -> null
+      },
       skipPreflight = options.skipPreflight,
       maxRetries = options.maxRetries,
-      preflightCommitment = options.preflightCommitment.name.lowercase()
+      preflightCommitment = options.preflightCommitment.name.lowercase(),
+      waitForCommitmentToSendNextTransaction = options.waitForCommitmentToSendNextTransaction
     )
   }
 

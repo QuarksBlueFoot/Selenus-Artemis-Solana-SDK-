@@ -98,6 +98,7 @@ Feature-by-feature source and evidence matrix for the Kotlin/Android Solana SDK 
 |---|---|---|---|
 | MWA 2.1.0 client API shape | `artemis-mwa-compat`, `artemis-mwa-clientlib-compat`, `artemis-mwa-common-compat` | Verified | 2.1.0 metadata, tests, API snapshots |
 | `transact(sender, signInPayload, block)` high-level flow | `artemis-mwa-compat` | Verified | source surface and behavior tests |
+| Wallet V1 capability and submission wire values | `artemis-wallet-mwa-android`, `artemis-wallet-mwa-walletlib-android`, `artemis-mwa-walletlib-compat` | Implemented; isolated wire-value checks passed | `MwaWireValuesTest`, `MwaSessionLifecycleTest`, walletlib capability fixtures and batch outcome tests; full Android qualification pending |
 | Native MWA local transport | `artemis-wallet-mwa-android`, `artemis-wallet-mwa-walletlib-android` | Implemented; isolated TCP transport checks passed | `MwaLocalTransportTest`, `MwaSessionLifecycleTest`, `RoundTripWithClientTest`; full Android and real-wallet qualification pending |
 | MWA sign messages / sign transactions / sign and send | `artemis-wallet-mwa-android`, compat modules | Verified | MWA tests and batch result tests |
 | Wallet responses checked before use (signed transaction or bare signature) | `artemis-vtx` `WalletSigning`, `artemis-wallet`, `artemis-seed-vault` | Verified | `WalletSigningTest`, `SeedVaultPayloadsTest`, `SendPipelineSigningTest` |
