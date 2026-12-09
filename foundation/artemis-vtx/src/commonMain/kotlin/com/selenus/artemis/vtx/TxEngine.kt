@@ -6,6 +6,7 @@ import com.selenus.artemis.rpc.BlockhashCache
 import com.selenus.artemis.rpc.RpcApi
 import com.selenus.artemis.rpc.RpcHttpException
 import com.selenus.artemis.rpc.RpcProtocolException
+import com.selenus.artemis.rpc.RpcResponseException
 import com.selenus.artemis.rpc.TransactionSimulationResult
 import com.selenus.artemis.runtime.Base58
 import com.selenus.artemis.runtime.PlatformBase64
@@ -17,6 +18,9 @@ import com.selenus.artemis.tx.Transaction
 import com.selenus.artemis.tx.TransactionVersion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Staged transaction execution pipeline: prepare, simulate, sign, send, confirm.
@@ -349,7 +353,7 @@ data class TxConfig(
     val requireSimulationSuccess: Boolean = true,
     /** If true, wait for transaction confirmation after send. */
     val awaitConfirmation: Boolean = false,
-    /** Number of times the transaction may be rebuilt and sent again after a blockhash expiry or an RPC failure before anything was sent. */
+    /** Rebuild attempts before possible submission, including a definite preflight blockhash rejection. */
     val retries: Int = 2,
     /** Skip RPC preflight checks (faster but less safe). */
     val skipPreflight: Boolean = false,
@@ -566,9 +570,9 @@ sealed class TxResult {
 class TransactionExecutionException(val signature: String, val err: String) :
     RuntimeException("Transaction $signature failed on chain: $err")
 
-/** The blockhash expired before the transaction landed. It can no longer land. */
+/** The validity window ended without a known execution outcome. The transaction may already have landed. */
 class BlockhashExpiredException(val signature: String) :
-    RuntimeException("Transaction $signature expired before it was confirmed")
+    RuntimeException("Transaction $signature passed its validity window; reconcile its execution outcome before replacing it")
 
 /**
  * The RPC did not acknowledge the send, so whether the transaction reached
@@ -638,18 +642,10 @@ internal class TxPipeline(private val engine: TxEngine) {
                         }
                         is Confirmation.Failed ->
                             return fail(ctx, TransactionExecutionException(signature, outcome.err))
-                        Confirmation.Expired -> {
-                            // The blockhash is past its last valid height, so this
-                            // transaction can never land. Only now is it safe to
-                            // build and sign a replacement.
-                            lastError = BlockhashExpiredException(signature)
-                            if (attempt <= ctx.config.retries) {
-                                emitRetrying(ctx, attempt, lastError)
-                                ctx.needsFreshBlockhash = true
-                                continue
-                            }
-                            break
-                        }
+                        Confirmation.Expired ->
+                            // Expiry prevents future landing, not past execution.
+                            // A partial history index cannot prove non-inclusion.
+                            return fail(ctx, BlockhashExpiredException(signature))
                         Confirmation.Unknown -> {
                             ArtemisEventBus.emit(
                                 ArtemisEvent.Tx.Failed(signature = signature, message = "confirmation timed out")
@@ -1055,34 +1051,30 @@ internal class TxPipeline(private val engine: TxEngine) {
         var lastError: Throwable? = null
 
         for (i in 1..SAME_BYTES_SEND_ATTEMPTS) {
-            try {
-                val acknowledged = engine.send(base64, ctx.config.skipPreflight, ctx.minContextSlot)
-                ctx.submitted = true
-                ctx.signature = expected
-                if (acknowledged != expected) {
-                    throw UnconfirmedSendException(expected, RpcSignatureMismatchException(expected, acknowledged))
-                }
-                return
+            val acknowledged = try {
+                engine.send(base64, ctx.config.skipPreflight, ctx.minContextSlot)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                if (e is RpcProtocolException) {
-                    // An invalid acknowledgement is not proof of rejection.
-                    ctx.submitted = true
-                    ctx.signature = expected
-                    throw UnconfirmedSendException(expected, e)
-                }
-                // A rejection (bad blockhash, failed preflight) means the node
-                // refused the transaction; let the caller rebuild or give up.
-                if (!isTransient(e)) throw e
-                // A timeout or dropped connection says nothing about whether
-                // the node took it. Sending the identical bytes again is safe:
-                // the cluster deduplicates by signature.
+                val rejection = !ctx.config.skipPreflight && isDefinitePreflightRejection(e)
+                val action = submissionFailureAction(ctx.submitted, rejection,
+                    e !is RpcProtocolException && isTransient(e), i < SAME_BYTES_SEND_ATTEMPTS)
+                if (action == SubmissionFailureAction.REJECTED) throw e
+                // Once a send may have reached the cluster, retain its ID even
+                // if a later dispatch returns a definite preflight rejection.
                 ctx.submitted = true
                 ctx.signature = expected
                 lastError = e
-                if (i < SAME_BYTES_SEND_ATTEMPTS) delay(RETRY_BACKOFF_MS * i)
+                if (action == SubmissionFailureAction.RECONCILE) throw UnconfirmedSendException(expected, e)
+                delay(RETRY_BACKOFF_MS * i)
+                continue
             }
+            ctx.submitted = true
+            ctx.signature = expected
+            if (acknowledged != expected) {
+                throw UnconfirmedSendException(expected, RpcSignatureMismatchException(expected, acknowledged))
+            }
+            return
         }
         throw UnconfirmedSendException(expected, lastError)
     }
@@ -1102,16 +1094,15 @@ internal class TxPipeline(private val engine: TxEngine) {
             if (poll % REBROADCAST_EVERY_POLLS == 0) {
                 if (lastValid != null) {
                     val height = try {
-                        engine.rpc.getBlockHeight("confirmed")
+                        engine.rpc.getBlockHeight("finalized")
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Throwable) {
                         null
                     }
                     if (height != null && height > lastValid) {
-                        // Past the last valid height. Look once more so a
-                        // transaction that landed in the final block is not
-                        // reported as expired.
+                        // Stop rebroadcast after finalized height passes the
+                        // validity window. Missing history is not a verdict.
                         return statusOf(signature) ?: Confirmation.Expired
                     }
                 }
@@ -1138,8 +1129,10 @@ internal class TxPipeline(private val engine: TxEngine) {
         } catch (_: Throwable) {
             null
         } ?: return null
-        if (status.hasError) return Confirmation.Failed(status.err.toString())
-        if (status.isConfirmed) return Confirmation.Confirmed(status.slot)
+        if (status.isConfirmed) {
+            if (status.hasError) return Confirmation.Failed(status.err.toString())
+            return Confirmation.Confirmed(status.slot)
+        }
         return null
     }
 
@@ -1147,21 +1140,28 @@ internal class TxPipeline(private val engine: TxEngine) {
     // Error classification
     // ═══════════════════════════════════════════════════════════════════════
 
-    private fun isRetryable(e: Throwable): Boolean = isBlockhashRejection(e) || isTransient(e)
+    private fun isRetryable(e: Throwable): Boolean =
+        if (isDefinitePreflightRejection(e)) isBlockhashRejection(e) else isTransient(e)
 
-    /** The node refused the transaction because its blockhash is unknown or too old. */
-    private fun isBlockhashRejection(e: Throwable): Boolean {
-        val msg = e.message?.lowercase() ?: return false
-        return msg.contains("blockhash not found") ||
-            msg.contains("blockhashnotfound") ||
-            msg.contains("block height exceeded") ||
-            (msg.contains("blockhash") && msg.contains("expired"))
+    private fun preflightError(e: Throwable): kotlinx.serialization.json.JsonElement? {
+        if (e !is RpcResponseException || !e.requestCorrelated || e.code != -32002) return null
+        return (e.data as? JsonObject)?.get("err")?.takeUnless { it is JsonNull }
     }
+
+    /** Only a correlated, structured simulation rejection establishes this boundary. */
+    private fun isDefinitePreflightRejection(e: Throwable): Boolean {
+        val error = preflightError(e)
+        return error is JsonObject || (error is JsonPrimitive && error.isString)
+    }
+
+    private fun isBlockhashRejection(e: Throwable): Boolean =
+        preflightError(e) == JsonPrimitive("BlockhashNotFound")
 
     /** A failure of the transport or the endpoint, not a verdict on the transaction. */
     private fun isTransient(e: Throwable): Boolean {
         if (e is RpcHttpException) return e.code == 429 || e.code in 500..599
-        if (isBlockhashRejection(e)) return false
+        if (e is RpcResponseException && e.code == -32005) return true
+        if (isDefinitePreflightRejection(e)) return false
         val msg = e.message?.lowercase() ?: return false
         return msg.contains("timeout") ||
             msg.contains("timed out") ||

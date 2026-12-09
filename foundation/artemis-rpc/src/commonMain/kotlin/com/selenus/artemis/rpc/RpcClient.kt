@@ -76,7 +76,14 @@ sealed class BatchItemResult {
 open class RpcException(message: String) : RuntimeException(message)
 
 /** JSON-RPC failure with its structured error and exact response envelope intact. */
-class RpcResponseException(val error: JsonObject, val rawResponse: String) : RpcException(error.toString()) {
+class RpcResponseException(
+    val error: JsonObject,
+    val rawResponse: String,
+    /** False for a valid error envelope whose request ID could not be established. */
+    val requestCorrelated: Boolean
+) : RpcException(error.toString()) {
+    constructor(error: JsonObject, rawResponse: String) : this(error, rawResponse, true)
+
     val code: Int = (error["code"] as? JsonPrimitive)?.content?.toIntOrNull() ?: -32000
     val rpcMessage: String = (error["message"] as? JsonPrimitive)?.content ?: error.toString()
     val data: JsonElement? = error["data"]

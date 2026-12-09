@@ -5,6 +5,7 @@ import com.selenus.artemis.rpc.RpcClient
 import com.selenus.artemis.rpc.RpcException
 import com.selenus.artemis.rpc.RpcHttpException
 import com.selenus.artemis.rpc.RpcProtocolException
+import com.selenus.artemis.rpc.RpcResponseException
 import com.selenus.artemis.runtime.Base58
 import com.selenus.artemis.runtime.Keypair
 import com.selenus.artemis.runtime.PlatformBase64
@@ -370,7 +371,7 @@ class TxEnginePipelineTest {
   @Test
   fun `a rejected blockhash is replaced and the transaction rebuilt`() = pipeline {
     val rpc = ScriptedRpc()
-    rpc.sendFailures.add(RpcException("Transaction simulation failed: Blockhash not found"))
+    rpc.sendFailures.add(preflightFailure(JsonPrimitive("BlockhashNotFound")))
     val result = engine(rpc).execute(listOf(transfer(payer.publicKey, key(9), 5)), payer)
 
     val success = assertIs<TxResult.Success>(result)
@@ -391,6 +392,39 @@ class TxEnginePipelineTest {
     assertEquals(rpc.sendAttempts[0].signature, rpc.sendAttempts[1].signature)
     assertEquals(1, rpc.blockhashRequests)
   }
+
+  @Test
+  fun `a later preflight rejection cannot erase a previous uncertain send`() = pipeline {
+    val rpc = ScriptedRpc()
+    rpc.sendFailures.add(RpcHttpException(503))
+    rpc.sendFailures.add(preflightFailure(JsonPrimitive("BlockhashNotFound")))
+    val result = assertIs<TxResult.SendFailed>(engine(rpc).execute(listOf(transfer(payer.publicKey, key(9), 5)), payer))
+    assertIs<UnconfirmedSendException>(result.error)
+    assertEquals(1, rpc.blockhashRequests)
+    assertEquals(2, rpc.sendAttempts.size)
+    assertEquals(1, rpc.sendAttempts.map { it.signature }.distinct().size)
+    assertEquals(rpc.sendAttempts.first().signature, result.signatureOrNull)
+  }
+
+  @Test
+  fun `an unidentified rejection or unclassified transport exception remains uncertain`() = pipeline {
+    for (failure in listOf(preflightFailure(JsonPrimitive("BlockhashNotFound"), correlated = false),
+        IllegalStateException("broken pipe"))) {
+      val rpc = ScriptedRpc()
+      rpc.sendFailures.add(failure)
+      val result = assertIs<TxResult.SendFailed>(engine(rpc).execute(listOf(transfer(payer.publicKey, key(9), 5)), payer))
+      assertIs<UnconfirmedSendException>(result.error)
+      assertEquals(rpc.sendAttempts.single().signature, result.signatureOrNull)
+      assertEquals(1, rpc.blockhashRequests)
+    }
+  }
+
+  private fun preflightFailure(err: JsonElement, correlated: Boolean = true): RpcResponseException =
+    RpcResponseException(buildJsonObject {
+      put("code", -32002)
+      put("message", "Transaction simulation failed")
+      put("data", buildJsonObject { put("err", err) })
+    }, "", requestCorrelated = correlated)
 
   @Test
   fun `an rpc that never acknowledges the send is reported with the signature to check`() = pipeline {
@@ -437,7 +471,7 @@ class TxEnginePipelineTest {
   @Test
   fun `a program error from preflight is not retried`() = pipeline {
     val rpc = ScriptedRpc()
-    rpc.sendFailures.add(RpcException("Transaction simulation failed: custom program error: 0x1"))
+    rpc.sendFailures.add(preflightFailure(buildJsonObject { put("InstructionError", JsonArray(listOf(JsonPrimitive(0), JsonPrimitive("Custom")))) }))
     val failed = assertIs<TxResult.SendFailed>(
       engine(rpc).execute(listOf(transfer(payer.publicKey, key(9), 5)), payer)
     )
@@ -482,21 +516,30 @@ class TxEnginePipelineTest {
   }
 
   @Test
-  fun `an expired blockhash is the one case that signs a replacement`() = pipeline {
+  fun `expired blockhash and absent history retain the id without signing a replacement`() = pipeline {
     val rpc = ScriptedRpc()
-    var firstSignature: String? = null
-    rpc.status = { signature ->
-      if (firstSignature == null) firstSignature = signature
-      if (signature == firstSignature) JsonNull else confirmed()
-    }
-    // The chain moves past the first blockhash's last valid height.
-    rpc.blockHeight = { if (rpc.blockhashRequests == 1) ScriptedRpc.FIRST_LAST_VALID + 1 else 0 }
-    val result = engine(rpc).execute(listOf(transfer(payer.publicKey, key(9), 5)), payer, confirming)
+    rpc.status = { JsonNull }
+    rpc.blockHeight = { ScriptedRpc.FIRST_LAST_VALID + 1 }
+    val result = assertIs<TxResult.SendFailed>(
+      engine(rpc).execute(listOf(transfer(payer.publicKey, key(9), 5)), payer, confirming)
+    )
+    assertIs<BlockhashExpiredException>(result.error)
+    assertEquals(rpc.sent.single().signature, result.signatureOrNull)
+    assertEquals(1, rpc.blockhashRequests)
+    assertEquals(1, rpc.sendAttempts.size)
+  }
 
-    val success = assertIs<TxResult.Success>(result)
-    assertEquals(2, success.attempts)
-    assertNotEquals(firstSignature, success.signature)
-    assertEquals(2, rpc.blockhashRequests)
+  @Test
+  fun `processed error is not terminal before the fork reaches confirmation`() = pipeline {
+    val rpc = ScriptedRpc()
+    var polls = 0
+    rpc.status = { if (++polls == 1)
+      JsonObject((failedOnChain() as JsonObject) + ("confirmationStatus" to JsonPrimitive("processed")))
+      else confirmed()
+    }
+    assertIs<TxResult.Success>(engine(rpc).execute(listOf(transfer(payer.publicKey, key(9), 5)), payer, confirming))
+    assertEquals(2, polls)
+    assertEquals(1, rpc.blockhashRequests)
   }
 
   @Test

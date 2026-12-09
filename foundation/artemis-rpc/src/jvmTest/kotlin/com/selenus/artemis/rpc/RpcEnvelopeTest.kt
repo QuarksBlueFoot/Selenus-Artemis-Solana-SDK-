@@ -56,7 +56,39 @@ class RpcEnvelopeTest {
         val error = assertFailsWith<RpcResponseException> { rpc.call("getHealth") }
         assertEquals(-32005, error.code)
         assertEquals("Too many requests", error.rpcMessage)
+        kotlin.test.assertFalse(error.requestCorrelated)
         assertEquals(1, transport.calls)
+    }
+
+    @Test
+    fun singleWritesAndUnknownMethodsNeverReplayTransportFailures(): Unit = runBlocking {
+        for (method in listOf("sendTransaction", "requestAirdrop", "providerSpecificMutation")) {
+            var calls = 0
+            val rpc = JsonRpcClient("https://rpc.example", transport = object : HttpTransport {
+                override fun postJson(url: String, body: String, headers: Map<String, String>): HttpTransport.Response {
+                    calls++
+                    return HttpTransport.Response(503, "")
+                }
+            }, config = RpcClientConfig(maxAttempts = 3, baseBackoffMs = 0))
+            assertFailsWith<RpcHttpException> { rpc.call(method) }
+            assertEquals(1, calls)
+        }
+    }
+
+    @Test
+    fun knownReadsAndSimulationKeepBoundedRetryBehavior(): Unit = runBlocking {
+        for (method in listOf("getBalance", "simulateTransaction")) {
+            var calls = 0
+            val rpc = JsonRpcClient("https://rpc.example", transport = object : HttpTransport {
+                override fun postJson(url: String, body: String, headers: Map<String, String>): HttpTransport.Response {
+                    calls++
+                    if (calls == 1) return HttpTransport.Response(503, "")
+                    return HttpTransport.Response(200, result(Json.parseToJsonElement(body).jsonObject, JsonPrimitive(7)).toString())
+                }
+            }, config = RpcClientConfig(maxAttempts = 3, baseBackoffMs = 0))
+            assertEquals(JsonPrimitive(7), rpc.call(method)["result"])
+            assertEquals(2, calls)
+        }
     }
 
     @Test

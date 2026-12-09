@@ -260,10 +260,28 @@ open class RpcApi(private val client: RpcClient) {
   // Convenience overload for single signature
   suspend fun getSignatureStatus(signature: String, searchTransactionHistory: Boolean = true): JsonObject? {
     val res = getSignatureStatuses(listOf(signature), searchTransactionHistory)
-    val value = res["value"]?.jsonArray
-    val item = value?.getOrNull(0)
-    if (item == null || item is JsonNull) return null
-    return item.jsonObject
+    return signatureStatusValues(res, 1).single()
+  }
+
+  /** Correlation requires one well-shaped status (or null) per requested ID. */
+  private fun signatureStatusValues(result: JsonObject, expected: Int): List<JsonObject?> {
+    val values = result["value"] as? JsonArray
+      ?: throw RpcProtocolException("Missing signature status values")
+    if (values.size != expected) throw RpcProtocolException("Signature status count mismatch")
+    return values.map { item ->
+      if (item is JsonNull) return@map null
+      val status = item as? JsonObject ?: throw RpcProtocolException("Invalid signature status")
+      val err = status["err"] ?: throw RpcProtocolException("Missing signature status error field")
+      if (err !is JsonNull && err !is JsonObject && (err !is JsonPrimitive || !err.isString)) {
+        throw RpcProtocolException("Invalid signature status error")
+      }
+      val level = status["confirmationStatus"]
+      if (level != null && level !is JsonNull &&
+          (level !is JsonPrimitive || !level.isString || level.content !in setOf("processed", "confirmed", "finalized"))) {
+        throw RpcProtocolException("Invalid signature confirmation status")
+      }
+      status
+    }
   }
 
   /**
@@ -662,10 +680,7 @@ suspend fun getVoteAccounts(commitment: String = "confirmed"): JsonObject {
    */
   suspend fun getSignatureStatusesTyped(signatures: List<String>, searchTransactionHistory: Boolean = true): List<SignatureStatusInfo?> {
     val json = getSignatureStatuses(signatures, searchTransactionHistory)
-    val value = json["value"]?.jsonArray ?: throw RpcException("Missing value in getSignatureStatuses response")
-    return value.map { elem ->
-      if (elem is JsonNull) null else SignatureStatusInfo.fromJson(elem.jsonObject)
-    }
+    return signatureStatusValues(json, signatures.size).map { it?.let(SignatureStatusInfo::fromJson) }
   }
 
   /**
@@ -718,25 +733,23 @@ suspend fun getVoteAccounts(commitment: String = "confirmed"): JsonObject {
     sleepMs: Long = 500,
     requireConfirmationStatus: String = "confirmed"
   ): Boolean {
+    require(requireConfirmationStatus in setOf("processed", "confirmed", "finalized")) {
+      "Invalid confirmation commitment"
+    }
     var attempt = 0
     while (attempt < maxAttempts) {
       attempt += 1
-      val st = getSignatureStatuses(listOf(signature), searchTransactionHistory = true)
-      val value = st["value"]?.jsonArray
-      val item = value?.getOrNull(0)
-      if (item != null && item !is JsonNull) {
-        val obj = item.jsonObject
-        val err = obj["err"]
-        if (err != null && err !is JsonNull) return false
-        val status = obj["confirmationStatus"]?.jsonPrimitive?.content
-        if (status != null) {
-          // finalized > confirmed > processed
-          if (status == "finalized") return true
-          if (status == "confirmed" && (requireConfirmationStatus == "confirmed" || requireConfirmationStatus == "processed")) return true
-          if (status == "processed" && requireConfirmationStatus == "processed") return true
-        }
+      val item = getSignatureStatus(signature, searchTransactionHistory = true)
+      if (item != null) {
+        val status = (item["confirmationStatus"] as? JsonPrimitive)?.content
+        // A processed failure may disappear with its fork. Only interpret
+        // an execution outcome once the requested commitment is reached.
+        val reached = status == "finalized" ||
+          (status == "confirmed" && requireConfirmationStatus != "finalized") ||
+          (status == "processed" && requireConfirmationStatus == "processed")
+        if (reached) return item["err"] is JsonNull
       }
-      delay(sleepMs)
+      if (attempt < maxAttempts) delay(sleepMs)
     }
     return false
   }

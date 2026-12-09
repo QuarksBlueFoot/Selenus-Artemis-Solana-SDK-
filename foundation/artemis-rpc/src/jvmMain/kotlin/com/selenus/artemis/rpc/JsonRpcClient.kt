@@ -5,7 +5,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
+import okhttp3.Authenticator
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody
+import okio.BufferedSink
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -31,6 +34,18 @@ class JsonRpcClient(
 ) : RpcClient {
   private val id = AtomicLong(1)
   private val mediaType = "application/json".toMediaType()
+
+  // Share the connection pool, but suppress transport-level follow-ups for
+  // calls whose application semantics are not replay-safe.
+  private val singleDispatchHttp by lazy {
+    http.newBuilder()
+      .retryOnConnectionFailure(false)
+      .followRedirects(false)
+      .followSslRedirects(false)
+      .authenticator(Authenticator.NONE)
+      .proxyAuthenticator(Authenticator.NONE)
+      .build()
+  }
 
   /**
    * Create a client backed by an endpoint pool for automatic failover.
@@ -71,6 +86,7 @@ class JsonRpcClient(
 
   override suspend fun call(method: String, params: JsonElement?): JsonObject {
     val requestId = id.getAndIncrement()
+    val retrySafe = Rpc2Methods.isReadOnly(method) || method == "simulateTransaction"
     val payload = buildJsonObject {
       put("jsonrpc", "2.0")
       put("id", requestId)
@@ -86,7 +102,7 @@ class JsonRpcClient(
       val target = router?.selectEndpoint(method, missingEndpoints) ?: endpointPool?.selectEndpoint() ?: endpoint
       val start = System.currentTimeMillis()
       try {
-        val bodyText = withContext(Dispatchers.IO) { doPost(payload, target) }
+        val bodyText = withContext(Dispatchers.IO) { doPost(payload, target, retrySafe) }
         val json = RpcEnvelope.single(bodyText, requestId)
         val error = json["error"] as? JsonObject
         val latency = System.currentTimeMillis() - start
@@ -103,7 +119,7 @@ class JsonRpcClient(
         // A null-ID error is an HTTP-exchange failure, not method evidence.
         if (json["id"] !is JsonNull) router?.observe(method, target, errorCode)
         if (error != null) {
-          val failure = RpcResponseException(error, bodyText)
+          val failure = RpcResponseException(error, bodyText, requestCorrelated = json["id"] !is JsonNull)
           // Only explicitly known reads may discover another configured route.
           // Never convert method-not-found into an empty account or balance.
           if (router != null && json["id"] !is JsonNull && errorCode == -32601 &&
@@ -125,7 +141,9 @@ class JsonRpcClient(
         lastErr = t
         if (router != null) router.reportFailure(method, target)
         else endpointPool?.reportFailure(target)
-        if (!shouldRetry(t, attempt)) break
+        // Submission retries belong to the transaction engine, which knows
+        // the signature and whether any earlier delivery was uncertain.
+        if (!retrySafe || !shouldRetry(t, attempt)) break
         val sleep = backoff.backoffMs(attempt, config)
         delay(sleep)
         attempt += 1
@@ -197,7 +215,7 @@ class JsonRpcClient(
       router?.acquireBatch(methods)
       val start = System.currentTimeMillis()
       try {
-        val bodyText = withContext(Dispatchers.IO) { doPost(batchPayload, target) }
+        val bodyText = withContext(Dispatchers.IO) { doPost(batchPayload, target, retrySafe) }
         val mapped = RpcEnvelope.batch(bodyText, idToIndex)
         val latency = System.currentTimeMillis() - start
         if (router != null) {
@@ -231,7 +249,7 @@ class JsonRpcClient(
     throw (lastErr ?: RpcException("unknown_rpc_error"))
   }
 
-  private fun doPost(body: String, targetUrl: String = endpoint): String {
+  private fun doPost(body: String, targetUrl: String, retrySafe: Boolean): String {
     if (transport != null) {
       val resp = transport.postJson(
         url = targetUrl,
@@ -242,12 +260,22 @@ class JsonRpcClient(
       return resp.body
     }
 
+    val payload = body.toRequestBody(mediaType)
+    // A one-shot request body prevents OkHttp's own follow-up interceptor
+    // from replaying a POST after its body has been transmitted.
+    val requestBody = if (retrySafe) payload else object : RequestBody() {
+      override fun contentType() = payload.contentType()
+      override fun contentLength() = payload.contentLength()
+      override fun writeTo(sink: BufferedSink) = payload.writeTo(sink)
+      override fun isOneShot() = true
+    }
     val req = Request.Builder()
       .url(targetUrl)
-      .post(body.toRequestBody(mediaType))
+      .post(requestBody)
       .build()
 
-    http.newCall(req).execute().use { resp ->
+    val client = if (retrySafe) http else singleDispatchHttp
+    client.newCall(req).execute().use { resp ->
       if (!resp.isSuccessful) throw RpcHttpException(resp.code)
       return resp.body?.string() ?: throw RpcException("Empty response body")
     }
