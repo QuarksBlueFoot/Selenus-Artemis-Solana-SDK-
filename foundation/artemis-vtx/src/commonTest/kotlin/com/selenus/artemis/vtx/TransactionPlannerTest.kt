@@ -190,6 +190,65 @@ class TransactionPlannerTest {
   }
 
   @Test
+  fun `resource policy splits sequence and parallel plans without changing wire footprints`() {
+    val instructions = (1..10).map(::transfer)
+    val plain = planner(TxVersion.V1)
+    var estimates = 0
+    val constrained = plain.withResourcePolicy(PlanResourcePolicy(
+      maxComputeUnits = 350_000, maxLoadedAccountBytes = 3500,
+      reserve = InstructionResourceEstimate(50_000, 500)
+    ) {
+      estimates++
+      InstructionResourceEstimate(100_000, 1000)
+    })
+    val ordered = constrained.plan(instructions)
+    assertEquals(listOf(3, 3, 3, 1), ordered.transactions().map { it.size })
+    assertEquals(instructions, ordered.transactions().flatten())
+    assertEquals(10, estimates, "accepted prefix must not be estimated again")
+    estimates = 0
+    val parallel = constrained.plan(InstructionPlan.parallel(instructions))
+    assertEquals(4, parallel.transactionCount)
+    assertEquals(1, parallel.depth)
+    assertEquals(10, estimates, "all parallel bin probes share candidate estimates")
+    for (tx in parallel.transactions()) {
+      assertTrue(tx.size <= 3)
+      assertEquals(plain.footprint(tx), constrained.footprint(tx))
+    }
+    assertNull(constrained.footprint(instructions))
+    assertTrue(plain.fits(instructions))
+  }
+
+  @Test
+  fun `resource constraints reject atomic groups and unknown instructions before execution`() {
+    val plain = planner(TxVersion.V1)
+    val strict = plain.withResourcePolicy(PlanResourcePolicy(maxComputeUnits = 200_000) {
+      if (it.programId == SYSTEM_PROGRAM) InstructionResourceEstimate(150_000) else null
+    })
+    assertFailsWith<TransactionTooLargeException> { strict.plan(InstructionPlan.atomic(transfer(1), transfer(2))) }
+    assertFailsWith<MissingInstructionResourceEstimateException> { strict.plan(listOf(write(0, 1))) }
+    val fallback = plain.withResourcePolicy(PlanResourcePolicy(maxComputeUnits = 200_000,
+      unknownEstimate = InstructionResourceEstimate(150_000)) { null })
+    assertEquals(2, fallback.plan(listOf(transfer(1), write(0, 1))).transactionCount)
+  }
+
+  @Test
+  fun `packed writes respect monotonic compute hints and preserve their full range`() {
+    val p = planner(TxVersion.V1).withResourcePolicy(PlanResourcePolicy(maxComputeUnits = 1000,
+      reserve = InstructionResourceEstimate(100)) { InstructionResourceEstimate(it.data.size.toLong() - 4) })
+    val plan = p.plan(InstructionPlan.packed(2500, ::write))
+    val pieces = plan.transactions().flatten().map(::decodeWrite)
+    assertEquals(listOf(0 to 900, 900 to 900, 1800 to 700), pieces)
+    assertEquals(3, plan.transactionCount)
+  }
+
+  @Test
+  fun `resource caps remain enforced on the explicit v0 fallback path`() {
+    val p = planner(TxVersion.V0, TxConfig(computeUnitLimit = 100_000))
+      .withResourcePolicy(PlanResourcePolicy(maxComputeUnits = 250_000) { InstructionResourceEstimate(60_000) })
+    assertEquals(2, p.plan(listOf(transfer(1), transfer(2))).transactionCount)
+  }
+
+  @Test
   fun `packed probes do not allocate the entire remaining payload`() {
     var largest = 0
     val total = 100_000

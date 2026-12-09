@@ -41,7 +41,8 @@ sealed class InstructionPlan {
    * each transaction allows. [build] makes the instruction for the piece
    * that starts at `offset` and covers `length` units. The builder must be
    * deterministic, with fit monotonic in length for each offset and open
-   * transaction; it may be called for probes that are not selected.
+   * transaction, including any resource estimates; it may be called for
+   * probes that are not selected.
    * Typical use is writing a buffer or account in chunks.
    */
   class Packed(val totalLength: Int, val build: (offset: Int, length: Int) -> Instruction) : InstructionPlan() {
