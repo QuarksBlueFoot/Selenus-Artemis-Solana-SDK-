@@ -6,6 +6,10 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Native V1-first AUTO defaults in TxConfig and ArtemisClient, retaining explicit legacy/V0 and V0-first selection. Wallet negotiation still restricts advertised formats. Provisional simulation reserves a future price-derived V1 fee field before format choice.
+- Incremental V1 topology summaries reuse accepted account sets across candidate probes in sequential, parallel and packed planning. Full compiler measurement remains the fallback for inline budget, nonce and alternate-format cases. Shared validation and config resolution prevent drift. Isolated randomized probe checks passed; native integration and competitive qualification are pending.
+- Explicit RPC 2.0 account/history/live routing preset for the 31 proposed moved methods. Endpoint-method observations are bounded and expiring; correlated method-not-found can redirect an allowlisted read within its configured route. Read batches partition and restore input order, cross-endpoint writes fail before dispatch, unsafe batches do not replay, and rate budgets are reserved atomically. No assertion of RPC 2.0 deployment conformance.
+
 - V1 footprint analysis shares configuration and structural validation with compilation, measuring candidates without ordering keys or constructing compiled instructions/index buffers. The isolated scan passed 10,000 randomized equivalence checks; full compiler/engine regression and an opt-in JVM allocation/latency workload are included.
 - Sol4k transaction compatibility now uses retained native wire snapshots, canonical decoding and signer-address slots. `TransactionMessage.newMessage` builds V0 as upstream does; `newV1Message` and `VersionedTransaction` cover native V1. V0 lookup contents are required for an editable projection, not for round-trip serialization. Legacy `Transaction` remains legacy-only. The API snapshot and focused regression fixtures were updated; full conformance is pending.
 

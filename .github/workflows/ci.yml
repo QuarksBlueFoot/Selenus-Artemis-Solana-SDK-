@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, modern-solana]
+    branches: [main, modern-solana, mwa-local-interop]
   pull_request:
 
 concurrency:

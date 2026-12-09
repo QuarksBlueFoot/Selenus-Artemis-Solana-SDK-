@@ -256,7 +256,7 @@ val result = engine.execute(
 
 v1 has two sharp edges and the engine handles both. the compute unit limit and the loaded-accounts limit default to zero, which fails any transaction that runs a program, so the engine sizes them from the simulation. and ComputeBudget instructions are ignored for configuration but still charged, so they get moved into the header.
 
-`TxVersion.AUTO` chooses among permitted formats. Wallet sessions prefer v1 when the wallet advertises support; explicit `TxConfig()` retains the older v0 default. Use `TxConfig(version = TxVersion.AUTO, preferV1 = true)` for v1-first native execution. Restrict `allowedTransactionVersions` to the target cluster and signing policy. The default v1 limits remain 4096 bytes and 64 accounts; proposed larger limits are not enabled automatically.
+`TxConfig()` now defaults to `TxVersion.AUTO` with V1 preferred. Wallet sessions intersect that choice with advertised transaction capabilities. Raw external signing callbacks do not advertise capabilities, so explicitly restrict `allowedTransactionVersions` or select `TxVersion.V0` / `TxVersion.LEGACY` for older signers and clusters. `TxConfig(version = TxVersion.AUTO, preferV1 = false)` retains V0-first adaptive selection. This is a change in the unpublished 2.4 development behavior, not a removal of earlier wire formats. V1 is live on mainnet; the active defaults are 4096 bytes and 64 accounts. Larger proposed limits are explicit configuration only.
 
 ```kotlin
 val planner = engine.planner(
@@ -275,7 +275,9 @@ val outcome = engine.execute(plan, listOf(keypair),
 
 The V1 structural scan passed 10,000 randomized isolated JVM comparisons against the previous layout and index construction algorithm. In a 24-instruction shared-account workload, five alternating 100,000-operation rounds on Kotlin/JVM 1.9 and Java 21 reported median 6.68 µs / 5,712 allocated bytes for the earlier algorithm and 4.23 µs / 2,848 bytes for the structural scan. The isolated harness used test dependencies: these are not full-SDK or competitor benchmarks. The new compiler and planner integration has its own regression tests and remains subject to full build qualification.
 
-Run the opt-in full native JVM workload described in [V1 measurement benchmark](docs/V1_MEASUREMENT_BENCHMARK.md) to compare current native measurement with compiled-message construction.
+Ordinary V1-first planning now retains a per-bin account topology during sequential packing, packed-write probing and parallel bin scoring. Candidate probes compute the union's marginal wire footprint without rescanning the accepted prefix or copying its account map; only the winning candidate is appended. The compiler and planner share footprint validation and V1 budget resolution. Inline ComputeBudget instructions, durable nonces and AUTO candidates requiring another format use the full measurement path. Keep input instructions and their backing buffers stable while planning. The engine reserves the final fee-field width before choosing a provisional simulation format.
+
+Run the opt-in full native JVM workloads described in [V1 measurement benchmark](docs/V1_MEASUREMENT_BENCHMARK.md) to compare measurement with compiled-message construction and cached topology unions with fresh scans. The isolated repeated-probe results are not end-to-end or competitor measurements.
 
 ### Bounded, dependency-aware plan execution
 
@@ -344,6 +346,23 @@ val fee = mint.extensions?.let {
 Native RPC exposes `getBalanceUnsigned`, `getAccountInfoUnsigned`, `getMultipleAccountsUnsigned`, `getTokenAccountInfoUnsigned` and `getMintInfoUnsigned`. Monetary values are read as `ULong` without floating-point conversion. Missing accounts remain null; malformed values raise `RpcProtocolException`. Legacy monetary `Long` methods throw `RpcUnsignedRangeException` when the amount cannot fit. Legacy `AccountInfo.rentEpoch` retains the raw unsigned bits for source compatibility; use `rentEpochUnsigned` (the rent-exempt sentinel is `ULong.MAX_VALUE`, or -1 as a signed Long). Account equality now includes data, executable state and rent epoch. Encoded data honors its base58/base64 tag, and a bare string follows the RPC binary/base58 convention; unsupported compressed data is rejected. The sol4k shim delegates these account reads to the same native parser and adapts to its BigInteger result shape.
 
 The isolated JVM wire/token-state harness passed 100,000 randomized comparisons against little-endian ByteBuffer reads, all 247 truncated mint/holding base sizes, invalid ranges, token tags and borrowed/snapshot checks. Full TLV, RPC and compatibility regression execution remains a release gate.
+
+### Split-service RPC routing (RPC 2.0)
+
+Solana's December 2026 [RPC 2.0 migration guidance](https://solana.com/upgrades/rpc-v2-0-and-agave-rpc-removal) describes the planned Agave v5.0 split between account state, ledger history and live-node RPC. For self-hosted or explicitly configured separate endpoints on the same cluster:
+
+```kotlin
+val router = RpcRouter.rpc2(
+    accountEndpoints = listOf(accountRpc),
+    historyEndpoints = listOf(historyRpc),
+    liveEndpoints = listOf(validatorRpc)
+)
+val rpc = RpcApi(JsonRpcClient(router))
+```
+
+The native JVM router assigns all 31 planned moved methods to the two read services and sends other methods to the configured live-node pool. The endpoint/method observation cache learns from correlated successful responses and method-not-found errors, with bounded capacity and expiry. Only allowlisted single reads may discover another configured endpoint after method-not-found. Routed read batches are partitioned by endpoint and restored to the original request order; per-item failures remain visible. Cross-service batches containing writes or unknown methods fail before dispatch. Batches containing writes or unknown methods are not automatically replayed after a transport failure.
+
+Optional rate limits count logical calls, including every batch item, and reserve the group budget atomically. Oversized groups are rejected before any HTTP dispatch. Routed read-group transport retries remain on their selected endpoint; a missing method in a batch is observed for later requests, not replayed. No endpoint is assumed to be current or fully indexed merely because a method responds. See [RPC 2.0 routing](docs/RPC_2_ROUTING.md) for configuration, commitment and index-coverage boundaries.
 
 ### RPC response integrity
 
