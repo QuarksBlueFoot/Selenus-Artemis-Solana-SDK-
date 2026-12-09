@@ -3,8 +3,12 @@ package com.selenus.artemis.vtx
 import com.selenus.artemis.runtime.Pubkey
 import com.selenus.artemis.tx.Instruction
 import com.selenus.artemis.tx.SolanaPrograms
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /** How explicit parallel branches compete for admission. */
@@ -208,6 +212,7 @@ internal suspend fun runScheduledPlan(
 
     while (graph.finished < graph.tasks.size) {
         while (inFlight < limit) {
+            currentCoroutineContext().ensureActive()
             val task = graph.takeReady(lookahead) { index ->
                 nonceBlocked || accesses == null || admission.allows(accesses[index])
             } ?: break
@@ -217,7 +222,19 @@ internal suspend fun runScheduledPlan(
             }
             accesses?.let { admission.change(it[task], 1) }
             inFlight++
-            launch { completions.send(CompletedTask(task, send(graph.tasks[task], confirmed))) }
+            launch {
+                try {
+                    val result = send(graph.tasks[task], confirmed)
+                    currentCoroutineContext().ensureActive()
+                    completions.send(CompletedTask(task, result))
+                } catch (cancelled: CancellationException) {
+                    // Child cancellation alone does not cancel coroutineScope.
+                    // Without a completion the dispatcher would wait forever.
+                    // Propagate cancellation, not a fabricated send outcome.
+                    this@coroutineScope.cancel(cancelled)
+                    throw cancelled
+                }
+            }
         }
         if (graph.finished == graph.tasks.size) break
         check(inFlight > 0) { "Transaction plan has no runnable task" }

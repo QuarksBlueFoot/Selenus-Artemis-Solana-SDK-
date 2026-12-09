@@ -3,6 +3,11 @@ package com.selenus.artemis.vtx
 import com.selenus.artemis.runtime.Pubkey
 import com.selenus.artemis.tx.AccountMeta
 import com.selenus.artemis.tx.Instruction
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -119,6 +124,40 @@ class PlanSchedulingTest {
             success(ix.id())
         }
         assertEquals(listOf("1", "2", "3"), result.signatures)
+    }
+
+    @Test
+    fun independentChildCancellationStopsAdmissionAndCleansUpSiblings(): Unit = runBlocking {
+        repeat(20) { round ->
+            val siblingStarted = CompletableDeferred<Unit>()
+            var siblingCleaned = false
+            val cause = assertFailsWith<CancellationException> {
+                withTimeout(2000) {
+                    runScheduledPlan(parallel(task(1), task(2), task(3)), payer, TxConfig(), emptyList(),
+                        PlanExecutionPolicy(2)) { instructions, _ ->
+                        when (instructions.id()) {
+                            1 -> {
+                                siblingStarted.await()
+                                if (round % 2 == 0) throw CancellationException("wallet approval cancelled")
+                                currentCoroutineContext().cancel(CancellationException("wallet approval cancelled"))
+                                success(1)
+                            }
+                            2 -> {
+                                try {
+                                    siblingStarted.complete(Unit)
+                                    awaitCancellation()
+                                } finally {
+                                    siblingCleaned = true
+                                }
+                            }
+                            else -> error("A new task must not be admitted after cancellation")
+                        }
+                    }
+                }
+            }
+            assertTrue(cause !is TimeoutCancellationException, "Cancellation must propagate before the outer deadline")
+            assertTrue(siblingCleaned, "The plan must await structured sibling cleanup")
+        }
     }
 
     @Test

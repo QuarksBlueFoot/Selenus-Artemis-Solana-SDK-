@@ -46,6 +46,9 @@ sealed class TransactionPlanResult {
  * left; confirmation is therefore always awaited. A sequence stops at the
  * first transaction that does not succeed, and the rest are reported as
  * not sent. Parallel branches are admitted by a bounded dispatcher.
+ * A cancelled child cancels the entire execution, including in-flight siblings.
+ * Cancellation does not establish whether a transaction already reached the
+ * network; reconcile known transaction IDs before resuming.
  * Keep plan instructions, account keys, and configuration stable while executing.
  */
 suspend fun TxEngine.execute(
