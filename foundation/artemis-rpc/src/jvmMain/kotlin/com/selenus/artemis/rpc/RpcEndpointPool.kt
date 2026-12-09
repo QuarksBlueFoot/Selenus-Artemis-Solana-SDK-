@@ -74,26 +74,27 @@ class RpcEndpointPool(
      * If all endpoints are circuit-open, picks the one whose cooldown
      * expired first (half-open probe).
      */
-    suspend fun selectEndpoint(): String {
-        mutex.withLock {
-            val healthy = states.filter { !it.isOpen(config.failureThreshold, config.cooldownMs) }
-            if (healthy.isNotEmpty()) {
-                val factor = config.latencyWeightFactor
-                return when {
-                    factor <= 0.0 -> healthy.first().url
-                    // Safe invariant: `healthy.isNotEmpty()` guarantees minByOrNull returns non-null.
-                    factor == 1.0 -> healthy.minByOrNull { it.avgLatencyMs.get() }!!.url
-                    // Safe invariant: same as above; `healthy` is non-empty.
-                    else -> healthy.minByOrNull { st ->
-                        val l = st.avgLatencyMs.get().toDouble().coerceAtLeast(1.0)
-                        Math.pow(l, factor)
-                    }!!.url
-                }
+    suspend fun selectEndpoint(): String = checkNotNull(selectEndpointExcluding(emptySet()))
+
+    /** Filter observed unsupported methods without changing endpoint health. */
+    internal suspend fun selectEndpointExcluding(excluded: Set<String>): String? = mutex.withLock {
+        var best: EndpointState? = null
+        var oldest: EndpointState? = null
+        val factor = config.latencyWeightFactor
+        var bestCost = Double.POSITIVE_INFINITY
+        for (state in states) {
+            if (state.url in excluded) continue
+            if (oldest == null || state.lastFailureTime.get() < oldest.lastFailureTime.get()) oldest = state
+            if (state.isOpen(config.failureThreshold, config.cooldownMs)) continue
+            if (factor <= 0.0) return@withLock state.url
+            val latency = state.avgLatencyMs.get().toDouble()
+            val cost = if (factor == 1.0) latency else Math.pow(latency.coerceAtLeast(1.0), factor)
+            if (best == null || cost < bestCost) {
+                best = state
+                bestCost = cost
             }
-            // All circuits open - pick the one with oldest failure (half-open candidate).
-            // Safe invariant: `states` is non-empty per the init `require(endpoints.isNotEmpty())` block above.
-            return states.minByOrNull { it.lastFailureTime.get() }!!.url
         }
+        (best ?: oldest)?.url
     }
 
     /**

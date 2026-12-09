@@ -80,9 +80,10 @@ class JsonRpcClient(
 
     var attempt = 1
     var lastErr: Throwable? = null
+    var missingEndpoints: Set<String> = emptySet()
 
     while (attempt <= config.maxAttempts) {
-      val target = router?.selectEndpoint(method) ?: endpointPool?.selectEndpoint() ?: endpoint
+      val target = router?.selectEndpoint(method, missingEndpoints) ?: endpointPool?.selectEndpoint() ?: endpoint
       val start = System.currentTimeMillis()
       try {
         val bodyText = withContext(Dispatchers.IO) { doPost(payload, target) }
@@ -98,7 +99,23 @@ class JsonRpcClient(
           if (router != null) router.reportSuccess(method, target, latency)
           else endpointPool?.reportSuccess(target, latency)
         }
-        if (error != null) throw RpcResponseException(error, bodyText)
+        val errorCode = error?.get("code")?.jsonPrimitive?.intOrNull
+        // A null-ID error is an HTTP-exchange failure, not method evidence.
+        if (json["id"] !is JsonNull) router?.observe(method, target, errorCode)
+        if (error != null) {
+          val failure = RpcResponseException(error, bodyText)
+          // Only explicitly known reads may discover another configured route.
+          // Never convert method-not-found into an empty account or balance.
+          if (router != null && json["id"] !is JsonNull && errorCode == -32601 &&
+              Rpc2Methods.isReadOnly(method) && attempt < config.maxAttempts) {
+            missingEndpoints = missingEndpoints + target
+            if (router.hasEligibleEndpoint(method, missingEndpoints)) {
+              attempt++
+              continue
+            }
+          }
+          throw failure
+        }
         return json
       } catch (e: CancellationException) {
         throw e
@@ -137,6 +154,23 @@ class JsonRpcClient(
    */
   override suspend fun callBatch(requests: List<Pair<String, JsonElement?>>): List<JsonObject> {
     if (requests.isEmpty()) return emptyList()
+    val routed = router ?: return callBatchGroup(requests, null)
+    val groups = routed.planBatch(requests.map { it.first })
+    val ordered = arrayOfNulls<JsonObject>(requests.size)
+    for (group in groups) {
+      val part = group.indexes.map { requests[it] }
+      val responses = callBatchGroup(part, group.endpoint)
+      group.indexes.forEachIndexed { local, original -> ordered[original] = responses[local] }
+    }
+    return ordered.map { checkNotNull(it) }
+  }
+
+  private suspend fun callBatchGroup(
+    requests: List<Pair<String, JsonElement?>>,
+    fixedEndpoint: String?
+  ): List<JsonObject> {
+    val methods = requests.map { it.first }
+    val retrySafe = methods.all(Rpc2Methods::isReadOnly)
 
     // Build batch array, tracking id → index mapping
     val startId = id.getAndAdd(requests.size.toLong())
@@ -159,19 +193,35 @@ class JsonRpcClient(
     var lastErr: Throwable? = null
 
     while (attempt <= config.maxAttempts) {
-      val target = endpointPool?.selectEndpoint() ?: endpoint
+      val target = fixedEndpoint ?: endpointPool?.selectEndpoint() ?: endpoint
+      router?.acquireBatch(methods)
       val start = System.currentTimeMillis()
       try {
         val bodyText = withContext(Dispatchers.IO) { doPost(batchPayload, target) }
         val mapped = RpcEnvelope.batch(bodyText, idToIndex)
-        endpointPool?.reportSuccess(target, System.currentTimeMillis() - start)
+        val latency = System.currentTimeMillis() - start
+        if (router != null) {
+          var unhealthy = false
+          mapped.forEachIndexed { index, response ->
+            val code = (response["error"] as? JsonObject)?.get("code")?.jsonPrimitive?.intOrNull
+            router.observe(methods[index], target, code)
+            if (code == -32005) unhealthy = true
+          }
+          router.reportBatch(methods, target, if (unhealthy) null else latency)
+        } else {
+          if (mapped.any { (it["error"] as? JsonObject)?.get("code")?.jsonPrimitive?.intOrNull == -32005 })
+            endpointPool?.reportFailure(target)
+          else endpointPool?.reportSuccess(target, latency)
+        }
         return mapped
       } catch (e: CancellationException) {
         throw e
       } catch (t: Throwable) {
         lastErr = t
-        endpointPool?.reportFailure(target)
-        if (!shouldRetry(t, attempt)) break
+        if (router != null) router.reportBatch(methods, target, null)
+        else endpointPool?.reportFailure(target)
+        // Whole-batch replay is unsafe when even one method may mutate state.
+        if (!retrySafe || !shouldRetry(t, attempt)) break
         val sleep = backoff.backoffMs(attempt, config)
         delay(sleep)
         attempt += 1

@@ -21,15 +21,64 @@ package com.selenus.artemis.rpc
 class RpcRouter private constructor(
     private val methodRoutes: Map<String, RpcEndpointPool>,
     private val fallbackPool: RpcEndpointPool,
-    private val rateLimiter: RateLimiter?
+    private val rateLimiter: RateLimiter?,
+    private val methodCache: RpcMethodCache
 ) {
     /**
      * Select the best endpoint for a given RPC method.
      */
-    suspend fun selectEndpoint(method: String): String {
+    suspend fun selectEndpoint(method: String): String = selectEndpoint(method, emptySet())
+
+    internal suspend fun selectEndpoint(method: String, excluded: Set<String>): String {
+        val endpoint = chooseEndpoint(method, excluded)
+            ?: throw RpcMethodUnavailableException(method)
         rateLimiter?.acquire(method)
-        val pool = methodRoutes[method] ?: fallbackPool
-        return pool.selectEndpoint()
+        return endpoint
+    }
+
+    private fun pool(method: String): RpcEndpointPool = methodRoutes[method] ?: fallbackPool
+
+    private fun excludedEndpoints(method: String, excluded: Set<String>): Set<String> =
+        pool(method).endpoints().filterTo(HashSet()) { endpoint ->
+            endpoint in excluded || methodCache.get(endpoint, method) == RpcMethodCapability.UNSUPPORTED
+        }
+
+    private suspend fun chooseEndpoint(method: String, excluded: Set<String> = emptySet()): String? =
+        pool(method).selectEndpointExcluding(excludedEndpoints(method, excluded))
+
+    internal fun hasEligibleEndpoint(method: String, excluded: Set<String>): Boolean =
+        pool(method).endpoints().any {
+            it !in excluded && methodCache.get(it, method) != RpcMethodCapability.UNSUPPORTED
+        }
+
+    /** Recent observations describe method availability, not data freshness or index coverage. */
+    fun observedCapability(endpoint: String, method: String): RpcMethodCapability =
+        methodCache.get(endpoint, method)
+
+    internal fun observe(method: String, endpoint: String, errorCode: Int?) =
+        methodCache.observe(endpoint, method, errorCode)
+
+    /** Resolve every route before any batch request is sent. */
+    internal suspend fun planBatch(methods: List<String>): List<RpcRoutedBatch> {
+        val selected = HashMap<String, String>()
+        val endpoints = methods.map { method ->
+            selected[method] ?: (chooseEndpoint(method) ?: throw RpcMethodUnavailableException(method))
+                .also { selected[method] = it }
+        }
+        return partitionRpcBatch(methods, endpoints)
+    }
+
+    internal suspend fun acquireBatch(methods: List<String>) {
+        val limiter = rateLimiter ?: return
+        for (method in methods) limiter.acquire(method)
+    }
+
+    internal fun reportBatch(methods: List<String>, endpoint: String, latencyMs: Long?) {
+        // Shared pools receive one health sample, not one per batch item.
+        for (pool in methods.map(::pool).distinct()) {
+            if (latencyMs == null) pool.reportFailure(endpoint)
+            else pool.reportSuccess(endpoint, latencyMs)
+        }
     }
 
     /**
@@ -54,6 +103,25 @@ class RpcRouter private constructor(
     fun fallbackPool(): RpcEndpointPool = fallbackPool
 
     companion object {
+        /**
+         * Explicit RPC 2.0 deployment layout. All supplied endpoints must
+         * serve the same cluster; a route never spills into another service.
+         */
+        fun rpc2(
+            accountEndpoints: List<String>,
+            historyEndpoints: List<String>,
+            liveEndpoints: List<String>,
+            configure: Builder.() -> Unit = {}
+        ): RpcRouter = build {
+            require(accountEndpoints.isNotEmpty() && historyEndpoints.isNotEmpty() && liveEndpoints.isNotEmpty()) {
+                "RPC 2.0 requires account, history and live-node endpoints"
+            }
+            route(*Rpc2Methods.accountState.toTypedArray()) to accountEndpoints
+            route(*Rpc2Methods.history.toTypedArray()) to historyEndpoints
+            fallback(*liveEndpoints.toTypedArray())
+            configure()
+        }
+
         fun build(block: Builder.() -> Unit): RpcRouter {
             val builder = Builder()
             builder.block()
@@ -66,6 +134,14 @@ class RpcRouter private constructor(
         private var fallbackEndpoints = mutableListOf<String>()
         private var poolConfig = RpcEndpointPool.PoolConfig()
         private var rateLimitConfig: RateLimiter.Config? = null
+        private var methodCacheCapacity = 1024
+        private var methodCacheTtlMs = 60_000L
+
+        fun methodCapabilityCache(capacity: Int = 1024, ttlMs: Long = 60_000) {
+            require(capacity in 1..65536 && ttlMs in 1..3_600_000) { "Invalid capability cache limits" }
+            methodCacheCapacity = capacity
+            methodCacheTtlMs = ttlMs
+        }
 
         /**
          * Start a route declaration for specific methods.
@@ -120,7 +196,8 @@ class RpcRouter private constructor(
 
             val limiter = rateLimitConfig?.let { RateLimiter(it) }
 
-            return RpcRouter(methodPools, fallbackPool, limiter)
+            return RpcRouter(methodPools, fallbackPool, limiter,
+                RpcMethodCache(methodCacheCapacity, methodCacheTtlMs))
         }
     }
 
@@ -134,6 +211,10 @@ class RpcRouter private constructor(
         }
     }
 }
+
+/** No configured endpoint is currently eligible for the requested method. */
+class RpcMethodUnavailableException(val method: String) :
+    RpcException("No configured endpoint currently supports RPC method $method")
 
 /**
  * Simple token-bucket rate limiter for RPC methods.
