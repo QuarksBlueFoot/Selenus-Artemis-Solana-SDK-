@@ -39,6 +39,10 @@ For routed batches, each request is assigned to an eligible endpoint before the 
 
 Optional rate limiting counts logical calls, not HTTP requests. Global and per-method costs are reserved together for each group in one fixed window. A group that cannot fit the configured rate budget is rejected before any batch group is dispatched; split it explicitly. The limiter is not a distributed quota shared across SDK instances.
 
+## Contextual account reads
+
+Use the opt-in getBalanceUnsignedWithContext, getAccountInfoUnsignedWithContext and getMultipleAccountsUnsignedWithContext methods to preserve the provider-reported evaluation slot. RpcReadOptions forwards minContextSlot and rejects a response below the requested floor before decoding account data. A valid null account retains its context. The caller establishes the floor from an appropriate trusted source on the same cluster and commitment; the SDK does not infer global freshness or verify the provider's index coverage. See [history and contextual reads](HISTORY_AND_CONTEXT.md).
+
 ## Request lifetime and confirmation
 
 Use RpcRequestOptions on the JVM client to reduce the attempt limit or bound a logical request or routed batch. Scoped options share the existing router and HTTP transport. Keep deadlines large enough for the configured rate limiter and expected service latency. The SDK does not replay unknown methods or writes through the native HTTP retry loop.

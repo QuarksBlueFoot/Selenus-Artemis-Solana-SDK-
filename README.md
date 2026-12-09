@@ -384,6 +384,38 @@ The native JVM router assigns all 31 planned moved methods to the two read servi
 
 Optional rate limits count logical calls, including every batch item, and reserve the group budget atomically. Oversized groups are rejected before any HTTP dispatch. Routed read-group transport retries remain on their selected endpoint; a missing method in a batch is observed for later requests, not replayed. No endpoint is assumed to be current or fully indexed merely because a method responds. See [RPC 2.0 routing](docs/RPC_2_ROUTING.md) for configuration, commitment and index-coverage boundaries.
 
+### Context-aware account reads
+
+The native unsigned account API has opt-in contextual variants that retain the provider-reported slot and API version. Set a minimum evaluation slot explicitly, including when carrying a freshness floor between separately routed account and history operations:
+
+```kotlin
+val before = rpc.getBalanceUnsignedWithContext(address)
+val snapshot = rpc.getAccountInfoUnsignedWithContext(
+    address,
+    RpcReadOptions(
+        commitment = "confirmed",
+        minContextSlot = before.context.slot
+    )
+)
+val account = snapshot.value
+```
+
+The slot is an exact unsigned 64-bit integer. A response below the requested floor raises RpcStaleContextException before account bytes are decoded. Missing or malformed context raises RpcProtocolException; a missing account retains its valid context. getMultipleAccountsUnsignedWithContext requires 1 to 100 addresses and preserves their positions in a single response instead of silently creating several snapshots. Existing value-only methods retain their signatures and behavior. The context is provider-reported, not independent proof of freshness, commitment, cluster identity or index completeness.
+
+### Historical transaction inspection
+
+```kotlin
+val result = HistoricalTransactionReader(rpc).fetch(signature)
+if (result is HistoricalTransactionResult.Found) {
+    val receipt = result.receipt
+    val instructions = receipt.inspectInstructions()
+    val original = receipt.transaction
+    val execution = receipt.executionOutcome
+}
+```
+
+A single base64 getTransaction request supports legacy, V0 and V1 history. The reader verifies all required signatures and the requested transaction ID, checks the reported version when present, and preserves the original message bytes. V0 loaded accounts come from historical receipt metadata rather than present-day ALT reads. The account layout retains signer roles, declared writable privileges and table/index provenance. Missing historical resolution yields null from inspectInstructions rather than guessing. NotFound is an unavailable receipt, not proof of non-execution; null metadata is distinct from a successful or failed execution outcome. A receipt's metadata and lookup addresses are RPC assertions, not cryptographically authenticated by the signed message. See [history and contextual reads](docs/HISTORY_AND_CONTEXT.md).
+
 ### Scoped RPC request options
 
 Use an optional deadline and reduced attempt budget for one logical request, or scope them across typed RPC calls without duplicating the transport, router, request ID sequence or connection pool:

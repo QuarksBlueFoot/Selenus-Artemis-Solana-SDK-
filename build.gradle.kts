@@ -23,10 +23,10 @@ allprojects{
 val artemisModuleDescriptions: Map<String, String> = mapOf(
     // Foundation
     "artemis-core" to "Core Solana primitives: public keys, signing, Base58, bounded borrowed byte views, little-endian cursors, and shared runtime types.",
-    "artemis-rpc" to "Coroutine-first Solana JSON-RPC with scoped request deadlines, native HTTP cancellation, strict response correlation, unsigned account values, method-aware batching and observed capabilities.",
+    "artemis-rpc" to "Coroutine-first Solana JSON-RPC with contextual unsigned account reads, slot floors, scoped deadlines, strict response correlation, method-aware batching and observed capabilities.",
     "artemis-ws" to "Solana WebSocket subscriptions (accountSubscribe, signatureSubscribe, programLogsSubscribe) with deterministic reconnect, replay, and epoch counters.",
     "artemis-tx" to "Legacy transaction compilation, canonical compact-u16 encoding, signed layout preservation, and native transaction primitives.",
-    "artemis-vtx" to "Native V1-first transaction engine with legacy and V0 support, incremental structural and estimated resource planning, bounded dependency-aware admission, adaptive wallet formats, signing, and submission recovery.",
+    "artemis-vtx" to "Native V1-first transaction engine with legacy and V0 support, incremental resource planning, bounded execution, signing, submission recovery and historical transaction inspection.",
     "artemis-programs" to "Typed instruction builders for System, SPL Token, Stake, Vote, Memo, BPF Loader, and Address Lookup Table programs.",
     "artemis-errors" to "Structured Solana error taxonomy: program errors, RPC errors, simulation errors, and user-actionable error messages.",
     "artemis-logging" to "Pluggable logging facade with sinks for console, file, Logcat, and OSLog, plus redaction for secrets and pubkeys.",

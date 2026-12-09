@@ -6,6 +6,9 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Native historical transaction inspection: fetch a base64 receipt once, preserve exact signed legacy/V0/V1 bytes, verify all required signatures and the requested ID, distinguish unavailable receipts from unavailable metadata and inspect V0 account ordering using recorded loaded addresses. Expose declared roles and lookup provenance, not a validator lock or inclusion attestation. The isolated account-layout helper passed 20,000 randomized cases; full receipt integration remains pending.
+- Opt-in unsigned contextual balance, account and multi-account reads with exact u64 slots, numeric minContextSlot encoding, local floor enforcement before payload decoding and explicit missing-context errors. Preserve null account positions and require a single 1-to-100-account snapshot response. The isolated slot-floor helper passed 100,000 reference comparisons; full RPC integration remains pending.
+
 - Native HTTP submissions and unknown methods use a single-dispatch retry boundary and one-shot request bodies. TxEngine owns exact-byte rebroadcast. Preserve possible delivery across subsequent rejections; do not sign a replacement after observed expiry and missing history. Require correlated structured preflight evidence for automatic blockhash refresh. Signature-status responses must retain cardinality and an execution outcome; processed failures wait for confirmation. The isolated recovery state check passed all 64 three-attempt evidence histories.
 - Optional scoped RPC deadlines and reduced attempt budgets, sharing transport and request IDs with the parent client. Native OkHttp requests cancel with the coroutine; custom blocking transports must cooperate with interruption. The deadline helper passed 16,384 attempt-budget combinations and cancellation checks. HTTP loopback and full integration tests remain pending.
 
