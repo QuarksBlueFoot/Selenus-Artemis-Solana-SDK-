@@ -8,7 +8,8 @@ import com.selenus.artemis.tx.TransactionVersion
  * Packs an [InstructionPlan] into transactions that fit the active constraints.
  *
  * Candidates use the execution compiler's structural footprint without
- * serializing intermediate messages. The same configured protocol limits,
+ * serializing intermediate messages. Ordinary V1 candidates reuse per-bin
+ * account summaries; nonce and inline budget cases retain full measurement. The same configured protocol limits,
  * compute budget, nonce and lookup tables apply to planning and execution.
  *
  * Packing is greedy and keeps order: an instruction joins the open
@@ -79,26 +80,86 @@ class TransactionPlanner internal constructor(
     return footprint
   }
 
+  // Summaries live only for one planning operation. No identity cache of
+  // mutable instruction buffers survives a call to plan.
+  private val incrementalV1: Boolean =
+    config.durableNonce == null && TransactionVersion.V1 in config.allowedTransactionVersions &&
+      (config.version == TxVersion.V1 || (config.version == TxVersion.AUTO && config.preferV1))
+
+  private fun summarize(instructions: List<Instruction>): V1PlanningTopology? {
+    if (!incrementalV1 || instructions.any { it.programId == ComputeBudgetSettings.COMPUTE_BUDGET_PROGRAM_ID }) return null
+    return try {
+      V1LayoutAnalysis.scan(feePayer, instructions).planningTopology()
+    } catch (_: IllegalArgumentException) {
+      null
+    }
+  }
+
+  private fun appendTopology(base: V1PlanningTopology?, unit: V1PlanningTopology?): V1PlanningTopology? {
+    if (base == null || unit == null) return null
+    base.append(unit)
+    return base
+  }
+
+  private fun measureTogether(
+    open: List<Instruction>, openTopology: V1PlanningTopology?,
+    unit: List<Instruction>, unitTopology: V1PlanningTopology?
+  ): TransactionFootprint? {
+    if (open.isEmpty() && unit.isEmpty()) return null
+    if (openTopology != null && unitTopology != null) {
+      val measured = try {
+        val header = V1MessageCompiler.resolveConfig(
+          openTopology.instructionCount + unitTopology.instructionCount,
+          V1TransactionConfig(
+            priorityFeeLamports = config.priorityFeeLamports,
+            computeUnitLimit = config.computeUnitLimit?.toLong(),
+            loadedAccountsDataSizeLimit = config.loadedAccountsDataSizeLimit?.toLong()
+          ),
+          config.computeUnitPrice
+        )
+        openTopology.measureWith(unitTopology, header, config.v1Limits)
+      } catch (_: IllegalArgumentException) {
+        null
+      }
+      if (measured != null) {
+        return measured.takeIf { maxTransactionSize == null || it.serializedBytes <= maxTransactionSize }
+      }
+      // AUTO may still choose a different permitted format (e.g. a V0
+      // candidate with lookup tables). Do not change that selection policy.
+      if (config.version == TxVersion.V1) return null
+    }
+    return footprint(if (open.isEmpty()) unit else open + unit)
+  }
+
   // ── Sequential ──────────────────────────────────────────────────────────
 
   /** Packs [plans] in order into transactions sent one after another. */
   private fun planSequence(plans: List<InstructionPlan>): TransactionPlan {
     val steps = ArrayList<TransactionPlan>()
     var open = ArrayList<Instruction>()
+    var openTopology = summarize(emptyList())
 
     fun close() {
       if (open.isNotEmpty()) steps.add(TransactionPlan.Single(open))
       open = ArrayList()
+      openTopology = summarize(emptyList())
+    }
+
+    fun append(unit: List<Instruction>, topology: V1PlanningTopology?) {
+      open.addAll(unit)
+      openTopology = appendTopology(openTopology, topology)
     }
 
     fun addUnit(unit: List<Instruction>, what: () -> String) {
-      if (fits(open + unit)) {
-        open.addAll(unit)
+      if (unit.isEmpty()) return
+      val topology = summarize(unit)
+      if (measureTogether(open, openTopology, unit, topology) != null) {
+        append(unit, topology)
         return
       }
       close()
-      if (!fits(unit)) throw tooLarge(what())
-      open.addAll(unit)
+      if (measureTogether(open, openTopology, unit, topology) == null) throw tooLarge(what())
+      append(unit, topology)
     }
 
     fun visit(plan: InstructionPlan) {
@@ -114,8 +175,10 @@ class TransactionPlanner internal constructor(
           // Joins the open transaction whole when it fits; otherwise it is
           // planned on its own and everything after it waits for all of it.
           val all = flattenOrNull(plan)
-          if (all != null && fits(open + all)) {
-            open.addAll(all)
+          if (all != null && all.isEmpty()) return
+          val topology = all?.let(::summarize)
+          if (all != null && measureTogether(open, openTopology, all, topology) != null) {
+            append(all, topology)
           } else {
             close()
             steps.add(planParallel(plan))
@@ -124,13 +187,14 @@ class TransactionPlanner internal constructor(
         is InstructionPlan.Packed -> {
           var offset = 0
           while (offset < plan.totalLength) {
-            val chunk = largestChunk(open, plan, offset)
+            val chunk = largestChunk(open, openTopology, plan, offset)
             if (chunk == null) {
               if (open.isEmpty()) throw tooLarge("The smallest piece of a packed plan")
               close()
               continue
             }
             open.add(chunk.instruction)
+            openTopology = appendTopology(openTopology, chunk.topology)
             offset += chunk.length
           }
         }
@@ -142,7 +206,7 @@ class TransactionPlanner internal constructor(
     return TransactionPlan.Sequential(steps)
   }
 
-  private data class Chunk(val length: Int, val instruction: Instruction)
+  private data class Chunk(val length: Int, val instruction: Instruction, val topology: V1PlanningTopology?)
 
   /**
    * Exponential probing finds a failing upper bound without first building
@@ -150,28 +214,35 @@ class TransactionPlanner internal constructor(
    * instruction rather than constructing it again. Requires monotonic fit
    * as specified by Packed's builder contract.
    */
-  private fun largestChunk(open: List<Instruction>, plan: InstructionPlan.Packed, offset: Int): Chunk? {
+  private fun largestChunk(open: List<Instruction>, openTopology: V1PlanningTopology?, plan: InstructionPlan.Packed, offset: Int): Chunk? {
+    fun candidate(length: Int): Chunk? {
+      val instruction = plan.build(offset, length)
+      val unit = listOf(instruction)
+      val topology = summarize(unit)
+      return if (measureTogether(open, openTopology, unit, topology) != null)
+        Chunk(length, instruction, topology) else null
+    }
     val remaining = plan.totalLength - offset
     var best: Chunk? = null
     var probe = 1
     var high: Int
     while (true) {
-      val candidate = plan.build(offset, probe)
-      if (!fits(open + candidate)) {
+      val next = candidate(probe)
+      if (next == null) {
         high = probe
         break
       }
-      best = Chunk(probe, candidate)
+      best = next
       if (probe == remaining) return best
       probe = minOf(remaining.toLong(), probe.toLong() * 2).toInt()
     }
     var low = best?.length ?: 0
     while (high - low > 1) {
       val mid = low + (high - low) / 2
-      val candidate = plan.build(offset, mid)
-      if (fits(open + candidate)) {
+      val next = candidate(mid)
+      if (next != null) {
         low = mid
-        best = Chunk(mid, candidate)
+        best = next
       } else {
         high = mid
       }
@@ -181,7 +252,8 @@ class TransactionPlanner internal constructor(
 
   private class Bin(
     val instructions: MutableList<Instruction>,
-    var footprint: TransactionFootprint
+    var footprint: TransactionFootprint,
+    var topology: V1PlanningTopology?
   )
 
   /**
@@ -193,6 +265,7 @@ class TransactionPlanner internal constructor(
   private fun planParallel(plan: InstructionPlan.Parallel): TransactionPlan {
     val bins = ArrayList<Bin>()
     val branches = ArrayList<TransactionPlan>()
+    val emptyTopology = summarize(emptyList())
 
     fun visit(branch: InstructionPlan) {
       if (branch is InstructionPlan.Parallel) {
@@ -201,7 +274,8 @@ class TransactionPlanner internal constructor(
       }
       val unit = flattenOrNull(branch)
       if (unit != null && unit.isEmpty()) return
-      val own = unit?.let(::footprint)
+      val topology = unit?.let(::summarize)
+      val own = unit?.let { measureTogether(emptyList(), emptyTopology, it, topology) }
       if (unit == null || own == null) {
         branches.add(planSequence(listOf(branch)))
         return
@@ -211,7 +285,7 @@ class TransactionPlanner internal constructor(
       var bestBytes = Int.MAX_VALUE
       var bestAccounts = Int.MAX_VALUE
       for (bin in bins) {
-        val combined = footprint(bin.instructions + unit) ?: continue
+        val combined = measureTogether(bin.instructions, bin.topology, unit, topology) ?: continue
         val extraBytes = combined.serializedBytes - bin.footprint.serializedBytes
         val extraAccounts = combined.accounts - bin.footprint.accounts
         if (extraBytes < bestBytes || (extraBytes == bestBytes && extraAccounts < bestAccounts)) {
@@ -222,10 +296,11 @@ class TransactionPlanner internal constructor(
         }
       }
       if (chosen == null) {
-        bins.add(Bin(unit.toMutableList(), own))
+        bins.add(Bin(unit.toMutableList(), own, topology))
       } else {
         chosen.instructions.addAll(unit)
         chosen.footprint = checkNotNull(chosenFootprint)
+        chosen.topology = appendTopology(chosen.topology, topology)
       }
     }
 

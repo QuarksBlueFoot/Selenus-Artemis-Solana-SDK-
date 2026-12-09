@@ -11,6 +11,9 @@ import com.selenus.artemis.runtime.Signer
 import com.selenus.artemis.vtx.TxBuilder
 import com.selenus.artemis.vtx.TxConfig
 import com.selenus.artemis.vtx.TxEngine
+import com.selenus.artemis.vtx.TxVersion
+import com.selenus.artemis.vtx.V1Limits
+import com.selenus.artemis.tx.TransactionVersion
 
 /**
  * ArtemisClient - unified SDK entrypoint.
@@ -157,6 +160,10 @@ class ArtemisClient private constructor(builder: Builder) {
         var skipPreflight: Boolean = false
         var computeUnitLimit: Int? = null
         var computeUnitPrice: Long? = null
+        var version: TxVersion = TxVersion.AUTO
+        var preferV1: Boolean = true
+        var allowedTransactionVersions: Set<TransactionVersion> = TransactionVersion.entries.toSet()
+        var v1Limits: V1Limits = V1Limits.CURRENT
 
         internal fun build(): TxConfig = TxConfig(
             simulate = simulate,
@@ -164,7 +171,11 @@ class ArtemisClient private constructor(builder: Builder) {
             awaitConfirmation = awaitConfirmation,
             skipPreflight = skipPreflight,
             computeUnitLimit = computeUnitLimit,
-            computeUnitPrice = computeUnitPrice
+            computeUnitPrice = computeUnitPrice,
+            version = version,
+            preferV1 = preferV1,
+            allowedTransactionVersions = allowedTransactionVersions,
+            v1Limits = v1Limits
         )
     }
 

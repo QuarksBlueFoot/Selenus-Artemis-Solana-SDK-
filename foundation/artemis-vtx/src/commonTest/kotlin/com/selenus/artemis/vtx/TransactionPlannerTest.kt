@@ -168,6 +168,28 @@ class TransactionPlannerTest {
   }
 
   @Test
+  fun `incremental v1 plans preserve exact footprint with shared signers and inline budget fallback`() {
+    val config = TxConfig(version = TxVersion.V1, computeUnitPrice = 5000)
+    val planner = engine.planner(payer.publicKey, config, maxTransactionSize = 1300)
+    val account = key(35)
+    val body = List(20) { i ->
+      Instruction(WRITER, listOf(AccountMeta(account, i % 3 == 0, i % 2 == 0),
+        AccountMeta.readOnly(key(70 + i))), ByteArray(45) { i.toByte() })
+    }
+    val budget = ComputeBudgetSettings(computeUnitLimit = 100_000).toInstructions()
+    val plan = planner.plan(InstructionPlan.parallel(body + budget))
+    for (instructions in plan.transactions()) {
+      val footprint = requireNotNull(planner.footprint(instructions))
+      assertTrue(footprint.serializedBytes <= 1300)
+      assertEquals(com.selenus.artemis.tx.TransactionVersion.V1, footprint.version)
+      assertEquals(V1MessageCompiler.measure(payer.publicKey, instructions,
+        config = V1TransactionConfig(priorityFeeLamports = config.priorityFeeLamports),
+        computeUnitPrice = config.computeUnitPrice).serializedBytes, footprint.serializedBytes)
+    }
+    assertEquals((body + budget).size, plan.transactions().sumOf { it.size })
+  }
+
+  @Test
   fun `packed probes do not allocate the entire remaining payload`() {
     var largest = 0
     val total = 100_000

@@ -15,32 +15,13 @@ internal class V1LayoutAnalysis private constructor(
     private val readonlySignerCount: Int,
     private val readonlyUnsignedCount: Int
 ) {
-    fun footprint(config: V1TransactionConfig, limits: V1Limits?): TransactionFootprint {
-        val bytes = MessageV1.FIXED_SIZE.toLong() + 32L * flags.size + config.encodedSize +
-            instructionBytes + MessageV1.SIGNATURE_LENGTH.toLong() * signerCount
-        require(bytes <= Int.MAX_VALUE) { "V1 wire size exceeds Int range" }
-        if (limits != null) {
-            require(signerCount <= limits.maxSignatures) {
-                "$signerCount signatures exceeds the limit of ${limits.maxSignatures}"
-            }
-            require(flags.size <= limits.maxAccounts) {
-                "${flags.size} accounts exceeds the limit of ${limits.maxAccounts}"
-            }
-            require(instructionCount <= limits.maxInstructions) {
-                "$instructionCount instructions exceeds the limit of ${limits.maxInstructions}"
-            }
-            require(!payerInvoked) { "An instruction uses the fee payer as its program" }
-            val problems = config.problems()
-            require(problems.isEmpty()) { "Invalid v1 config: ${problems.joinToString("; ")}" }
-            require(instructionCount == 0 || config.hasExecutionLimits) {
-                "computeUnitLimit and loadedAccountsDataSizeLimit must both be set and non-zero"
-            }
-            require(bytes <= limits.maxTransactionSize) {
-                "transaction is $bytes bytes, over the ${limits.maxTransactionSize} byte limit"
-            }
-        }
-        return TransactionFootprint(TransactionVersion.V1, bytes.toInt(), flags.size, signerCount, instructionCount)
-    }
+    fun footprint(config: V1TransactionConfig, limits: V1Limits?): TransactionFootprint =
+        measureCounts(flags.size, signerCount, instructionCount, instructionBytes, payerInvoked, config, limits)
+
+    /** Isolated mutable summary for planner probes; the compiler's order is untouched. */
+    fun planningTopology(): V1PlanningTopology = V1PlanningTopology(
+        flags.keys.first(), HashMap(flags), payerInvoked, instructionBytes, instructionCount, signerCount
+    )
 
     class Ordered(val keys: List<Pubkey>, val header: MessageHeader, private val indexes: Map<Pubkey, Int>) {
         fun indexOf(key: Pubkey): Int = checkNotNull(indexes[key]) { "Missing compiled account" }
@@ -64,6 +45,32 @@ internal class V1LayoutAnalysis private constructor(
     companion object {
         private const val SIGNER = 1
         private const val WRITABLE = 2
+
+        /** The compiler and incremental planner share these exact wire constraints. */
+        internal fun measureCounts(
+            accounts: Int, signers: Int, instructions: Int, instructionBytes: Long,
+            payerInvoked: Boolean, config: V1TransactionConfig, limits: V1Limits?
+        ): TransactionFootprint {
+            require(accounts <= 255 && instructions <= 255) { "V1 layout exceeds wire capacity" }
+            val bytes = MessageV1.FIXED_SIZE.toLong() + 32L * accounts + config.encodedSize +
+                instructionBytes + MessageV1.SIGNATURE_LENGTH.toLong() * signers
+            require(bytes <= Int.MAX_VALUE) { "V1 wire size exceeds Int range" }
+            if (limits != null) {
+                require(signers <= limits.maxSignatures) { "$signers signatures exceeds the limit of ${limits.maxSignatures}" }
+                require(accounts <= limits.maxAccounts) { "$accounts accounts exceeds the limit of ${limits.maxAccounts}" }
+                require(instructions <= limits.maxInstructions) { "$instructions instructions exceeds the limit of ${limits.maxInstructions}" }
+                require(!payerInvoked) { "An instruction uses the fee payer as its program" }
+                val problems = config.problems()
+                require(problems.isEmpty()) { "Invalid v1 config: ${problems.joinToString("; ")}" }
+                require(instructions == 0 || config.hasExecutionLimits) {
+                    "computeUnitLimit and loadedAccountsDataSizeLimit must both be set and non-zero"
+                }
+                require(bytes <= limits.maxTransactionSize) {
+                    "transaction is $bytes bytes, over the ${limits.maxTransactionSize} byte limit"
+                }
+            }
+            return TransactionFootprint(TransactionVersion.V1, bytes.toInt(), accounts, signers, instructions)
+        }
 
         fun scan(payer: Pubkey, instructions: List<Instruction>): V1LayoutAnalysis {
             require(instructions.size <= 255) { "V1 instruction count exceeds wire capacity" }

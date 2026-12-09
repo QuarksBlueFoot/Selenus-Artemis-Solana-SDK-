@@ -102,16 +102,25 @@ object V1MessageCompiler {
       ComputeBudgetSettings.Extraction(ComputeBudgetSettings(), instructions)
     }
     val body = extraction.instructions
-    val lifted = extraction.settings
+    return Prepared(body, resolveConfig(body.size, config, computeUnitPrice, extraction.settings, fillDefaultLimits))
+  }
 
+  /** Shared budget resolution for compiled messages and incremental V1 probes. */
+  internal fun resolveConfig(
+    instructionCount: Int,
+    config: V1TransactionConfig,
+    computeUnitPrice: Long?,
+    lifted: ComputeBudgetSettings = ComputeBudgetSettings(),
+    fillDefaultLimits: Boolean = true
+  ): V1TransactionConfig {
     var resolved = V1TransactionConfig(
       priorityFeeLamports = config.priorityFeeLamports,
       computeUnitLimit = config.computeUnitLimit ?: lifted.computeUnitLimit,
       loadedAccountsDataSizeLimit = config.loadedAccountsDataSizeLimit ?: lifted.loadedAccountsDataSizeLimit,
       heapSize = config.heapSize ?: lifted.heapSize
     )
-    if (fillDefaultLimits && body.isNotEmpty()) {
-      resolved = resolved.withDefaults(body.size)
+    if (fillDefaultLimits && instructionCount > 0) {
+      resolved = resolved.withDefaults(instructionCount)
     }
     if (resolved.priorityFeeLamports == null) {
       val price = computeUnitPrice ?: lifted.computeUnitPrice
@@ -123,7 +132,7 @@ object V1MessageCompiler {
       }
     }
 
-    return Prepared(body, resolved)
+    return resolved
   }
 
   /**

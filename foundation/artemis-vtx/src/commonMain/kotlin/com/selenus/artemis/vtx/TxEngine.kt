@@ -371,8 +371,8 @@ data class TxConfig(
     val durableNonce: Pubkey? = null,
     /** Authority for the durable nonce account (required if durableNonce is set). */
     val nonceAuthority: Pubkey? = null,
-    /** Transaction format to build. */
-    val version: TxVersion = TxVersion.V0,
+    /** Select V1 first by default, within the application's allowed formats. */
+    val version: TxVersion = TxVersion.AUTO,
     /**
      * Total priority fee in lamports. This is how v1 states its fee; when
      * set it takes precedence over [computeUnitPrice]. For v0 it is turned
@@ -397,7 +397,7 @@ data class TxConfig(
     /** Active V1 limits for the target cluster. Do not enable proposed limits before activation. */
     val v1Limits: V1Limits = V1Limits.CURRENT,
     /** Prefer V1 in AUTO when wallet and application policy permit it. */
-    val preferV1: Boolean = false,
+    val preferV1: Boolean = true,
     /**
      * Wallet-controlled submission must be confirmed with the exact prepared
      * message before reporting success. Does not prevent a wallet from

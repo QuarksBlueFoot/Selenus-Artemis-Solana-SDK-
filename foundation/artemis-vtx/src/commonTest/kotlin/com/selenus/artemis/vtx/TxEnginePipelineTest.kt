@@ -45,7 +45,7 @@ class TxEnginePipelineTest {
   @Test
   fun `v0 simulates unsigned bytes then sends a signed transaction`() = pipeline {
     val rpc = ScriptedRpc()
-    val result = engine(rpc).execute(listOf(transfer(payer.publicKey, key(9), 5)), payer)
+    val result = engine(rpc).execute(listOf(transfer(payer.publicKey, key(9), 5)), payer, TxConfig(version = TxVersion.V0))
 
     val success = assertIs<TxResult.Success>(result)
     assertEquals(TransactionVersion.V0, success.version)
@@ -68,7 +68,7 @@ class TxEnginePipelineTest {
       computeUnitLimit(300_000),
       transfer(payer.publicKey, key(9), 5)
     )
-    val config = TxConfig(computeUnitLimit = 100_000, computeUnitPrice = 7)
+    val config = TxConfig(version = TxVersion.V0, computeUnitLimit = 100_000, computeUnitPrice = 7)
     assertIs<TxResult.Success>(engine(rpc).execute(instructions, payer, config))
 
     val sent = rpc.sent.single()
@@ -82,7 +82,7 @@ class TxEnginePipelineTest {
   @Test
   fun `v0 over the packet size fails before anything is sent and says how to fix it`() = pipeline {
     val rpc = ScriptedRpc()
-    val result = engine(rpc).execute(manyTransfers(30), payer)
+    val result = engine(rpc).execute(manyTransfers(30), payer, TxConfig(version = TxVersion.V0))
 
     val failed = assertIs<TxResult.SendFailed>(result)
     val error = assertIs<TransactionTooLargeException>(failed.error)
@@ -180,17 +180,17 @@ class TxEnginePipelineTest {
   // ── AUTO ────────────────────────────────────────────────────────────────
 
   @Test
-  fun `auto stays on v0 when the transaction fits`() = pipeline {
+  fun `explicit v0-first auto stays on v0 when the transaction fits`() = pipeline {
     val rpc = ScriptedRpc()
-    val config = TxConfig(version = TxVersion.AUTO)
+    val config = TxConfig(version = TxVersion.AUTO, preferV1 = false)
     val result = engine(rpc).execute(listOf(transfer(payer.publicKey, key(9), 5)), payer, config)
     assertEquals(TransactionVersion.V0, assertIs<TxResult.Success>(result).version)
   }
 
   @Test
-  fun `auto moves to v1 when the transaction outgrows a v0 packet`() = pipeline {
+  fun `v0-first auto moves to v1 when the transaction outgrows a v0 packet`() = pipeline {
     val rpc = ScriptedRpc()
-    val config = TxConfig(version = TxVersion.AUTO)
+    val config = TxConfig(version = TxVersion.AUTO, preferV1 = false)
     val result = engine(rpc).execute(manyTransfers(30), payer, config)
 
     assertEquals(TransactionVersion.V1, assertIs<TxResult.Success>(result).version)
@@ -198,6 +198,19 @@ class TxEnginePipelineTest {
     assertTrue(sent.serializedSize > TransactionVersion.V0.maxTransactionSize)
     assertTrue(sent.fitsSizeLimit)
     assertEquals(30, sent.instructions.size)
+  }
+
+  @Test
+  fun `native defaults choose v1 and explicit legacy remains legacy`() = pipeline {
+    val instructions = listOf(transfer(payer.publicKey, key(9), 5))
+    val rpc = ScriptedRpc()
+    val result = assertIs<TxResult.Success>(engine(rpc).execute(instructions, payer))
+    assertEquals(TransactionVersion.V1, result.version)
+    assertIs<WireTransaction.V1>(rpc.sent.single())
+    val legacyRpc = ScriptedRpc()
+    val legacy = assertIs<TxResult.Success>(engine(legacyRpc).execute(instructions, payer, TxConfig(version = TxVersion.LEGACY)))
+    assertEquals(TransactionVersion.LEGACY, legacy.version)
+    assertIs<WireTransaction.Legacy>(legacyRpc.sent.single())
   }
 
   @Test
@@ -495,6 +508,7 @@ class TxEnginePipelineTest {
     rpc.nonceAccountData = ByteArray(80).also { nonceValue.copyInto(it, 40) }
 
     val config = TxConfig(
+      version = TxVersion.V0,
       durableNonce = nonceAccount,
       nonceAuthority = payer.publicKey,
       computeUnitLimit = 50_000,
@@ -518,7 +532,8 @@ class TxEnginePipelineTest {
   @Test
   fun `estimateFee asks about the message not the transaction`() = pipeline {
     val rpc = ScriptedRpc()
-    val fee = engine(rpc).estimateFee(listOf(transfer(payer.publicKey, key(9), 5)), payer.publicKey)
+    val fee = engine(rpc).estimateFee(listOf(transfer(payer.publicKey, key(9), 5)), payer.publicKey,
+      config = TxConfig(version = TxVersion.V0))
 
     assertEquals(5000L, fee)
     val message = rpc.feeMessages.single()

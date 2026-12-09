@@ -30,6 +30,8 @@ class TxEngineTest {
         assertTrue(config.requireSimulationSuccess, "Require sim success by default")
         assertFalse(config.awaitConfirmation, "Don't wait for confirmation by default")
         assertEquals(2, config.retries)
+        assertEquals(TxVersion.AUTO, config.version)
+        assertTrue(config.preferV1)
         assertFalse(config.skipPreflight)
         assertNull(config.computeUnitLimit)
         assertNull(config.computeUnitPrice)

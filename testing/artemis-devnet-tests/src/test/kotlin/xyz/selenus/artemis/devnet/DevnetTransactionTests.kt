@@ -62,7 +62,8 @@ class DevnetTransactionTests {
     private var nonceCreated = false
 
     /** Confirmation settings sized for a public endpoint. */
-    private val confirmed = TxConfig(awaitConfirmation = true, confirmMaxAttempts = 80, confirmSleepMs = 400)
+    private val confirmed = TxConfig(awaitConfirmation = true, confirmMaxAttempts = 80, confirmSleepMs = 400,
+        version = TxVersion.V0, preferV1 = false)
 
     @BeforeAll
     fun setUp() = runBlocking {
