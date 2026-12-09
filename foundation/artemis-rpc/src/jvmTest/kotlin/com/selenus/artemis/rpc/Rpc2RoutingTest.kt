@@ -40,6 +40,26 @@ class Rpc2RoutingTest {
     }
 
     @Test
+    fun proposedServiceExtensionsRouteWithoutChangingStandardMethodCount(): Unit = runBlocking {
+        val router = RpcRouter.rpc2(listOf(account), listOf(history), listOf(live))
+        assertEquals(setOf("getTokenAccountsByMint"), Rpc2Methods.accountExtensions)
+        assertEquals(setOf("getTransactionsForAddress"), Rpc2Methods.historyExtensions)
+        val transport = Transport { target, request ->
+            val method = request.jsonObject["method"]!!.jsonPrimitive.content
+            assertEquals(if (method == "getTokenAccountsByMint") account else history, target)
+            response(request.jsonObject).toString()
+        }
+        val client = JsonRpcClient(router, transport = transport)
+        assertEquals("getTokenAccountsByMint", client.call("getTokenAccountsByMint")["result"]!!.jsonPrimitive.content)
+        assertEquals("getTransactionsForAddress", client.call("getTransactionsForAddress")["result"]!!.jsonPrimitive.content)
+        assertEquals(listOf(account, history), transport.calls)
+        assertEquals(RpcMethodCapability.SUPPORTED, router.observedCapability(account, "getTokenAccountsByMint"))
+        assertEquals(RpcMethodCapability.UNKNOWN, router.observedCapability(history, "getTokenAccountsByMint"))
+        assertTrue(Rpc2Methods.isReadOnly("getTransactionsForAddress"))
+        assertEquals(31, (Rpc2Methods.accountState + Rpc2Methods.history).size)
+    }
+
+    @Test
     fun cacheObservationsAreBoundedAndExpireIndependently() {
         var time = 0L
         val cache = RpcMethodCache(2, 10) { time }

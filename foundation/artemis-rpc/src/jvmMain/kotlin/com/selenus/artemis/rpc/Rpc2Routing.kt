@@ -16,6 +16,10 @@ object Rpc2Methods {
         "getLatestBlockhash", "isBlockhashValid", "getFirstAvailableBlock", "minimumLedgerSlot",
         "getInflationReward", "getEpochSchedule", "getSlot", "getHealth"
     )
+    // Service extensions proposed for standardization, not moved Agave methods.
+    val accountExtensions: Set<String> = setOf("getTokenAccountsByMint")
+    val historyExtensions: Set<String> = setOf("getTransactionsForAddress")
+
     private val liveReads = setOf(
         "getFeeForMessage", "getRecentPrioritizationFees", "getClusterNodes", "getLeaderSchedule",
         "getSlotLeader", "getSlotLeaders", "getIdentity", "getEpochInfo", "getInflationGovernor",
@@ -24,7 +28,7 @@ object Rpc2Methods {
         "getMinimumBalanceForRentExemption", "getStakeMinimumDelegation", "getAgGenesisCert",
         "getVatActiveSetRankMap"
     )
-    private val reads = accountState + history + liveReads
+    private val reads = accountState + history + accountExtensions + historyExtensions + liveReads
 
     /** An explicit allowlist, not a method-name prefix heuristic. */
     fun isReadOnly(method: String): Boolean = method in reads

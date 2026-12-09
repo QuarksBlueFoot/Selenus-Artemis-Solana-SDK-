@@ -122,6 +122,8 @@ class RpcRouter private constructor(
             }
             route(*Rpc2Methods.accountState.toTypedArray()) to accountEndpoints
             route(*Rpc2Methods.history.toTypedArray()) to historyEndpoints
+            route(*Rpc2Methods.accountExtensions.toTypedArray()) to accountEndpoints
+            route(*Rpc2Methods.historyExtensions.toTypedArray()) to historyEndpoints
             fallback(*liveEndpoints.toTypedArray())
             configure()
         }
