@@ -6,6 +6,11 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Optional incremental resource-aware transaction packing: explicit compute and loaded-account ceilings, per-transaction reserves, overflow-safe totals and strict missing-estimate handling. The policy participates in sequential, parallel, atomic and packed planning without altering signed-message resource settings.
+- Native program-and-discriminator resource-profile lookup for generated and manual instructions. Registration rejects overlapping prefixes; lookup borrows instruction bytes. Cost estimates are supplied by the application. Isolated arithmetic and lookup reference checks passed; generated-client and planner integration tests await full CI.
+- Propagate independent task cancellation through the bounded plan dispatcher and stop new admissions; preserve structured sibling cleanup instead of hanging on a missing completion. Cancellation is not a definite send failure.
+- Route proposed Cloudbreak getTokenAccountsByMint and Superbank getTransactionsForAddress query extensions without changing the 31-method standard migration partition. Raw calls only; deployed service qualification remains pending.
+
 - Native V1-first AUTO defaults in TxConfig and ArtemisClient, retaining explicit legacy/V0 and V0-first selection. Wallet negotiation still restricts advertised formats. Provisional simulation reserves a future price-derived V1 fee field before format choice.
 - Incremental V1 topology summaries reuse accepted account sets across candidate probes in sequential, parallel and packed planning. Full compiler measurement remains the fallback for inline budget, nonce and alternate-format cases. Shared validation and config resolution prevent drift. Isolated randomized probe checks passed; native integration and competitive qualification are pending.
 - Explicit RPC 2.0 account/history/live routing preset for the 31 proposed moved methods. Endpoint-method observations are bounded and expiring; correlated method-not-found can redirect an allowlisted read within its configured route. Read batches partition and restore input order, cross-endpoint writes fail before dispatch, unsafe batches do not replay, and rate budgets are reserved atomically. No assertion of RPC 2.0 deployment conformance.

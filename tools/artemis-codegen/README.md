@@ -26,6 +26,12 @@ Hopper's Codama 1.9.2 projection of compatible fixed layouts is a supported inpu
 
 The generated SHA-256 digest commits to the parsed input document in deterministic key order. It is not an authenticated program identity or deployment commitment. Account views check the supplied program owner, size and declared discriminators; they do not establish PDA identity, initialization, authorization, or every custom program invariant.
 
+## Resource-aware planning
+
+The generated builder returns a native Instruction, so the optional resource planner can match its program address and exact instruction discriminator prefix. Supply measured costs using the InstructionResourceProfiles table, or a deterministic callback for costs that vary with arguments. These estimates are independent of the input schema and must be refreshed for changes in program behavior or account state. The generated schema digest is not an on-chain deployment attestation.
+
+For an example of profile registration, reserves and planning, see [resource-aware planning](../../docs/RESOURCE_PLANNING.md). The generator's runtime dependencies remain artemis-core and artemis-tx; applications that use the planner additionally depend on artemis-vtx. The generated vault fixture includes a resource-planning regression with synthetic costs, not a published program benchmark.
+
 ## Validation
 
 ```sh

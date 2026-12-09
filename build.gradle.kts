@@ -26,7 +26,7 @@ val artemisModuleDescriptions: Map<String, String> = mapOf(
     "artemis-rpc" to "Coroutine-first Solana JSON-RPC with strict response correlation, lossless unsigned account values, typed batching, method-aware split-service routing, observed capabilities, and context-aware blockhash caching.",
     "artemis-ws" to "Solana WebSocket subscriptions (accountSubscribe, signatureSubscribe, programLogsSubscribe) with deterministic reconnect, replay, and epoch counters.",
     "artemis-tx" to "Legacy transaction compilation, canonical compact-u16 encoding, signed layout preservation, and native transaction primitives.",
-    "artemis-vtx" to "Native V1-first transaction engine with legacy and V0 support, incremental structural planning, bounded dependency-aware admission, adaptive wallet formats, signing, and submission recovery.",
+    "artemis-vtx" to "Native V1-first transaction engine with legacy and V0 support, incremental structural and estimated resource planning, bounded dependency-aware admission, adaptive wallet formats, signing, and submission recovery.",
     "artemis-programs" to "Typed instruction builders for System, SPL Token, Stake, Vote, Memo, BPF Loader, and Address Lookup Table programs.",
     "artemis-errors" to "Structured Solana error taxonomy: program errors, RPC errors, simulation errors, and user-actionable error messages.",
     "artemis-logging" to "Pluggable logging facade with sinks for console, file, Logcat, and OSLog, plus redaction for secrets and pubkeys.",

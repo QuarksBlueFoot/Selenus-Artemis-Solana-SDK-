@@ -279,6 +279,26 @@ Ordinary V1-first planning now retains a per-bin account topology during sequent
 
 Run the opt-in full native JVM workloads described in [V1 measurement benchmark](docs/V1_MEASUREMENT_BENCHMARK.md) to compare measurement with compiled-message construction and cached topology unions with fresh scans. The isolated repeated-probe results are not end-to-end or competitor measurements.
 
+### Resource-aware packing
+
+An optional `PlanResourcePolicy` adds caller-supplied compute and loaded-account estimates to the exact structural constraints. Resource totals are accumulated once per accepted bin, and marginal probes reuse those totals alongside the incremental account topology. The policy also applies to the legacy/V0 measurement fallback and packed writes.
+
+```kotlin
+val profiles = InstructionResourceProfiles(listOf(
+    InstructionResourceProfile(programId, discriminator,
+        InstructionResourceEstimate(measuredComputeUnits, measuredLoadedBytes))
+))
+val planner = engine.planner(payer.publicKey)
+    .withResourcePolicy(PlanResourcePolicy(
+        maxComputeUnits = 1_000_000,
+        maxLoadedAccountBytes = 16L * 1024 * 1024,
+        estimate = profiles::estimate
+    ))
+val plan = planner.plan(instructions)
+```
+
+Profiles match program address and a nonempty instruction discriminator prefix; ambiguous prefixes are rejected. Generated Kotlin builders emit the same native instructions and can use these profiles without runtime schema parsing. Estimates come from application measurements, not automatically from the schema. Missing required estimates fail unless explicitly reserved using a fallback. Loaded bytes are summed even for shared accounts. The ceilings are planning constraints only: the engine still applies its own configured budget, inline instructions and simulation policy. Supply reserves for synthesized instructions and use the same transaction configuration for planning and execution. See [resource-aware planning](docs/RESOURCE_PLANNING.md) for the precise contract and qualification.
+
 ### Bounded, dependency-aware plan execution
 
 ```kotlin
@@ -301,7 +321,7 @@ The dispatcher compiles nested plans into a linear-size fork/join graph. A seque
 
 A configured durable nonce forces serial execution in every policy; a non-success stops subsequent work in that plan to avoid racing an unresolved nonce. External signer approvals are serialized by default. These are per-plan client-side controls, not global account locks or a guarantee of validator admission. Account contention policy does not create semantic dependencies between independent branches: express those as sequences. Keep input instructions and configuration stable during execution. Bounded ready-queue lookahead can defer an otherwise independent task.
 
-The dispatcher passed an isolated JVM smoke harness with a 1,000-task plan capped at five live operations, nested dependencies, account admission, nonce failure, empty barriers and cancellation. Full module CI and live-network performance qualification remain outstanding.
+The dispatcher passed isolated JVM checks with a 1,000-task plan capped at five live operations, nested dependencies, account admission, nonce failure, empty barriers and cancellation. A cancelled child now cancels the entire plan, including in-flight siblings, instead of leaving the dispatcher waiting for a missing completion. Cancellation is not proof that a submitted transaction failed. Another 100 isolated cancellation cases passed; full module CI and live-network performance qualification remain outstanding.
 
 ### Generate typed program clients (Codama 1.x fixed-layout subset)
 
@@ -360,7 +380,7 @@ val router = RpcRouter.rpc2(
 val rpc = RpcApi(JsonRpcClient(router))
 ```
 
-The native JVM router assigns all 31 planned moved methods to the two read services and sends other methods to the configured live-node pool. The endpoint/method observation cache learns from correlated successful responses and method-not-found errors, with bounded capacity and expiry. Only allowlisted single reads may discover another configured endpoint after method-not-found. Routed read batches are partitioned by endpoint and restored to the original request order; per-item failures remain visible. Cross-service batches containing writes or unknown methods fail before dispatch. Batches containing writes or unknown methods are not automatically replayed after a transport failure.
+The native JVM router assigns all 31 planned moved methods to the two read services, plus the proposed getTokenAccountsByMint and getTransactionsForAddress extensions to their respective services. Other methods use the configured live-node pool. The extensions require raw RPC calls with service-appropriate parameters; typed wrappers and deployed provider conformance remain pending. The endpoint/method observation cache learns from correlated successful responses and method-not-found errors, with bounded capacity and expiry. Only allowlisted single reads may discover another configured endpoint after method-not-found. Routed read batches are partitioned by endpoint and restored to the original request order; per-item failures remain visible. Cross-service batches containing writes or unknown methods fail before dispatch. Batches containing writes or unknown methods are not automatically replayed after a transport failure.
 
 Optional rate limits count logical calls, including every batch item, and reserve the group budget atomically. Oversized groups are rejected before any HTTP dispatch. Routed read-group transport retries remain on their selected endpoint; a missing method in a batch is observed for later requests, not replayed. No endpoint is assumed to be current or fully indexed merely because a method responds. See [RPC 2.0 routing](docs/RPC_2_ROUTING.md) for configuration, commitment and index-coverage boundaries.
 
