@@ -1,6 +1,13 @@
 package com.selenus.artemis.vtx.generated
 
 import com.selenus.artemis.runtime.Pubkey
+import com.selenus.artemis.rpc.RpcApi
+import com.selenus.artemis.vtx.InstructionResourceEstimate
+import com.selenus.artemis.vtx.InstructionResourceProfile
+import com.selenus.artemis.vtx.InstructionResourceProfiles
+import com.selenus.artemis.vtx.PlanResourcePolicy
+import com.selenus.artemis.vtx.ScriptedRpc
+import com.selenus.artemis.vtx.TxEngine
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -38,6 +45,21 @@ class GeneratedClientTest {
         memo[0] = 0
         assertEquals(9.toByte(), instruction.data[10])
         assertFailsWith<IllegalArgumentException> { buildDeposit(vault, authority, 1uL, byteArrayOf(1), false) }
+    }
+
+    @Test
+    fun generatedInstructionBuildersFeedTheNativeResourcePlanner() {
+        val estimate = InstructionResourceEstimate(150_000, 1024) // synthetic fixture cost
+        val profiles = InstructionResourceProfiles(listOf(
+            InstructionResourceProfile(program, byteArrayOf(7, -1), estimate)
+        ))
+        val instructions = List(5) { buildDeposit(vault, authority, it.toULong(), byteArrayOf(9, 8, 7), true) }
+        val planner = TxEngine(RpcApi(ScriptedRpc())).planner(authority)
+            .withResourcePolicy(PlanResourcePolicy(maxComputeUnits = 300_000, estimate = profiles::estimate))
+        assertEquals(List(5) { estimate }, instructions.map(profiles::estimate))
+        val plan = planner.plan(instructions)
+        assertEquals(listOf(2, 2, 1), plan.transactions().map { it.size })
+        assertEquals(instructions, plan.transactions().flatten())
     }
 
     @Test
