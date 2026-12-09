@@ -292,7 +292,17 @@ open class RpcApi(private val client: RpcClient) {
    * are common on mainnet. Nodes also refuse `encoding = "base58"` once this is 1 or higher; use
    * `base64` for raw bytes.
    */
-  suspend fun getTransaction(signature: String, commitment: String = "confirmed", encoding: String = "jsonParsed", maxSupportedTransactionVersion: Int = MAX_TRANSACTION_VERSION): JsonObject {
+  suspend fun getTransaction(signature: String, commitment: String = "confirmed", encoding: String = "jsonParsed", maxSupportedTransactionVersion: Int = MAX_TRANSACTION_VERSION): JsonObject =
+    getTransactionOrNull(signature, commitment, encoding, maxSupportedTransactionVersion)
+      ?: throw RpcException("Transaction unavailable at requested commitment")
+
+  /** Only an explicit result:null means unavailable; malformed responses remain errors. */
+  suspend fun getTransactionOrNull(
+    signature: String,
+    commitment: String = "confirmed",
+    encoding: String = "jsonParsed",
+    maxSupportedTransactionVersion: Int = MAX_TRANSACTION_VERSION
+  ): JsonObject? {
     val params = buildJsonArray {
       add(JsonPrimitive(signature))
       add(buildJsonObject {
@@ -301,7 +311,20 @@ open class RpcApi(private val client: RpcClient) {
         put("maxSupportedTransactionVersion", maxSupportedTransactionVersion)
       })
     }
-    return client.call("getTransaction", params).resultObj().jsonObject
+    val envelope = client.call("getTransaction", params)
+    val error = envelope["error"]?.takeUnless { it is JsonNull }
+    if (error != null) {
+      if (error !is JsonObject || envelope.containsKey("result")) {
+        throw RpcProtocolException("Invalid getTransaction error envelope")
+      }
+      // Custom RpcClient implementations may return an error envelope rather than throw.
+      throw RpcResponseException(error, envelope.toString(), requestCorrelated = false)
+    }
+    return when (val value = envelope["result"]) {
+      JsonNull -> null
+      is JsonObject -> value
+      else -> throw RpcProtocolException("Missing or invalid getTransaction result")
+    }
   }
 
   @Deprecated("Use getTransaction")
