@@ -39,6 +39,12 @@ For routed batches, each request is assigned to an eligible endpoint before the 
 
 Optional rate limiting counts logical calls, not HTTP requests. Global and per-method costs are reserved together for each group in one fixed window. A group that cannot fit the configured rate budget is rejected before any batch group is dispatched; split it explicitly. The limiter is not a distributed quota shared across SDK instances.
 
+## Request lifetime and confirmation
+
+Use RpcRequestOptions on the JVM client to reduce the attempt limit or bound a logical request or routed batch. Scoped options share the existing router and HTTP transport. Keep deadlines large enough for the configured rate limiter and expected service latency. The SDK does not replay unknown methods or writes through the native HTTP retry loop.
+
+In particular, a missing status on a Superbank deployment without a complete head cache is not proof that a transaction failed. The native TxEngine does not automatically re-sign an acknowledged or uncertain submission after its validity window expires. Reconcile the original signature against trusted, sufficiently indexed history and application state. See [request lifetime and submission recovery](RPC_REQUEST_LIFECYCLE.md).
+
 ## Qualification
 
 The routing-policy source passed isolated JVM tests for the 31-method partition, bounded expiring observations, exact method isolation, unsafe split rejection and 10,000 randomized batch layouts. The HTTP integration tests exercise routing, correlation, missing-method discovery, rate validation and write replay protection. Full native SDK and deployed Cloudbreak/Superbank compatibility remain release gates. No automatic discovery of index completeness or provider activation is claimed.

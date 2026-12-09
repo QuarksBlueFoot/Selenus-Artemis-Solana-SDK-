@@ -384,11 +384,29 @@ The native JVM router assigns all 31 planned moved methods to the two read servi
 
 Optional rate limits count logical calls, including every batch item, and reserve the group budget atomically. Oversized groups are rejected before any HTTP dispatch. Routed read-group transport retries remain on their selected endpoint; a missing method in a batch is observed for later requests, not replayed. No endpoint is assumed to be current or fully indexed merely because a method responds. See [RPC 2.0 routing](docs/RPC_2_ROUTING.md) for configuration, commitment and index-coverage boundaries.
 
+### Scoped RPC request options
+
+Use an optional deadline and reduced attempt budget for one logical request, or scope them across typed RPC calls without duplicating the transport, router, request ID sequence or connection pool:
+
+```kotlin
+import com.selenus.artemis.rpc.RpcApi
+import com.selenus.artemis.rpc.RpcRequestOptions
+
+val scoped = client.withRequestOptions(
+    RpcRequestOptions(timeoutMs = 2_000, maxAttempts = 1)
+)
+val account = RpcApi(scoped).getAccountInfoUnsigned(address)
+```
+
+The JVM client's deadline covers route selection, rate limiting, transport and retry delays. For a routed batch the deadline covers every group, while the attempt limit applies per group. It cannot increase the client's configured retry limit. Native OkHttp calls are cancelled when the calling coroutine is cancelled. Blocking custom transports run on interruptible IO but must cooperate with interruption or supply their own timeouts. These are per-call deadlines, not a deadline for an entire multi-call transaction workflow. A deadline after submission is not proof that the transaction was rejected.
+
 ### RPC response integrity
 
 The native HTTP client correlates response IDs to requests, verifies the JSON-RPC version and result/error shape, and checks batch cardinality and duplicate/unknown IDs before returning any batch result. A valid null result stays null. An explicit null error alongside a result is tolerated for provider compatibility. Valid application errors preserve their structured fields and do not penalize a healthy endpoint; the node-unhealthy error is tracked separately.
 
-Malformed responses raise `RpcProtocolException` and are not retried by the transport. A malformed send acknowledgement is an uncertain submission: `TxResult.SendFailed` carries `UnconfirmedSendException` with the locally known signature. Reconcile that signature instead of signing a replacement. Native transaction submission and rebroadcast carry the original blockhash context slot when available.
+Malformed responses raise `RpcProtocolException` and are not retried by the transport. Known reads and simulation retain bounded retries. The native HTTP client does not automatically replay submissions or unknown methods; built-in OkHttp follow-ups are suppressed for those requests. Custom transports and interceptors must also avoid hidden write replay.
+
+TxEngine owns exact-byte rebroadcast and preserves the original blockhash context and signature once delivery becomes uncertain. A later rejection cannot clear that uncertainty. Only a correlated, structured preflight blockhash rejection before possible delivery permits automatic rebuilding. A finalized height past the validity window stops rebroadcast; missing history does not prove non-execution, so `BlockhashExpiredException` retains the signature for reconciliation rather than causing a replacement. Processed errors are not treated as confirmed failures, and malformed signature-status cardinality or missing execution outcome fields are rejected. See [submission recovery and request deadlines](docs/RPC_REQUEST_LIFECYCLE.md) for the exact contract. These safeguards describe the native JsonRpcClient and TxEngine path, not a guarantee for every lower-level sender or provider.
 
 Native signing rejects unauthorized message changes. Wallet-controlled sign-and-send normally returns a submission signature, not proof of the exact landed message. Set `TxConfig(verifyWalletSubmission = true)` to require a confirmed receipt, verify its signatures and compare its message bytes against the prepared message. This option waits for confirmation even when `awaitConfirmation` is false. A successful checked receipt sets `walletMessageVerified`; an integrity failure retains the known signature through `signatureOrNull` and does not automatically resubmit. This is post-broadcast detection, not prevention; use sign-only execution when pre-broadcast intent verification is required.
 
@@ -579,7 +597,7 @@ these are why this SDK is meant for production mobile work, not just a wrapper a
 | Feature | Where | What it does |
 |---------|-------|--------------|
 | Blockhash cache | [BlockhashCache.kt](foundation/artemis-rpc/src/commonMain/kotlin/com/selenus/artemis/rpc/BlockhashCache.kt) | TTL-based blockhash cache tuned for a ~30 second blockhash lifetime, refresh on retry, expiration check by block height |
-| No accidental double send | [TxEngine.kt](foundation/artemis-vtx/src/commonMain/kotlin/com/selenus/artemis/vtx/TxEngine.kt) | Resends identical signed bytes on transport errors, re-signs only after the blockhash is rejected or has expired, reports an unknown outcome as `ConfirmationFailed` |
+| Submission recovery | [TxEngine.kt](foundation/artemis-vtx/src/commonMain/kotlin/com/selenus/artemis/vtx/TxEngine.kt) | Exact-byte rebroadcast; automatic rebuild only before possible delivery; uncertain and expired outcomes retain the signature for reconciliation |
 | Retry pipeline | [RetryPipeline.kt](foundation/artemis-tx/src/commonMain/kotlin/com/selenus/artemis/tx/RetryPipeline.kt) | Exponential backoff with jitter, retry on RPC failure, retry on blockhash expired, classified errors |
 | WS reconnect + replay | [SolanaWsClient.kt](foundation/artemis-ws/src/jvmMain/kotlin/com/selenus/artemis/ws/SolanaWsClient.kt), [RealtimeEngine.kt](foundation/artemis-ws/src/jvmMain/kotlin/com/selenus/artemis/ws/RealtimeEngine.kt) | Auto-reconnect, deterministic resubscribe order, heartbeat, polling fallback, endpoint rotation |
 | Connection state machine | [ConnectionState.kt](foundation/artemis-ws/src/commonMain/kotlin/com/selenus/artemis/ws/ConnectionState.kt) | Typed `Idle / Connecting / Connected / Reconnecting / Closed` with monotonic epoch counter, surfaced as `StateFlow` |

@@ -23,7 +23,7 @@ allprojects{
 val artemisModuleDescriptions: Map<String, String> = mapOf(
     // Foundation
     "artemis-core" to "Core Solana primitives: public keys, signing, Base58, bounded borrowed byte views, little-endian cursors, and shared runtime types.",
-    "artemis-rpc" to "Coroutine-first Solana JSON-RPC with strict response correlation, lossless unsigned account values, typed batching, method-aware split-service routing, observed capabilities, and context-aware blockhash caching.",
+    "artemis-rpc" to "Coroutine-first Solana JSON-RPC with scoped request deadlines, native HTTP cancellation, strict response correlation, unsigned account values, method-aware batching and observed capabilities.",
     "artemis-ws" to "Solana WebSocket subscriptions (accountSubscribe, signatureSubscribe, programLogsSubscribe) with deterministic reconnect, replay, and epoch counters.",
     "artemis-tx" to "Legacy transaction compilation, canonical compact-u16 encoding, signed layout preservation, and native transaction primitives.",
     "artemis-vtx" to "Native V1-first transaction engine with legacy and V0 support, incremental structural and estimated resource planning, bounded dependency-aware admission, adaptive wallet formats, signing, and submission recovery.",

@@ -68,7 +68,7 @@ Feature-by-feature source and evidence matrix for the Kotlin/Android Solana SDK 
 | Configurable V1 limits and wallet version negotiation | `artemis-vtx`, `artemis-wallet` | Implemented | `TransactionProfileTest`, `WalletSessionSignAndSendTest`; default 4096 bytes / 64 accounts |
 | Prepare for a wallet that sends (`TxEngine.prepare`) | `artemis-vtx` | Verified | `TxEnginePipelineTest`, devnet dry runs |
 | Jito bundles and block engine sends | `artemis-compute` | Verified against a scripted block engine; read-only live calls | `JitoBundleClientTest`; `JitoBlockEngineTests` (`ARTEMIS_JITO_LIVE=1`) |
-| Send pipeline retry safety | `artemis-vtx` | Verified against a scripted RPC | `TxEnginePipelineTest`: same-bytes resend, blockhash rejection, expiry by block height, on-chain failure, unknown outcome |
+| Send pipeline retry safety | `artemis-vtx` | Implemented; isolated decision-state checks passed | `SubmissionRecoveryTest`, `TxEnginePipelineTest`: same-byte resend, correlated preflight rejection, uncertain delivery, expired validity window without proof of non-execution, confirmation-level errors; full integration pending |
 | Address lookup tables | `artemis-vtx`, `artemis-programs` | Verified | create/extend/freeze/deactivate/close builders and v0 tests |
 | Account ordering parity | `artemis-tx`, `artemis-vtx` | Verified for committed fixtures | transaction parity notes and fixtures |
 | Compute budget | `artemis-compute`, `artemis-programs` | Verified | instruction builder tests |
@@ -85,7 +85,8 @@ Feature-by-feature source and evidence matrix for the Kotlin/Android Solana SDK 
 |---|---|---|---|
 | Typed JSON-RPC methods | `artemis-rpc` | Verified | typed method tests and compat shims |
 | Full-width unsigned RPC account values | `artemis-rpc`, `artemis-sol4k-compat` | Implemented; full CI pending | `UnsignedAccountModelsTest`, `Sol4kTransportParityTest`; exact balance, rent epoch, supply, token amounts, account-data tags and missing-account cardinality |
-| RPC envelope correlation | `artemis-rpc` | Implemented; full CI pending | `RpcEnvelopeTest`: strict IDs, versions, batch cardinality and error shape; no replay on malformed responses |
+| RPC envelope correlation | `artemis-rpc` | Implemented; full CI pending | `RpcEnvelopeTest`, `RpcConfirmTest`: strict IDs, versions, batch/status cardinality, error shape and confirmation commitment; unidentified errors are not definite preflight evidence |
+| Scoped request options and cancellation | `artemis-rpc` JVM | Implemented; isolated option/deadline checks passed | `RpcRequestOptionsTest`: reduced attempt budgets, per-call deadline, cancellation, shared IDs, one-shot HTTP writes; full HTTP integration pending |
 | RPC 2.0 split-service routing | `artemis-rpc` JVM | Implemented configuration and observed method availability; isolated policy checks passed | `Rpc2RoutingTest`: 31-method partition plus two proposed query extensions, bounded TTL observations, endpoint-aware ordered batches, no unsafe replay; integration and provider qualification pending |
 | Native send context and uncertain acknowledgement | `artemis-rpc`, `artemis-vtx` | Implemented; full CI pending | `TxEnginePipelineTest`: context slot forwarding and expected signature retained on invalid acknowledgements |
 | Batch requests with per-item errors | `artemis-rpc` | Verified | batch result tests |

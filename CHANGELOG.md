@@ -6,6 +6,9 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Native HTTP submissions and unknown methods use a single-dispatch retry boundary and one-shot request bodies. TxEngine owns exact-byte rebroadcast. Preserve possible delivery across subsequent rejections; do not sign a replacement after observed expiry and missing history. Require correlated structured preflight evidence for automatic blockhash refresh. Signature-status responses must retain cardinality and an execution outcome; processed failures wait for confirmation. The isolated recovery state check passed all 64 three-attempt evidence histories.
+- Optional scoped RPC deadlines and reduced attempt budgets, sharing transport and request IDs with the parent client. Native OkHttp requests cancel with the coroutine; custom blocking transports must cooperate with interruption. The deadline helper passed 16,384 attempt-budget combinations and cancellation checks. HTTP loopback and full integration tests remain pending.
+
 - Optional incremental resource-aware transaction packing: explicit compute and loaded-account ceilings, per-transaction reserves, overflow-safe totals and strict missing-estimate handling. The policy participates in sequential, parallel, atomic and packed planning without altering signed-message resource settings.
 - Native program-and-discriminator resource-profile lookup for generated and manual instructions. Registration rejects overlapping prefixes; lookup borrows instruction bytes. Cost estimates are supplied by the application. Isolated arithmetic and lookup reference checks passed; generated-client and planner integration tests await full CI.
 - Propagate independent task cancellation through the bounded plan dispatcher and stop new admissions; preserve structured sibling cleanup instead of hanging on a missing completion. Cancellation is not a definite send failure.
