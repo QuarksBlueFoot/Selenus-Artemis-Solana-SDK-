@@ -60,7 +60,7 @@ Solana's [upgrade tracker](https://solana.com/upgrades) distinguishes active 409
 | Public key type | Yes | Yes | via app-side SDK | `Pubkey` and compat aliases | Verified |
 | Keypair generation | Yes | Yes | N/A | `Keypair` | Verified |
 | Ed25519 signing | Yes | Yes | N/A | `Crypto` | Verified |
-| Base58 encode/decode | Yes | Yes | via `multimult` in some examples | `Base58`, `artemis-multimult-compat` | Verified |
+| Base58 encode/decode | Yes | Yes | via `multimult` in some examples | `Base58`, `artemis-multimult-compat`; staged JS `/address` fixed 32-byte codec | Native prior fixture evidence; JS isolated 20,000 bigint-reference comparisons passed, package and upstream benchmarks pending |
 | PDA derivation | Yes | Partial | via app-side SDK | `Pda.find()` | Verified |
 | Base64 URL/session helpers | Partial | Partial | MWA protocol requirement | `PlatformBase64`, MWA protocol helpers | Verified |
 

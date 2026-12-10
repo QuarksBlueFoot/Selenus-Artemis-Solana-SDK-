@@ -6,6 +6,8 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Add an independent 32-byte Solana Base58 address/lifetime codec using bounded five-digit arithmetic chunks, with canonical width validation, no runtime imports and bigint-reference regression coverage.
+
 - Add explicit prepared legacy ComputeBudget migration into V1 resource fields. Validate source instructions, reject ambiguous forms, recalculate priority fees from the final compute limit using exact u64-bounded bigint arithmetic, and require explicit opt-in for heuristic resource defaults. Retain the strict normalized compiler and add byte, fee and mutation regression tests.
 
 - Prepare reusable V1 account and instruction wire segments once, with independent lifetime/resource binding and fresh unsigned outputs. Prepared measurement needs only scalar counts and config width; one-shot measurement skips instruction-index lists. Add snapshot isolation, exact packet boundary, config-mask and repeated-materialization tests and a warm-path benchmark.

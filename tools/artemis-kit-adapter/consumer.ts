@@ -54,3 +54,8 @@ void [preparedV1.measure(v1Input.config), rematerializedV1.signatureBytes];
 import { prepareArtemisV1WithBudget } from "@selenus/artemis-kit-adapter/v1";
 const normalizedV1 = prepareArtemisV1WithBudget(v1Input);
 void [normalizedV1.resolveConfig(v1Input.config),normalizedV1.materialize(v1Input.recentBlockhash,v1Input.config)];
+
+import { decodeArtemisAddress, encodeArtemisAddress } from "@selenus/artemis-kit-adapter/address";
+const addressBytes: Uint8Array = decodeArtemisAddress(account);
+const encodedAddress: string = encodeArtemisAddress(addressBytes);
+void encodedAddress;

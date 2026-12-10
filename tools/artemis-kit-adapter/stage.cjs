@@ -6,6 +6,7 @@ const root = path.resolve(__dirname, "../..");
 const native = path.join(root, "advanced/artemis-react-native");
 const footer = "module.exports = { createArtemisKitPartialSigner, createArtemisKitSendingSigner, ArtemisKitSubmissionError };";
 const rpcFooter = "module.exports = { createArtemisKitRpcTransport, ArtemisKitRpcProtocolError, createArtemisFetchRpcHost, ArtemisRpcHttpError };";
+const addressFooter = "module.exports = { decodeArtemisAddress, encodeArtemisAddress };";
 const v1Footer = "module.exports = { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget };";
 const jsonFooter = "module.exports = { parseArtemisRpcJson, stringifyArtemisRpcJson, artemisRpcJsonCodec };";
 
@@ -32,11 +33,16 @@ function stage(destination = path.join(root, "build/artemis-kit-adapter")) {
         throw new Error("V1 compiler must remain host-independent");
     }
     const v1Types = fs.readFileSync(path.join(__dirname, "v1-core.d.ts"), "utf8");
+    const address = fs.readFileSync(path.join(__dirname, "address-core.js"), "utf8");
+    if (address.split(addressFooter).length !== 2 || /\brequire\s*\(|\bBuffer\b/.test(address)) {
+        throw new Error("Address codec must remain host-independent");
+    }
+    const addressTypes = fs.readFileSync(path.join(__dirname, "address-core.d.ts"), "utf8");
     const pkg = {
         name: "@selenus/artemis-kit-adapter",
         version: manifest.version,
         private: true,
-        description: "Host-independent Solana Kit signer, lossless RPC codec and optional streaming HTTP host.",
+        description: "Independent Solana address and V1 wire codecs, Kit signing/RPC adapters and optional streaming HTTP host.",
         license: "Apache-2.0",
         repository: manifest.repository,
         homepage: manifest.homepage,
@@ -54,6 +60,10 @@ function stage(destination = path.join(root, "build/artemis-kit-adapter")) {
                 import: { types: "./rpc.d.mts", default: "./rpc.mjs" },
                 require: { types: "./rpc.d.cts", default: "./rpc.cjs" },
             },
+            "./address": {
+                import: { types: "./address.d.mts", default: "./address.mjs" },
+                require: { types: "./address.d.cts", default: "./address.cjs" },
+            },
             "./v1": {
                 import: { types: "./v1.d.mts", default: "./v1.mjs" },
                 require: { types: "./v1.d.cts", default: "./v1.cjs" },
@@ -63,7 +73,7 @@ function stage(destination = path.join(root, "build/artemis-kit-adapter")) {
                 require: { types: "./json.d.cts", default: "./json.cjs" },
             },
         },
-        files: ["index.cjs", "index.mjs", "index.d.cts", "index.d.mts", "rpc.cjs", "rpc.mjs", "rpc.d.cts", "rpc.d.mts", "json.cjs", "json.mjs", "json.d.cts", "json.d.mts", "v1.cjs", "v1.mjs", "v1.d.cts", "v1.d.mts", "README.md", "LICENSE"],
+        files: ["index.cjs", "index.mjs", "index.d.cts", "index.d.mts", "rpc.cjs", "rpc.mjs", "rpc.d.cts", "rpc.d.mts", "json.cjs", "json.mjs", "json.d.cts", "json.d.mts", "v1.cjs", "v1.mjs", "v1.d.cts", "v1.d.mts", "address.cjs", "address.mjs", "address.d.cts", "address.d.mts", "README.md", "LICENSE"],
         peerDependencies: { "@solana/kit": ">=8.6.0 <9" },
         peerDependenciesMeta: { "@solana/kit": { optional: true } },
     };
@@ -82,6 +92,10 @@ function stage(destination = path.join(root, "build/artemis-kit-adapter")) {
     write("json.mjs", json.replace(jsonFooter, jsonFooter.replace("module.exports = ", "export ")));
     write("json.d.cts", jsonTypes);
     write("json.d.mts", jsonTypes.replace("./rpc.cjs", "./rpc.mjs"));
+    write("address.cjs", address);
+    write("address.mjs", address.replace(addressFooter, addressFooter.replace("module.exports = ", "export ")));
+    write("address.d.cts", addressTypes);
+    write("address.d.mts", addressTypes);
     write("v1.cjs", v1);
     write("v1.mjs", v1.replace(v1Footer, v1Footer.replace("module.exports = ", "export ")));
     write("v1.d.cts", v1Types);

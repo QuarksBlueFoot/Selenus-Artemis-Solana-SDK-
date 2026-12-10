@@ -155,3 +155,16 @@ const tx = prepared.materialize(freshBlockhash, config);
 Explicit resource overrides win. If an inline micro-lamport price is present, the total priority fee is recalculated from the final CU limit on each materialization, using exact bigint ceiling arithmetic and a u64 result check. Explicit total fees override inherited prices; explicit total fee and explicit unit price together are rejected. An explicit zero is distinct from an absent field. If required limits are not supplied by the instructions or overrides, fail closed unless the caller explicitly opts into fillDefaultLimits, which uses the SDK's heuristic of 200k CU per remaining instruction capped at 1.4M and 64 MiB loaded accounts. These are not simulation results or exact legacy runtime defaults. No signature, durable nonce validity, instruction semantics or on-chain delivery is verified here.
 
 The Kotlin compiler has its own legacy extraction behavior (including leaving malformed and duplicate instructions in place); the JS migration surface is intentionally stricter rather than claiming exact behavior for invalid source transactions. In this change, the native-style 300k CU / 5000 micro-lamport example, 10,000 randomized normalized-vs-direct byte and footprint comparisons, u64 rounding and overflow checks, strict rejection cases and snapshot isolation passed in an isolated JavaScript runtime. The original 10,000 structural comparisons and 10,000 prepared-materialization comparisons also passed against the preceding implementation. The Node test and dual-module/type gates are checked in. Full package, actual Kotlin/Kit differential and validator qualification remain pending. No performance or industry-first claim is made for this migration API.
+
+## Fixed-width Solana address codec
+
+The standalone /address export converts canonical Base58 strings to exactly 32 owned bytes and back, for Solana public keys, program IDs and lifetime specifiers. The implementation works in five-digit Base58 chunks with bounded safe-integer arithmetic (less than 256 × 58^5 per intermediate), no bigint conversion and no runtime dependency. It rejects invalid alphabet characters, incorrect decoded widths, overflow and noncanonical leading zero digits; it neither checks whether a public key lies on the Ed25519 curve nor proves account or blockhash validity.
+
+```ts
+import { decodeArtemisAddress, encodeArtemisAddress } from '@selenus/artemis-kit-adapter/address';
+const feePayer = decodeArtemisAddress(walletAddress);
+const recentBlockhash = decodeArtemisAddress(latestBlockhash);
+const printable = encodeArtemisAddress(feePayer);
+```
+
+The isolated JavaScript contract passed 20,000 deterministic round trips against a separate bigint reference, 128 leading-zero cases, known System and ComputeBudget program vectors, overflow/noncanonical rejection and independent output storage. The Node and module/type gates are checked in, but actual package qualification and matched upstream benchmarks remain pending. This is a 32-byte codec, not a generic arbitrary-length Base58 replacement or a PDA derivation API.
