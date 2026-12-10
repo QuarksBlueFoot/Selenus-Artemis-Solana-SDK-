@@ -7,6 +7,7 @@ node --test advanced/artemis-react-native/tests/kit.contract.cjs \
   advanced/artemis-react-native/tests/raw-rpc.contract.cjs \
   tools/artemis-kit-adapter/rpc.test.cjs \
   tools/artemis-kit-adapter/rpc-json.test.cjs \
+  tools/artemis-kit-adapter/codec.test.cjs \
   tools/artemis-kit-adapter/rpc-http.test.cjs
 
 work="$(mktemp -d)"
@@ -26,7 +27,7 @@ printf '{"name":"artemis-local-consumer","version":"1.0.0","private":true}\n' > 
 )
 # Upstream packages are used only in this disposable type-checking fixture.
 npm install --prefix "$work/adapter" --no-save --package-lock=false --ignore-scripts --no-audit --no-fund \
-  @solana/kit@8.6.0 typescript@5.9.3 @types/node@22.15.3
+  @solana/kit@8.6.0 @solana/rpc-spec-types@8.6.0 typescript@5.9.3 @types/node@22.15.3
 cp tools/artemis-kit-adapter/consumer.ts "$work/adapter/consumer.mts"
 cp tools/artemis-kit-adapter/consumer.ts "$work/adapter/consumer.cts"
 cp tools/artemis-kit-adapter/upstream.contract.mjs "$work/adapter/upstream.contract.mjs"
@@ -38,3 +39,8 @@ cp advanced/artemis-react-native/raw-rpc.d.ts "$work/adapter/native-raw-rpc.d.ct
     consumer.mts consumer.cts
   node --test upstream.contract.mjs
 )
+
+# Performance comparisons are evidence, not wall-clock CI gates.
+if [[ "${ARTEMIS_BENCHMARK:-0}" == 1 ]]; then
+  node tools/artemis-kit-adapter/bench-rpc-json.cjs --kit "$work/adapter"
+fi

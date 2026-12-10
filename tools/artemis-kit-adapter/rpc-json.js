@@ -9,16 +9,22 @@ const fail = message => { throw new SyntaxError(message); };
 function parseArtemisRpcJson(text) {
     if (typeof text !== "string" || text.length > MAX_TEXT) fail("RPC JSON text exceeds bound");
     let i = 0;
-    const number = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+    const number = /(-?(?:0|[1-9]\d*))(\.\d+)?(?:[eE]([+-]?\d+))?/y;
     function whitespace() {
-        while (text[i] === " " || text[i] === "\n" || text[i] === "\r" || text[i] === "\t") i++;
+        while (true) {
+            const c = text.charCodeAt(i);
+            if (c !== 32 && c !== 10 && c !== 13 && c !== 9) return;
+            i++;
+        }
     }
     function string() {
         const start = i++;
+        let escaped = false;
         while (i < text.length) {
-            const c = text[i++];
-            if (c === '"') return JSON.parse(text.slice(start, i));
-            if (c === "\\") i++;
+            const c = text.charCodeAt(i++);
+            if (c === 34) return escaped ? JSON.parse(text.slice(start, i)) : text.slice(start + 1, i - 1);
+            if (c === 92) { escaped = true; i++; }
+            else if (c < 32) fail("Unescaped control in JSON string");
         }
         fail("Unterminated JSON string");
     }
@@ -39,10 +45,14 @@ function parseArtemisRpcJson(text) {
                 if (object) {
                     if (text[i] !== '"') fail("Expected JSON object key");
                     const key = string();
-                    if (Object.prototype.hasOwnProperty.call(result, key)) fail("Duplicate JSON object key");
+                    const inherited = key in result;
+                    if (inherited && Object.prototype.hasOwnProperty.call(result, key)) fail("Duplicate JSON object key");
                     whitespace();
                     if (text[i++] !== ":") fail("Expected JSON colon");
-                    Object.defineProperty(result, key, { value: value(depth + 1), enumerable: true, writable: true, configurable: true });
+                    const decoded = value(depth + 1);
+                    // Never invoke inherited setters, including __proto__.
+                    if (inherited) Object.defineProperty(result, key, { value: decoded, enumerable: true, writable: true, configurable: true });
+                    else result[key] = decoded;
                 } else result.push(value(depth + 1));
                 whitespace();
                 const delimiter = text[i++];
@@ -50,21 +60,23 @@ function parseArtemisRpcJson(text) {
                 if (delimiter !== ",") fail("Invalid JSON delimiter");
             }
         }
-        for (const [literal, decoded] of [["true", true], ["false", false], ["null", null]]) {
-            if (text.startsWith(literal, i)) { i += literal.length; return decoded; }
-        }
+        if (c === "t" && text.startsWith("true", i)) { i += 4; return true; }
+        if (c === "f" && text.startsWith("false", i)) { i += 5; return false; }
+        if (c === "n" && text.startsWith("null", i)) { i += 4; return null; }
         number.lastIndex = i;
-        const token = number.exec(text)?.[0];
-        if (!token) fail("Invalid JSON token");
+        const match = number.exec(text);
+        if (!match) fail("Invalid JSON token");
         i = number.lastIndex;
-        // Match Kit's integer/decimal distinction, including positive exponents.
-        if (!token.includes(".") && !/[eE]-/.test(token)) {
-            const [mantissa, exponent = "0"] = token.split(/[eE]/);
-            const power = Number(exponent);
-            if (mantissa.replace("-", "").length + power > MAX_DIGITS) fail("RPC integer exceeds digit bound");
-            return BigInt(mantissa) * 10n ** BigInt(power);
+        const mantissa = match[1], fraction = match[2], exponent = match[3];
+        // Integer and decimal tokens retain the upstream distinction, even for e-0.
+        if (fraction === undefined && (exponent === undefined || exponent[0] !== "-")) {
+            const digits = mantissa.length - (mantissa[0] === "-" ? 1 : 0);
+            const power = exponent === undefined ? 0 : Number(exponent);
+            if (digits + power > MAX_DIGITS) fail("RPC integer exceeds digit bound");
+            const integer = BigInt(mantissa);
+            return power === 0 ? integer : integer * 10n ** BigInt(power);
         }
-        const decoded = Number(token);
+        const decoded = Number(match[0]);
         if (!Number.isFinite(decoded)) fail("Nonfinite RPC number");
         return decoded;
     }

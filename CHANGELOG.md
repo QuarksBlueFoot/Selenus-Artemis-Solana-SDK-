@@ -6,6 +6,8 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Reduce lossless RPC parsing overhead with direct validated string slices, ordinary-integer fast paths and safe own-property writes. Preserve duplicate-key and prototype safety; add deterministic codec regression tests and a warmed, alternating-order benchmark against a pinned previous codec or installed upstream Kit RPC codec.
+
 - Standalone Kit adapter adds a separate host-independent RPC transport export, explicit lossless codec, strict response correlation, bounded text and abort propagation. No automatic replay; upstream type qualification remains pending.
 
 - Add optional streaming Fetch and native Android raw RPC hosts for the standalone transport. Preserve original JSON text across React Native, enforce UTF-8 byte bounds and forward cancellation to the HTTP call without reconstructing request IDs. No new runtime dependency. Native compilation and device qualification remain pending.

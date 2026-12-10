@@ -55,3 +55,25 @@ const transport = createArtemisKitRpcTransport(host, artemisRpcJsonCodec);
 The host posts exact UTF-8 bytes, forwards cancellation, rejects redirects, omits ambient credentials and reads response chunks within an explicit byte budget. It never initiates an application retry. Fetch implementations, proxies and endpoints are still external trust boundaries; an HTTP error, cancelled write or lost response is not proof that a transaction was rejected. HTTP failures expose a numeric status, not response bodies or endpoint credentials. Use HTTPS for remote endpoints. Browser CORS and platform support remain deployment requirements. Four isolated Node host tests and an actual loopback HTTP exchange passed, including rejection of a 307 redirect without contacting the destination; real Kit type checks, local validator interoperability and platform performance remain release gates.
 
 The pinned Kit 8.6.0 qualification script also runs actual upstream request/response transformers against the default Kit HTTP transport and the Artemis Fetch transport on a common local fixture, including an exact bigint context slot and u64 balance. It separately exercises the injected native host contract through Kit, structured RPC errors and mismatched response IDs. This fixture is not a validator or Android device test, and its execution remains pending where package installation or CI is blocked.
+
+## Codec performance and reproduction
+
+The parser now slices ordinary validated strings directly, invokes the native string decoder only for escaped strings, and avoids splitting and exponentiation for ordinary integer tokens. Normal object keys use direct writes; inherited keys are defined as own data properties so inherited setters and prototype mutation are not invoked. Duplicate keys, UTF-16 escape grammar, integer bounds and nonfinite-number rejection remain enforced.
+
+Two local Node 22.16.0 / V8 12.4 runs on an AMD EPYC 9V74 measured the median of seven warmed, alternating-order samples per operation. Compared to the preceding Artemis codec at commit e565543ef071ab76e73d5a0dd6d21aee67549c18 (blob ed709d66681c672f15723082157ebcd49ea16a4f):
+
+| Synthetic response | UTF-8 bytes | Previous parse (µs) | Revised parse (µs) | Observed speedup range |
+| --- | ---: | ---: | ---: | ---: |
+| Balance | 124 | 5.411 | 1.902 | 2.81–2.85x |
+| 32 accounts | 11,305 | 216.218 | 81.068 | 2.58–2.67x |
+| 128 token balances | 26,747 | 862.605 | 321.290 | 2.67–2.68x |
+
+The timing columns are the first run; the range includes both runs. Encoding remained within roughly two percent. All compared implementations must return equivalent decoded fixtures before timing. Three local regression tests passed, including 50,000 deterministic round trips, inherited setters and grammar boundaries. A separate local differential run compared 100,000 grammar samples against the previous parser. These are codec-only timings, not device, network, memory, bundle-size or Kit performance results.
+
+```sh
+git show e565543ef071ab76e73d5a0dd6d21aee67549c18:tools/artemis-kit-adapter/rpc-json.js > /tmp/artemis-codec-baseline.cjs
+node tools/artemis-kit-adapter/bench-rpc-json.cjs --baseline /tmp/artemis-codec-baseline.cjs
+ARTEMIS_BENCHMARK=1 bash tools/artemis-kit-adapter/verify.sh
+```
+
+The last command installs the pinned upstream Kit/RPC-spec-types 8.6.0 fixture and benchmarks the actual exported upstream codec, not a reimplementation. Installation was unavailable in the local environment, so the upstream comparison remains pending. The harness reports raw samples, runtime, CPU and fixture sizes; no fixed performance threshold is used in CI.
