@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, modern-solana, mwa-local-interop]
+    branches: [main, modern-solana, mwa-local-interop, adoption-boundaries]
   pull_request:
 
 concurrency:
@@ -56,12 +56,13 @@ jobs:
             :artemis-rpc:jvmTest \
             :artemis-ws:jvmTest \
             :artemis-wallet:jvmTest \
+            :artemis-mwa-protocol:test \
             :artemis-wallet-mwa-android:testDebugUnitTest \
             :artemis-wallet-mwa-walletlib-android:testDebugUnitTest \
             :artemis-seed-vault:testDebugUnitTest
 
       - name: Dependency ring enforcement
-        run: ./gradlew --no-daemon checkDependencyRings
+        run: ./gradlew --no-daemon checkDependencyRings checkMwaDependencyBoundary
 
       - name: Upload test report on failure
         if: failure()

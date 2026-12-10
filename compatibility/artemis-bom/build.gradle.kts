@@ -21,6 +21,7 @@ dependencies {
         api(project(":artemis-compute"))
 
         api(project(":artemis-wallet"))
+        api(project(":artemis-mwa-protocol"))
         api(project(":artemis-wallet-mwa-android"))
         api(project(":artemis-wallet-mwa-walletlib-android"))
         api(project(":artemis-seed-vault"))

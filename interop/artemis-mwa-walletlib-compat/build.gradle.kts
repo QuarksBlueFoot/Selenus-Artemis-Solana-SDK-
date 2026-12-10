@@ -13,7 +13,7 @@ extra["upstream.artifact"] = "com.solana.mobilewalletadapter:walletlib"
 android {
     namespace = "com.selenus.artemis.interop.mwawalletlib"
     compileSdk = libs.versions.android.compileSdk.get().toInt()
-    defaultConfig { minSdk = 23 }
+    defaultConfig { minSdk = 26 }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -38,8 +38,6 @@ android {
 
 dependencies {
     api(project(":artemis-core"))
-    api(project(":artemis-wallet"))
-    api(project(":artemis-wallet-mwa-android"))
     api(project(":artemis-wallet-mwa-walletlib-android"))
     api(project(":artemis-mwa-common-compat"))
     implementation(libs.kotlinx.coroutines.android)

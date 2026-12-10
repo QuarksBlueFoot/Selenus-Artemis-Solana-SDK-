@@ -79,6 +79,7 @@ jobs:
             :artemis-rpc:jvmTest \
             :artemis-ws:jvmTest \
             :artemis-wallet:jvmTest \
+            :artemis-mwa-protocol:test \
             :artemis-wallet-mwa-android:testDebugUnitTest \
             :artemis-wallet-mwa-walletlib-android:testDebugUnitTest \
             :artemis-seed-vault:testDebugUnitTest
@@ -106,7 +107,7 @@ jobs:
             exit 1
           fi
       - name: Dependency ring enforcement
-        run: ./gradlew --no-daemon checkDependencyRings
+        run: ./gradlew --no-daemon checkDependencyRings checkMwaDependencyBoundary
 
   publish-maven:
     name: Publish to Maven Central

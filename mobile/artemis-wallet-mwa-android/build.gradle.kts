@@ -37,6 +37,8 @@ android {
 }
 
 dependencies {
+  // Preserve existing protocol-package imports for downstream client callers.
+  api(project(":artemis-mwa-protocol"))
   implementation(project(":artemis-wallet"))
   implementation(project(":artemis-rpc"))
   implementation(project(":artemis-vtx"))
@@ -47,7 +49,7 @@ dependencies {
   implementation(libs.androidx.datastore)
   implementation(libs.androidx.security.crypto)
   // Artemis native Mobile Wallet Adapter client. No dependency on Solana Mobile clientlib.
-  // No OkHttp dependency needed (native socket implementation).
+  // Local framing is supplied by the shared JVM protocol module.
   implementation(libs.kotlinx.serialization.json)
   // BouncyCastle for X25519 Diffie-Hellman in MwaSessionCrypto. Transport
   // layer concern — deliberately separated from the Seed Vault custody

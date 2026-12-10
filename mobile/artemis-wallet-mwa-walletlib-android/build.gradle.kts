@@ -9,11 +9,7 @@ android {
   compileSdk = 35
 
   defaultConfig {
-    // Brief targeted minSdk 23 but the depended-upon
-    // :artemis-wallet-mwa-android module is minSdk 26 (because the
-    // protocol layer uses java.util.Base64 / java.util.Optional /
-    // android.util.Base64 features available from API 26). The
-    // walletlib follows that floor so manifest-merge succeeds.
+    // The shared protocol uses java.util.Base64 (API 26 on Android).
     minSdk = 26
     consumerProguardFiles("consumer-rules.pro")
   }
@@ -42,16 +38,16 @@ android {
 }
 
 dependencies {
-  // Reuse crypto + AES-128-GCM transport primitives from the dApp-side
-  // module instead of duplicating P-256 / HKDF / Base64Url. The wallet
-  // role is the inverse responder over the same wire protocol.
-  implementation(project(":artemis-wallet-mwa-android"))
+  // The wallet role needs only the shared protocol, not the dapp client.
+  api(project(":artemis-mwa-protocol"))
   // ComponentActivity for the wallet-side scheme entry point.
   implementation(libs.androidx.activity.ktx)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.okhttp)
 
+  // Exercise a real client/wallet round trip without shipping the client.
+  testImplementation(project(":artemis-wallet-mwa-android"))
   testImplementation("junit:junit:4.13.2")
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.mockk)

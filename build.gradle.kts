@@ -34,6 +34,7 @@ val artemisModuleDescriptions: Map<String, String> = mapOf(
 
     // Mobile
     "artemis-wallet" to "Wallet abstraction with local in-memory signers and injectable WalletAdapter/Signer backends. Platform agnostic entry point for mobile wallet flows.",
+    "artemis-mwa-protocol" to "Shared JVM Mobile Wallet Adapter local transport, P-256, HKDF, authenticated frame encryption and bounded wire-value codecs without Android or other Artemis modules.",
     "artemis-wallet-mwa-android" to "Mobile Wallet Adapter 2.0 client for Android: connect, reauthorize, sign-in with Solana, sign transactions, sign messages, and batch send.",
     "artemis-seed-vault" to "Solana Mobile Seed Vault integration: authorization, key discovery, transaction signing, and permission lifecycle management.",
 
@@ -988,7 +989,7 @@ tasks.register("checkDependencyRings") {
             "artemis-programs", "artemis-errors", "artemis-logging", "artemis-compute"
         )
         val mobile = setOf(
-            "artemis-wallet", "artemis-wallet-mwa-android", "artemis-seed-vault",
+            "artemis-wallet", "artemis-mwa-protocol", "artemis-wallet-mwa-android", "artemis-seed-vault",
             "artemis-wallet-mwa-walletlib-android", "artemis-compose"
         )
         val ecosystem = setOf(
@@ -1090,6 +1091,54 @@ tasks.register("checkDependencyRings") {
             throw GradleException("Found ${violations.size} dependency ring violation(s):\n${violations.joinToString("\n")}")
         } else {
             println("✅ All ${subprojects.size} modules respect the ring dependency hierarchy")
+        }
+    }
+}
+
+ 
+// Keep the shared protocol and wallet-role runtimes independently adoptable.
+// Resolve production configurations, never unit-test classpaths.
+tasks.register("checkMwaDependencyBoundary") {
+    group = "verification"
+    description = "Checks the resolved protocol and wallet-role runtime dependency boundaries"
+    doLast {
+        val surfaces = mapOf(
+            ":artemis-mwa-protocol" to ("runtimeClasspath" to setOf(":artemis-mwa-protocol")),
+            ":artemis-wallet-mwa-walletlib-android" to ("releaseRuntimeClasspath" to
+                setOf(":artemis-wallet-mwa-walletlib-android", ":artemis-mwa-protocol")),
+            ":artemis-mwa-walletlib-compat" to ("releaseRuntimeClasspath" to
+                setOf(":artemis-mwa-walletlib-compat", ":artemis-wallet-mwa-walletlib-android",
+                    ":artemis-mwa-protocol", ":artemis-mwa-common-compat", ":artemis-core"))
+        )
+        for ((path, surface) in surfaces) {
+            val (configuration, allowedProjects) = surface
+            val result = project(path).configurations.getByName(configuration).incoming.resolutionResult
+            val unresolved = result.allDependencies.filterIsInstance<org.gradle.api.artifacts.result.UnresolvedDependencyResult>()
+            check(unresolved.isEmpty()) { "Cannot qualify unresolved runtime for $path: ${unresolved.map { it.attempted }}" }
+            val projectPaths = result.allComponents.mapNotNull {
+                (it.id as? org.gradle.api.artifacts.component.ProjectComponentIdentifier)?.projectPath
+            }.toSet()
+            check(projectPaths == allowedProjects) {
+                "$path runtime projects differ: expected $allowedProjects, got $projectPaths"
+            }
+            val modules = result.allComponents.mapNotNull {
+                it.id as? org.gradle.api.artifacts.component.ModuleComponentIdentifier
+            }
+            if (path == ":artemis-mwa-protocol") {
+                val unexpected = modules.filterNot {
+                    (it.group == "org.jetbrains.kotlin" && it.module.startsWith("kotlin-stdlib")) ||
+                    (it.group == "org.jetbrains.kotlinx" && it.module.startsWith("kotlinx-coroutines-core")) ||
+                    (it.group == "org.jetbrains" && it.module == "annotations")
+                }
+                check(unexpected.isEmpty()) { "Unexpected protocol runtime dependencies: $unexpected" }
+            }
+            // Do not accidentally bring official or other client SDKs into the new boundary.
+            check(modules.none { it.group.startsWith("com.solanamobile") ||
+                it.group.startsWith("com.solana.mobilewalletadapter") ||
+                it.group == "org.sol4k" || it.group.startsWith("foundation.metaplex") }) {
+                "$path unexpectedly resolves an external Solana client SDK"
+            }
+            println("$path $configuration: ${projectPaths.sorted()}; external: ${modules.map { it.displayName }.sorted()}")
         }
     }
 }

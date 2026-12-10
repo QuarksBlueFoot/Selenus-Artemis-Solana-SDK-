@@ -37,12 +37,14 @@ project(":artemis-compute").projectDir    = file("foundation/artemis-compute")
 // Depends on Foundation only. This is the Artemis client layer above SMS primitives.
 // =============================================================================
 include(":artemis-wallet")
+include(":artemis-mwa-protocol")
 include(":artemis-wallet-mwa-android")
 include(":artemis-seed-vault")
 include(":artemis-wallet-mwa-walletlib-android")
 // include(":artemis-compose")
 
 project(":artemis-wallet").projectDir                       = file("mobile/artemis-wallet")
+project(":artemis-mwa-protocol").projectDir                 = file("mobile/artemis-mwa-protocol")
 project(":artemis-wallet-mwa-android").projectDir           = file("mobile/artemis-wallet-mwa-android")
 project(":artemis-seed-vault").projectDir                   = file("mobile/artemis-seed-vault")
 project(":artemis-wallet-mwa-walletlib-android").projectDir = file("mobile/artemis-wallet-mwa-walletlib-android")
