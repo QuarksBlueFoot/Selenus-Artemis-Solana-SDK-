@@ -6,6 +6,8 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Add explicit prepared legacy ComputeBudget migration into V1 resource fields. Validate source instructions, reject ambiguous forms, recalculate priority fees from the final compute limit using exact u64-bounded bigint arithmetic, and require explicit opt-in for heuristic resource defaults. Retain the strict normalized compiler and add byte, fee and mutation regression tests.
+
 - Prepare reusable V1 account and instruction wire segments once, with independent lifetime/resource binding and fresh unsigned outputs. Prepared measurement needs only scalar counts and config width; one-shot measurement skips instruction-index lists. Add snapshot isolation, exact packet boundary, config-mask and repeated-materialization tests and a warm-path benchmark.
 
 - Add a standalone byte-oriented V1 compiler and exact signed-footprint measurement to the private Kit adapter staging package. Share one wire allocation between message and signature views; preserve the native account ordering and explicit V1 resource policy. Include a pinned Kotlin byte vector and deterministic structural oracle tests. No new runtime dependencies or package publication.

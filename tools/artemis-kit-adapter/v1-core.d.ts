@@ -66,3 +66,27 @@ export interface ArtemisV1Prepared {
 }
 /** Snapshot the stable transaction structure once, with the selected limits. */
 export function prepareArtemisV1(input: ArtemisV1Topology): ArtemisV1Prepared;
+
+/** Opt in to the SDK's heuristic default limits, not a simulation result. */
+export interface ArtemisV1BudgetTopology extends ArtemisV1Topology {
+    readonly fillDefaultLimits?: boolean;
+}
+export interface ArtemisV1BudgetOverrides extends ArtemisV1Config {
+    /** Exact legacy price; mutually exclusive with an explicitly supplied total fee. */
+    readonly computeUnitPriceMicroLamports?: bigint;
+}
+export interface ArtemisV1BudgetSource {
+    readonly removedInstructions: number;
+    readonly computeUnitLimit?: number;
+    readonly computeUnitPriceMicroLamports?: bigint;
+    readonly loadedAccountsDataSizeLimit?: number;
+    readonly heapSize?: number;
+}
+export interface ArtemisV1BudgetPrepared {
+    readonly source: ArtemisV1BudgetSource;
+    resolveConfig(overrides?: ArtemisV1BudgetOverrides): Readonly<ArtemisV1Config>;
+    measure(overrides?: ArtemisV1BudgetOverrides): ArtemisV1Footprint;
+    materialize(recentBlockhash: Uint8Array, overrides?: ArtemisV1BudgetOverrides): ArtemisV1Compiled;
+}
+/** Strict legacy ComputeBudget migration into prepared V1 resource config. */
+export function prepareArtemisV1WithBudget(input: ArtemisV1BudgetTopology): ArtemisV1BudgetPrepared;

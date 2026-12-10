@@ -140,3 +140,18 @@ Two separate runs of the checked-in harness on Node 22.16.0 (V8 12.4.254.21-node
 | 24 instructions / 19 accounts | 1,498 | 92.417 | 90.335 | 1.543 | 83.574 | 0.057 |
 
 Across the two runs the direct-to-prepared materialization ratio was approximately 4.9–5.0x for the transfer and 57.3–58.6x for the shared 24-instruction fixture. Preparation is not free: when included, the median-based crossover on these fixtures is two materializations, not a guarantee for other workloads. Prepared measurement timings are particularly short and should not be extrapolated beyond this harness. The [recorded samples](bench-v1-prepared-results.json) include both runs and the tested source hashes. These are within-Artemis, stable-topology, unsigned wire operations only; changing instructions requires new preparation. They exclude signing, signature verification, simulation, networking and memory measurement. They do not establish comparative Kit or end-to-end SDK leadership.
+
+### Prepared ComputeBudget migration
+
+The explicit prepareArtemisV1WithBudget API accepts legacy-style ComputeBudget instructions and normalizes them into V1 config once. The existing prepareArtemisV1 and compileArtemisV1 APIs still require normalized input. The migration boundary recognizes the four current instruction kinds, validates lengths, empty account lists, source ranges and duplicate kinds, and rejects unknown or deprecated variants and budget-only transactions. It retains application instruction order, scalar source settings and the private prepared wire segments, not mutable source arrays.
+
+```ts
+import { prepareArtemisV1WithBudget } from '@selenus/artemis-kit-adapter/v1';
+const prepared = prepareArtemisV1WithBudget({ feePayer, instructions });
+const config = prepared.resolveConfig({ computeUnitLimit: measuredUnits, loadedAccountsDataSizeLimit: measuredBytes });
+const tx = prepared.materialize(freshBlockhash, config);
+```
+
+Explicit resource overrides win. If an inline micro-lamport price is present, the total priority fee is recalculated from the final CU limit on each materialization, using exact bigint ceiling arithmetic and a u64 result check. Explicit total fees override inherited prices; explicit total fee and explicit unit price together are rejected. An explicit zero is distinct from an absent field. If required limits are not supplied by the instructions or overrides, fail closed unless the caller explicitly opts into fillDefaultLimits, which uses the SDK's heuristic of 200k CU per remaining instruction capped at 1.4M and 64 MiB loaded accounts. These are not simulation results or exact legacy runtime defaults. No signature, durable nonce validity, instruction semantics or on-chain delivery is verified here.
+
+The Kotlin compiler has its own legacy extraction behavior (including leaving malformed and duplicate instructions in place); the JS migration surface is intentionally stricter rather than claiming exact behavior for invalid source transactions. In this change, the native-style 300k CU / 5000 micro-lamport example, 10,000 randomized normalized-vs-direct byte and footprint comparisons, u64 rounding and overflow checks, strict rejection cases and snapshot isolation passed in an isolated JavaScript runtime. The original 10,000 structural comparisons and 10,000 prepared-materialization comparisons also passed against the preceding implementation. The Node test and dual-module/type gates are checked in. Full package, actual Kotlin/Kit differential and validator qualification remain pending. No performance or industry-first claim is made for this migration API.

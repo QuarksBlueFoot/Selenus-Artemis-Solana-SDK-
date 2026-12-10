@@ -1,6 +1,6 @@
 "use strict";
 
-const { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1 } = (function createV1Compiler() {
+const { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget } = (function createV1Compiler() {
     const CURRENT_V1_LIMITS = Object.freeze({maxTransactionSize:4096,maxSignatures:12,maxAccounts:64,maxInstructions:64});
     const hex = Array.from({length:256},(_,i)=>i.toString(16).padStart(2,"0"));
     const budgetProgram = "0306466fe5211732ffecadba72c39be7bc8ce5bbc5f7126b2c439b3a40000000";
@@ -190,7 +190,83 @@ const { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1 
             throw new Error("V1 prepared wire accounting mismatch");
         return prepared(summary,staticBytes.subarray(0,end),staticBytes.subarray(end));
     }
-    return {CURRENT_V1_LIMITS,measureArtemisV1,compileArtemisV1,prepareArtemisV1};
+    /**
+     * Normalize legacy budget intent once. Unlike the strict byte compiler,
+     * this explicit migration boundary rejects ambiguous legacy requests.
+     * Materialization can vary fee/limits without scanning instructions again.
+     */
+    function prepareArtemisV1WithBudget(input) {
+        const {feePayer,instructions,limits=CURRENT_V1_LIMITS,fillDefaultLimits=false}=input;
+        if(typeof fillDefaultLimits!=="boolean")fail("Invalid default-limit policy");
+        if(!Array.isArray(instructions)||instructions.length>259)fail("Invalid migration instruction count");
+        const lifted=Object.create(null), body=[];
+        for(const ix of instructions){
+            if(identity(ix.programId)!==budgetProgram){body.push(ix);continue;}
+            if(!Array.isArray(ix.accounts)||ix.accounts.length!==0)fail("ComputeBudget instruction must have no accounts");
+            const data=bytes(ix.data,9,"ComputeBudget data");
+            const kind=data[0];
+            if(kind!==1&&kind!==2&&kind!==3&&kind!==4)fail("Unsupported ComputeBudget instruction");
+            if(data.length!==(kind===3?9:5))fail("Malformed ComputeBudget instruction");
+            if(Object.prototype.hasOwnProperty.call(lifted,kind))fail("Duplicate ComputeBudget instruction");
+            const view=new DataView(data.buffer,data.byteOffset,data.byteLength);
+            lifted[kind]=kind===3?view.getBigUint64(1,true):view.getUint32(1,true);
+        }
+        if(body.length===0&&Object.keys(lifted).length)fail("Budget-only migration requires an application instruction");
+        // Validate explicit legacy values even when a caller overrides them.
+        // Do not silently repair an invalid source request.
+        if(lifted[1]!==undefined){
+            uint(lifted[1],32768,262144,"legacy heap size");
+            if(lifted[1]%1024!==0)fail("Legacy heap size must be a multiple of 1024");
+        }
+        if(lifted[2]!==undefined)uint(lifted[2],1,1400000,"legacy compute unit limit");
+        if(lifted[4]!==undefined)uint(lifted[4],1,67108864,"legacy loaded accounts limit");
+        const count=body.length;
+        const plan=prepareArtemisV1({feePayer,instructions:body,limits});
+        const legacyHeap=lifted[1],legacyLimit=lifted[2],legacyPrice=lifted[3],legacyLoaded=lifted[4];
+        const source=Object.freeze({
+            removedInstructions:instructions.length-count,
+            computeUnitLimit:legacyLimit,
+            computeUnitPriceMicroLamports:legacyPrice,
+            loadedAccountsDataSizeLimit:legacyLoaded,
+            heapSize:legacyHeap
+        });
+        function resolveConfig(overrides={}) {
+            if(!overrides||typeof overrides!=="object"||Array.isArray(overrides))fail("Expected V1 budget overrides");
+            const {priorityFeeLamports,computeUnitPriceMicroLamports,computeUnitLimit,loadedAccountsDataSizeLimit,heapSize}=overrides;
+            if(priorityFeeLamports!==undefined&&computeUnitPriceMicroLamports!==undefined)
+                fail("Specify total priority fee or unit price, not both");
+            if(computeUnitPriceMicroLamports!==undefined&&(typeof computeUnitPriceMicroLamports!=="bigint"||
+                computeUnitPriceMicroLamports<0n||computeUnitPriceMicroLamports>0xffffffffffffffffn))
+                fail("Compute unit price must be a u64 bigint");
+            const cu=computeUnitLimit===undefined?(legacyLimit===undefined&&fillDefaultLimits&&count>0?
+                Math.min(1400000,200000*count):legacyLimit):computeUnitLimit;
+            const loaded=loadedAccountsDataSizeLimit===undefined?(legacyLoaded===undefined&&fillDefaultLimits&&count>0?
+                67108864:legacyLoaded):loadedAccountsDataSizeLimit;
+            const heap=heapSize===undefined?legacyHeap:heapSize;
+            // Validate before conversion to bigint, including missing/zero execution limits.
+            budget({computeUnitLimit:cu,loadedAccountsDataSizeLimit:loaded,heapSize:heap,priorityFeeLamports},count);
+            const price=computeUnitPriceMicroLamports===undefined?legacyPrice:computeUnitPriceMicroLamports;
+            let fee=priorityFeeLamports;
+            if(fee===undefined&&price!==undefined){
+                if(cu===undefined)fail("Compute unit limit required to convert unit price");
+                // Exact ceil(price * CU / 1e6); validate the result, not an intermediate signed product.
+                fee=(price*BigInt(cu)+999999n)/1000000n;
+            }
+            const config={};
+            if(fee!==undefined)config.priorityFeeLamports=fee;
+            if(cu!==undefined)config.computeUnitLimit=cu;
+            if(loaded!==undefined)config.loadedAccountsDataSizeLimit=loaded;
+            if(heap!==undefined)config.heapSize=heap;
+            budget(config,count);
+            return Object.freeze(config);
+        }
+        return Object.freeze({
+            source,resolveConfig,
+            measure(overrides={}){return plan.measure(resolveConfig(overrides));},
+            materialize(recentBlockhash,overrides={}){return plan.materialize(recentBlockhash,resolveConfig(overrides));}
+        });
+    }
+    return {CURRENT_V1_LIMITS,measureArtemisV1,compileArtemisV1,prepareArtemisV1,prepareArtemisV1WithBudget};
 })();
 
-module.exports = { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1 };
+module.exports = { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget };

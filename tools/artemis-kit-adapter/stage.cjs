@@ -6,7 +6,7 @@ const root = path.resolve(__dirname, "../..");
 const native = path.join(root, "advanced/artemis-react-native");
 const footer = "module.exports = { createArtemisKitPartialSigner, createArtemisKitSendingSigner, ArtemisKitSubmissionError };";
 const rpcFooter = "module.exports = { createArtemisKitRpcTransport, ArtemisKitRpcProtocolError, createArtemisFetchRpcHost, ArtemisRpcHttpError };";
-const v1Footer = "module.exports = { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1 };";
+const v1Footer = "module.exports = { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget };";
 const jsonFooter = "module.exports = { parseArtemisRpcJson, stringifyArtemisRpcJson, artemisRpcJsonCodec };";
 
 /** Stage a private, standalone package from the same implementation as the RN entry point. */

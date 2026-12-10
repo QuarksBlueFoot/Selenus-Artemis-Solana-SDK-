@@ -50,3 +50,7 @@ import { prepareArtemisV1 } from "@selenus/artemis-kit-adapter/v1";
 const preparedV1 = prepareArtemisV1(v1Input);
 const rematerializedV1 = preparedV1.materialize(v1Input.recentBlockhash, v1Input.config);
 void [preparedV1.measure(v1Input.config), rematerializedV1.signatureBytes];
+
+import { prepareArtemisV1WithBudget } from "@selenus/artemis-kit-adapter/v1";
+const normalizedV1 = prepareArtemisV1WithBudget(v1Input);
+void [normalizedV1.resolveConfig(v1Input.config),normalizedV1.materialize(v1Input.recentBlockhash,v1Input.config)];

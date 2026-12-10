@@ -1,6 +1,6 @@
 # Parity matrix
 
-Feature-by-feature source and evidence matrix for the Kotlin/Android Solana SDK ecosystem.
+Feature-by-feature source and evidence matrix for the Kotlin/Android and standalone JavaScript Solana SDK adoption surfaces.
 
 **Development status (2.4.0-dev.0):** this is an unpublished source build. Existing evidence refers to the listed fixtures and earlier test runs, not a green CI result for the current branch. Current full-build and device qualification remain pending. A new row marked `Implemented` has source and regression coverage but is not yet release-qualified.
 
@@ -23,7 +23,7 @@ Feature-by-feature source and evidence matrix for the Kotlin/Android Solana SDK 
 | Upstream dependency | Artemis path | Replacement type | Status | Evidence |
 |---|---|---|---|---|
 | Sol4k 0.7.0 baseline; 0.9.0 target | `artemis-sol4k-compat` plus native Foundation modules | Source/API migration plus native replacement | Partial for 0.9.0 | `Sol4kTransportParityTest`, `TransactionVersionGuardTest`, earlier compat tests and API snapshot; retained legacy/V0/V1 layouts and signer slots implemented, full suite pending |
-| Solana Kit 8.x (8.6.0 signer contracts) | Native `artemis-tx`, `artemis-vtx`, `artemis-rpc`; React Native `/kit`; staged standalone adapter | Compiled-message partial and sending signers; standalone package has zero runtime npm dependencies and explicit bridge injection | Partial | 15 Node contracts passed, CJS/ESM and offline local installation checked; pinned upstream type gate and Android device conformance pending |
+| Solana Kit 8.6.0 | Native `artemis-tx`, `artemis-vtx`, `artemis-rpc`; React Native `/kit`; staged standalone adapter | Compiled-message signers, independent RPC/JSON and V1 wire preparation; zero declared runtime npm dependencies | Partial | Prior local signer/codec/host/packaging evidence, isolated V1 oracle and migration cases; full pinned upstream types/runtime, subscriptions, compiler object mapping and device conformance pending |
 | SolanaKT / solana-kmp | `artemis-solana-kmp-compat` plus native Foundation modules | Source/API compat plus native replacement | Verified | `artemis-solana-kmp-compat.api`, compat tests |
 | Solana Mobile MWA clientlib / clientlib-ktx 2.1.0 | `artemis-mwa-compat`, `artemis-mwa-clientlib-compat`, `artemis-mwa-common-compat` | Source compat backed by Artemis MWA | Previous API/fixture evidence; corrected local association path requires full Android and external-wallet qualification | MWA tests, API snapshots, `:artemis-mwa-compat:testDebugUnitTest` |
 | Solana Mobile MWA walletlib 2.1.0 | `artemis-mwa-walletlib-compat` plus walletlib Android module | Source compat backed by Artemis wallet-side MWA | Previous API/fixture evidence; corrected local listener requires full Android and external-dapp qualification | `MwaWalletlibCompatParityTest`, API snapshot |
@@ -36,6 +36,22 @@ Feature-by-feature source and evidence matrix for the Kotlin/Android Solana SDK 
 | Metaplex Android | `artemis-metaplex-android-compat`, `artemis-metaplex`, `artemis-candy-machine` | Selected source compat and native coverage | Partial | NFT/DAS/Candy Machine bridge tests plus typed unsupported query sentinel tests |
 | Jupiter | `artemis-jupiter` | Native integration | Partial | module tests and API surface, broader route conformance pending |
 | DAS / cNFT | `artemis-cnft` | Native integration | Verified for shipped flows | DAS fallback and cNFT tests |
+
+## Upstream target drift (2026-12-10 review)
+
+The public target release and the Artemis-pinned compatibility surface are separate. The current development branch is not green in CI. No percentage of full API parity is claimed without an enumerated and executed upstream contract inventory.
+
+| Upstream review target | Current Artemis boundary | Remaining evidence or work |
+|---|---|---|
+| [Kit 8.6.0](https://github.com/anza-xyz/kit/releases/tag/v8.6.0) | Native Kotlin implementation and staged independent JS components | Actual Kit runtime/type fixtures, legacy/V0 and ALT JS compiler, public transaction-object mapping, subscription transport and matched benchmarks |
+| [web3.js 1.x and 3.x](https://github.com/solana-foundation/solana-web3.js/releases) | Kotlin web3-compatible surface and historical 1.98.4 wire fixtures | Review 1.99.0 read changes and 3.2.1 Kit-backed class contract; no complete JS drop-in claim |
+| [MWA 2.2.1](https://github.com/solana-mobile/mobile-wallet-adapter/releases) | 2.1.0 client/common/walletlib shims; extracted protocol and V1 negotiation in source | Diff current 2.2.1 upstream APIs and behavior, protocol/JS integration, external Android wallet/dapp tests and resolved dependency graph |
+| [Seed Vault 0.4.0](https://github.com/solana-mobile/seed-vault-sdk) | Platform IPC/provider and signing adapter | Pin and compare public surfaces, simulator/device conformance; custody remains a platform boundary |
+| [Sol4k 0.9.0](https://github.com/sol4k/sol4k/releases) | Partial 0.9.0 Kotlin compatibility and native alternatives | Complete API and behavior fixtures |
+| [Solana Kotlin Multiplatform / web3-core](https://github.com/solana-mobile/web3-core) | Existing solana-kmp pinned compatibility | Modern web3-core beta is a separate upstream target, not automatically covered by the old shim |
+| [Codama JS renderer 2.7.0](https://github.com/codama-idl/renderers-js/releases/tag/v2.7.0) | Fixed-layout Kotlin Codama 1.x subset | Broader schema support, current v2 IDL/client generation, explicit upstream golden tests |
+
+Solana's [upgrade tracker](https://solana.com/upgrades) distinguishes active 4096-byte / 64-account V1 limits from future 96/128 accounts, draft 8192-byte packets, V0 retirement and RPC 2.0 migration. Retain explicit policies and legacy/V0 handling until activation is established for the selected cluster.
 
 ## Core primitives
 
@@ -57,6 +73,8 @@ Feature-by-feature source and evidence matrix for the Kotlin/Android Solana SDK 
 | Transaction v1 (SIMD-0385) | `artemis-vtx` | Verified | `TransactionV1Test`: a transaction confirmed on mainnet is decoded, its signature verified and its bytes reproduced; a reference transfer is compiled and signed to identical bytes |
 | Format detection and decoding across legacy, v0 and v1 | `artemis-tx`, `artemis-vtx` | Verified | `WireTransactionTest` and `TransactionV1Test`, including rejection of unknown versions, v1 inside a signatures-first envelope, unknown config bits and trailing bytes |
 | v1 through the send pipeline | `artemis-vtx` | Verified against a scripted RPC and devnet | `TxEnginePipelineTest`; `DevnetClusterTests` simulates v1 transfers, SPL Token and Token-2022 flows and AUTO on devnet with no funds; `DevnetTransactionTests` sends them from a funded key |
+| Standalone JS V1 measure / compile / prepared materialization | `tools/artemis-kit-adapter/v1` | Implemented; isolated byte/oracle and prepared tests passed | Native transfer vector, 10,000 structural and 10,000 materialization comparisons; package, Kit/Kotlin and live validator gates pending |
+| Standalone JS ComputeBudget migration | `tools/artemis-kit-adapter/v1` | Implemented; isolated 10,000 migration comparisons passed | Strict normalized source validation, exact u64 fee rebinding, explicit defaults, fresh unsigned outputs; full cross-runtime and validator qualification pending |
 | Compiled V0 to V1 migration | `artemis-vtx` | Implemented; current CI qualification pending | `V0MigrationTest`: resolved account ordering, signer retention, explicit resource budget, fresh unsigned message |
 | Instruction plans | `artemis-vtx` | Implemented; prior scripted RPC/devnet fixtures | `TransactionPlannerTest`, `TransactionProfileTest`; Kit API parity not claimed |
 | Structural footprints and marginal-cost packing | `artemis-vtx` | Implemented; isolated V1 layout and topology checks passed | Shared footprint validation, incremental per-bin account unions, exact marginal sizing, bounded packed probes; `V1PlanningTopologyTest`, `TransactionPlannerTest`; full integration pending |
@@ -83,6 +101,8 @@ Feature-by-feature source and evidence matrix for the Kotlin/Android Solana SDK 
 
 | Capability | Artemis module | Status | Evidence |
 |---|---|---|---|
+| Standalone JS RPC transport / lossless codec / optional Fetch host | `tools/artemis-kit-adapter/rpc`, `/json` | Implemented; prior local isolated and loopback evidence | Exact integer tokens, correlation, no application replay, bounded body and cancellation; actual Kit runtime/live-node gates pending |
+| Native Android raw RPC host | `advanced/artemis-react-native/raw-rpc`, `RawRpcHttpClient` | Implemented; prior isolated JS and UTF-8 evidence | Native compilation, OkHttp loopback and device qualification pending |
 | Typed JSON-RPC methods | `artemis-rpc` | Verified | typed method tests and compat shims |
 | Full-width unsigned RPC account values | `artemis-rpc`, `artemis-sol4k-compat` | Implemented; full CI pending | `UnsignedAccountModelsTest`, `Sol4kTransportParityTest`; exact balance, rent epoch, supply, token amounts, account-data tags and missing-account cardinality |
 | RPC envelope correlation | `artemis-rpc` | Implemented; full CI pending | `RpcEnvelopeTest`, `RpcConfirmTest`: strict IDs, versions, batch/status cardinality, error shape and confirmation commitment; unidentified errors are not definite preflight evidence |

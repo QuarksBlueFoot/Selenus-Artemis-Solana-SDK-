@@ -34,6 +34,9 @@ labels. "Drop-in client-SDK compatibility for Solana Mobile client libraries" is
 
 ## Artemis-native ready (Beta / RC)
 
+- [ ] **Independent V1 compiler and migration.** Run the standalone adapter package and type gates plus the V1 structural, prepared and budget contracts; compare actual Kotlin and Kit wire semantics (including intentional rejection-policy differences) and simulate supported configurations on a target validator. Reproduce stable-topology benchmarks including preparation costs, and measure resolved dependency and bundle footprints. Isolated JavaScript tests are not release qualification.
+- [ ] **Review upstream version drift.** MWA 2.2.1, web3.js 3.x and Codama v2 are separate adoption targets beyond existing pinned shim/schema evidence; compare explicit upstream surfaces before broader parity claims.
+
 P0 items. Must be green in CI before tagging any serious release.
 
 - [ ] **Independent adoption boundary.** Run `checkMwaDependencyBoundary` against the resolved production JVM and Android runtime graphs, `:artemis-mwa-protocol:test` for the extracted primitives, and `tools/artemis-kit-adapter/verify.sh` for package isolation and the exact Kit 8.6.0 TypeScript consumer contract. Isolated Node tests and local packaging passed; resolved native runtime and upstream types remain unqualified.
