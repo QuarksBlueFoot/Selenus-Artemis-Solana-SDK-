@@ -2,9 +2,10 @@
  * React Native bridge for the Artemis Solana SDK.
  *
  * Contract is object-shaped end to end: the JS layer never parses a
- * hand-rolled JSON string off the bridge. Every verb on this module
- * returns a WritableMap / WritableArray built from Artemis-native
- * types, which the TS wrapper consumes as plain objects. That keeps the
+ * hand-rolled JSON string off the typed bridge. Typed verbs return
+ * maps, arrays or primitives built from Artemis-native types.
+ * The explicit raw RPC entry point is an exception: its original JSON
+ * text must cross unchanged so the caller's lossless codec owns decoding. That keeps the
  * wire contract inspectable from the React Native debugger and removes
  * the double-encoding trap the prior revision had (stringify -> bridge
  * -> parse -> bridge -> stringify).
@@ -42,6 +43,8 @@ import com.selenus.artemis.programs.SystemProgram
 import com.selenus.artemis.rpc.JsonRpcClient
 import com.selenus.artemis.rpc.RpcApi
 import com.selenus.artemis.rpc.RpcClientConfig
+import com.selenus.artemis.rpc.RawRpcHttpClient
+import com.selenus.artemis.rpc.RpcHttpException
 import com.selenus.artemis.runtime.Base58 as ArtemisBase58
 import com.selenus.artemis.runtime.Keypair
 import com.selenus.artemis.runtime.Pda
@@ -67,6 +70,12 @@ import com.selenus.artemis.wallet.mwa.protocol.MwaCapabilities
 import com.selenus.artemis.wallet.mwa.protocol.MwaSignInPayload
 import com.selenus.artemis.wallet.mwa.protocol.MwaSignInResult
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -74,6 +83,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.math.BigDecimal
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
 
 class ArtemisModule(
     reactContext: ReactApplicationContext
@@ -81,6 +91,11 @@ class ArtemisModule(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mwaMutex = Mutex()
+    private val rawRpcClient by lazy { RawRpcHttpClient() }
+    private val rawRpcScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val rawRpcLock = Any()
+    private val rawRpcJobs = mutableMapOf<String, Job>()
+    private var rawRpcClosed = false
 
     @Volatile private var adapter: MwaWalletAdapter? = null
     @Volatile private var rpcClient: JsonRpcClient? = null
@@ -112,6 +127,12 @@ class ArtemisModule(
     }
 
     override fun getName(): String = "ArtemisModule"
+
+    override fun invalidate() {
+        synchronized(rawRpcLock) { rawRpcClosed = true }
+        rawRpcScope.cancel()
+        super.invalidate()
+    }
 
     // ─── Lifecycle ────────────────────────────────────────────────────────
 
@@ -171,6 +192,67 @@ class ArtemisModule(
         val client = JsonRpcClient(RpcClientConfig(url))
         rpcClient = client
         rpcApi = RpcApi(client)
+    }
+
+    /**
+     * The handle is local to this bridge, not the JSON-RPC ID. Capture the
+     * configured endpoint before launching; the caller owns JSON correlation.
+     */
+    @ReactMethod
+    fun rawRpcRequest(handle: String, body: String, promise: Promise) {
+        if (!handle.matches(Regex("[a-z0-9-]{1,64}")) || body.length > 1_048_576) {
+            promise.reject("RAW_RPC_INVALID", "Invalid request handle or text size")
+            return
+        }
+        val endpoint = rpcUrl
+        val settled = AtomicBoolean(false)
+        fun reject(code: String, message: String) {
+            if (settled.compareAndSet(false, true)) promise.reject(code, message)
+        }
+        val job = synchronized(rawRpcLock) {
+            if (rawRpcClosed || handle in rawRpcJobs || rawRpcJobs.size >= 8) {
+                reject("RAW_RPC_BUSY", "Raw RPC bridge unavailable, duplicate or at capacity")
+                return
+            }
+            val pending = rawRpcScope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    val raw = rawRpcClient.request(endpoint, body)
+                    currentCoroutineContext().ensureActive()
+                    if (settled.compareAndSet(false, true)) promise.resolve(raw)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: RpcHttpException) {
+                    reject("RAW_RPC_HTTP", "RPC HTTP status " + e.code)
+                } catch (e: IllegalArgumentException) {
+                    reject("RAW_RPC_INVALID", "Invalid RPC endpoint or text bound")
+                } catch (e: java.nio.charset.CharacterCodingException) {
+                    reject("RAW_RPC_ENCODING", "Invalid RPC UTF-8")
+                } catch (e: Exception) {
+                    // Do not expose endpoint credentials, raw payloads or
+                    // response bodies through exception messages.
+                    reject("RAW_RPC_TRANSPORT", "RPC transport failed; delivery may be uncertain")
+                }
+            }
+            rawRpcJobs[handle] = pending
+            pending.invokeOnCompletion { cause ->
+                synchronized(rawRpcLock) {
+                    if (rawRpcJobs[handle] === pending) rawRpcJobs.remove(handle)
+                }
+                if (cause is CancellationException) {
+                    reject("RAW_RPC_CANCELLED", "RPC cancelled; delivery may be uncertain")
+                } else if (cause != null) {
+                    reject("RAW_RPC_TRANSPORT", "RPC transport failed; delivery may be uncertain")
+                }
+            }
+            pending
+        }
+        job.start()
+    }
+
+    @ReactMethod
+    fun cancelRawRpcRequest(handle: String) {
+        val job = synchronized(rawRpcLock) { rawRpcJobs[handle] }
+        job?.cancel()
     }
 
     @ReactMethod

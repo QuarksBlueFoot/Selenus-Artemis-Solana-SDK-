@@ -18,7 +18,7 @@ Run the React Native `test:kit` contract tests from the source checkout. The sta
 
 ## Independent RPC transport
 
-The separate /rpc export implements Kit's RpcTransport contract over a caller-provided raw JSON text host. It accepts an explicit lossless codec, checks response IDs and result/error structure, bounds text size, forwards cancellation and never retries or replays a request by itself. For Solana RPC use an appropriate lossless bigint codec, including the independent /json export; plain JSON.parse loses u64 precision. The host must implement exactly one dispatch and honor the signal to stop actual I/O. A cancelled write may still have reached the cluster. Null-ID errors are rejected as unidentified, not correlated to the request. This adapter supports single JSON-RPC requests, not batches or subscriptions. It is not an Android raw RPC bridge implementation.
+The separate /rpc export implements Kit's RpcTransport contract over a caller-provided raw JSON text host. It accepts an explicit lossless codec, checks response IDs and result/error structure, bounds text size, forwards cancellation and never retries or replays a request by itself. For Solana RPC use an appropriate lossless bigint codec, including the independent /json export; plain JSON.parse loses u64 precision. The host must implement exactly one dispatch and honor the signal to stop actual I/O. A cancelled write may still have reached the cluster. Null-ID errors are rejected as unidentified, not correlated to the request. This adapter supports single JSON-RPC requests, not batches or subscriptions. The adapter itself is platform-independent. The matching development React Native package now supplies an optional Android raw RPC host; see its native raw RPC guide.
 
 ```typescript
 import { createSolanaRpcFromTransport } from '@solana/kit';
@@ -43,7 +43,7 @@ Nine local Node transport and codec tests passed, including 50,000 deterministic
 
 ## Optional streaming HTTP host
 
-The /rpc export also provides createArtemisFetchRpcHost for Node or browsers with standard streaming Fetch APIs. It is opt-in and can be used with the independent codec without importing Kit at runtime. Keep platform hosts injectable. This does not replace Android's native RPC bridge.
+The /rpc export also provides createArtemisFetchRpcHost for Node or browsers with standard streaming Fetch APIs. It is opt-in and can be used with the independent codec without importing Kit at runtime. Keep platform hosts injectable. Android can instead inject the separate raw-rpc host from the matching React Native development package.
 
 ```typescript
 import { createArtemisFetchRpcHost, createArtemisKitRpcTransport } from '@selenus/artemis-kit-adapter/rpc';

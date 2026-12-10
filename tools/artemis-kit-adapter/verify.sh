@@ -4,6 +4,7 @@ cd "$(dirname "$0")/../.."
 node --test advanced/artemis-react-native/tests/kit.contract.cjs \
   advanced/artemis-react-native/tests/sending.contract.cjs \
   advanced/artemis-react-native/tests/kit-isolation.contract.cjs \
+  advanced/artemis-react-native/tests/raw-rpc.contract.cjs \
   tools/artemis-kit-adapter/rpc.test.cjs \
   tools/artemis-kit-adapter/rpc-json.test.cjs \
   tools/artemis-kit-adapter/rpc-http.test.cjs

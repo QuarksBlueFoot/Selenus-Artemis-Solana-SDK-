@@ -317,3 +317,23 @@ See [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) for common issues.
 ## License
 
 Apache License 2.0. See [LICENSE](../../LICENSE) in the repository root.
+
+## Native raw RPC for Kit (Android, development)
+
+The independent raw-rpc entry point forwards original JSON text through the configured Android RPC endpoint without a typed JSON-to-JavaScript conversion. Use the locally staged standalone adapter to decode and correlate the response. The bridge does not require wallet approval and does not itself sign a transaction.
+
+```typescript
+import { createSolanaRpcFromTransport } from '@solana/kit';
+import { createArtemisNativeRpcHost } from '@selenus/artemis-solana-sdk/raw-rpc';
+import { createArtemisKitRpcTransport } from '@selenus/artemis-kit-adapter/rpc';
+import { artemisRpcJsonCodec } from '@selenus/artemis-kit-adapter/json';
+
+// Configure the trusted endpoint using the existing native setRpcUrl API first.
+const rpc = createSolanaRpcFromTransport(
+    createArtemisKitRpcTransport(createArtemisNativeRpcHost(), artemisRpcJsonCodec)
+);
+```
+
+Each native request captures the configured endpoint, uses an independent local cancellation handle, limits pending requests to eight, and uses a 30-second HTTP call timeout, a 1 MiB UTF-8 request bound and a 16 MiB decompressed response bound. A one-shot request body, disabled redirects and connection retry policy prevent application/OkHttp follow-up replay. The coroutine cancellation calls OkHttp Call.cancel(); native module invalidation cancels outstanding raw requests. The JS adapter ignores late outcomes after abort and never resubmits. An aborted or failed write may already have reached the cluster. Do not automatically rebuild it. HTTP status errors are not proof of rejection.
+
+The underlying native exchange accepts raw text; the Kit adapter is responsible for enforcing the single-request JSON-RPC envelope and lossless integer semantics. This Android path does not support iOS or Expo Go. The JS wrapper passed four isolated injected-host contract tests; the strict UTF-8 helper passed 10,000 deterministic Unicode round trips and boundary checks. Full Gradle, OkHttp loopback, React Native Android device and pinned upstream Kit conformance remain required.

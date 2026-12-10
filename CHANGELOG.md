@@ -6,7 +6,9 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
-- Standalone Kit adapter adds a separate host-independent RPC transport export, explicit lossless codec, strict response correlation, bounded text and abort propagation. No automatic replay; native raw-text bridge and upstream type qualification remain pending.
+- Standalone Kit adapter adds a separate host-independent RPC transport export, explicit lossless codec, strict response correlation, bounded text and abort propagation. No automatic replay; upstream type qualification remains pending.
+
+- Add optional streaming Fetch and native Android raw RPC hosts for the standalone transport. Preserve original JSON text across React Native, enforce UTF-8 byte bounds and forward cancellation to the HTTP call without reconstructing request IDs. No new runtime dependency. Native compilation and device qualification remain pending.
 
 - Extract the shared JVM MWA protocol artifact: move six crypto, framing and wire-value sources and their six tests without changing package names or source bytes. Native walletlib no longer ships the full dapp client, RPC, transaction or NFT modules. Keep the client only for cross-role test coverage. Add resolved production dependency boundary checks, Maven metadata and BOM alignment.
 - Stage a private, host-independent Kit signer package from the same implementation used by the React Native entry point. Pure typed-array Base64 handling removes the Kit adapter's Buffer import, and explicit bridge injection removes its React Native runtime import. No production npm dependencies; Kit 8.6 is an optional type peer. Fifteen local Node contracts passed, including 8,192 message widths and CJS/ESM staging; local offline installation added only the adapter. Actual Kit type conformance and native integration remain release gates.

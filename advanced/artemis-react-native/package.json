@@ -14,7 +14,7 @@
   },
   "scripts": {
     "test": "npm run test:kit && jest --runInBand",
-    "test:kit": "node --test tests/kit.contract.cjs tests/sending.contract.cjs",
+    "test:kit": "node --test tests/kit.contract.cjs tests/sending.contract.cjs tests/raw-rpc.contract.cjs",
     "test:kit:adoption": "node --test tests/kit-isolation.contract.cjs"
   },
   "files": [
@@ -34,7 +34,9 @@
     "kit.js",
     "kit.d.ts",
     "kit-core.js",
-    "kit-core.d.ts"
+    "kit-core.d.ts",
+    "raw-rpc.js",
+    "raw-rpc.d.ts"
   ],
   "keywords": [
     "react-native",
