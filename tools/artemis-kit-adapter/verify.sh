@@ -4,7 +4,8 @@ cd "$(dirname "$0")/../.."
 node --test advanced/artemis-react-native/tests/kit.contract.cjs \
   advanced/artemis-react-native/tests/sending.contract.cjs \
   advanced/artemis-react-native/tests/kit-isolation.contract.cjs \
-  tools/artemis-kit-adapter/rpc.test.cjs
+  tools/artemis-kit-adapter/rpc.test.cjs \
+  tools/artemis-kit-adapter/rpc-json.test.cjs
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -18,7 +19,8 @@ printf '{"name":"artemis-local-consumer","version":"1.0.0","private":true}\n' > 
   npm install --offline --ignore-scripts --no-audit --no-fund "$work/$tarball"
   node -e 'const fs=require("node:fs");const assert=require("node:assert/strict");assert.deepEqual(fs.readdirSync("node_modules").filter(x=>!x.startsWith(".")),["@selenus"]);assert.equal(typeof require("@selenus/artemis-kit-adapter").createArtemisKitPartialSigner,"function")'
   node --input-type=module -e 'import { createArtemisKitSendingSigner } from "@selenus/artemis-kit-adapter";import { createArtemisKitRpcTransport } from "@selenus/artemis-kit-adapter/rpc";if(typeof createArtemisKitSendingSigner!=="function"||typeof createArtemisKitRpcTransport!=="function")process.exit(1)'
-  node -e 'if(typeof require("@selenus/artemis-kit-adapter/rpc").createArtemisKitRpcTransport!=="function")process.exit(1)'
+  node -e 'if(typeof require("@selenus/artemis-kit-adapter/rpc").createArtemisKitRpcTransport!=="function")process.exit(1);if(require("@selenus/artemis-kit-adapter/json").parseArtemisRpcJson("18446744073709551615")!==18446744073709551615n)process.exit(1)'
+  node --input-type=module -e 'import { stringifyArtemisRpcJson } from "@selenus/artemis-kit-adapter/json";if(stringifyArtemisRpcJson(18446744073709551615n)!=="18446744073709551615")process.exit(1)'
 )
 # Upstream packages are used only in this disposable type-checking fixture.
 npm install --prefix "$work/adapter" --no-save --package-lock=false --ignore-scripts --no-audit --no-fund \

@@ -24,3 +24,7 @@ const rpc = createSolanaRpcFromTransport(transport);
 void rpc;
 // @ts-expect-error lossless codec and transport host must be explicit
 createArtemisKitRpcTransport(host);
+
+import { artemisRpcJsonCodec } from "@selenus/artemis-kit-adapter/json";
+const nativeJsonTransport: RpcTransport = createArtemisKitRpcTransport(host, artemisRpcJsonCodec);
+void createSolanaRpcFromTransport(nativeJsonTransport);

@@ -28,3 +28,15 @@ const rpc = createSolanaRpcFromTransport(createArtemisKitRpcTransport(host, loss
 ```
 
 Four isolated Node RPC transport tests passed: raw u64 text preservation at the codec boundary, strict correlation, cancellation and no replay on an ambiguous write. The pinned upstream type fixture and resolved Android integration remain release gates.
+
+## Lossless RPC JSON codec
+
+The independent /json export supplies artemisRpcJsonCodec, parseArtemisRpcJson and stringifyArtemisRpcJson. Integral tokens (including nonnegative exponents) decode directly to bigint. Decimal or negative-exponent tokens decode to finite numbers. The writer accepts plain JSON data and bigint, never invokes toJSON, rejects unsafe integer numbers, and does not use special marker objects. Duplicate keys, malformed tokens, excessive depth, excessive integer width, non-plain objects, accessors and cycles fail explicitly. This is a strict RPC data codec rather than a drop-in replacement for every JSON.stringify behavior. Limits are 16,777,216 text characters, 128 nested levels and 1,000 integer digits. Method-specific u64/i64 range validation remains with the API or node. Kit transformers retain responsibility for method-specific response types.
+
+```typescript
+import { createArtemisKitRpcTransport } from '@selenus/artemis-kit-adapter/rpc';
+import { artemisRpcJsonCodec } from '@selenus/artemis-kit-adapter/json';
+const transport = createArtemisKitRpcTransport(host, artemisRpcJsonCodec);
+```
+
+Nine local Node transport and codec tests passed, including 50,000 deterministic 64-bit round trips, application bigint toJSON hooks, marker collisions, duplicate keys, bounds and structured RPC error data. The real Kit type fixture and pinned local-validator integration remain qualification gates. No comparative throughput claim is made.
