@@ -196,3 +196,28 @@ npm pack --dry-run ./build/artemis-core
 Both packages use identical implementations for the address, legacy, V1, RPC and JSON subpaths. The standalone RPC transport exposes a neutral createArtemisRpcTransport spelling and returns a structural generic interface matching the Kit transport shape, without importing its types. The existing adapter retains its optional Kit peer for signer types and backward-compatible RPC spelling. The core omits the Kit signer adapter; cryptographic signing, subscriptions and upstream API mapping are separate capabilities, not implied by the package name.
 
 The verification script stages both packages, checks their source equality, CJS/ESM exports and declaration boundaries, installs core into an empty offline consumer and type-checks it separately. The upstream type fixture remains isolated from this consumer. No publication or reduction to Kit's installed graph is implied: replacing Kit's implementation and requalifying its public exports is a separate step.
+
+### Declared dependency graph and adoption boundary
+
+Kit 8.6.0 source commit [37301ae](https://github.com/anza-xyz/kit/tree/37301ae0f2e8073039f2ecda1dc5f4d5e87145ac) declares 27 direct dependencies in the umbrella package. The pinned manifest graph reaches 43 distinct @solana package names including Kit itself, four named external dependency boundaries (chalk, commander, undici-types, ws), and 229 declared dependency edges. This includes type-only dependencies declared in package.json; it is not a lockfile, installed tree, bundle or runtime import measurement. Optional and peer dependencies and recursive external packages are excluded.
+
+| Upstream entry point | Direct declarations | Reachable @solana names, including entry point |
+| --- | ---: | ---: |
+| addresses | 5 | 7 |
+| codecs | 6 | 8 |
+| transaction-messages | 9 | 13 |
+| transactions | 12 | 16 |
+| rpc-spec-types | 1 | 2 |
+| rpc-transport-http | 4 | 6 |
+| rpc | 9 | 25 |
+| rpc-subscriptions | 11 | 24 |
+| signers | 10 | 19 |
+
+A hypothetical root-only redirect of six direct entries (addresses, codecs, transactions, transaction-messages, rpc-spec-types, rpc) to one peer-free package would still leave 41 @solana names reachable. Five targeted packages survive via other consumers; only the codecs umbrella and options drop out. This is graph math, not an implemented or API-compatible Kit rewrite. The useful unit of upstream work is shared implementation and API mapping across the graph, not just replacing the umbrella import.
+
+```sh
+node tools/artemis-kit-adapter/dependency-audit.cjs
+node tools/artemis-kit-adapter/dependency-audit.cjs --kit-root /path/to/kit-v8.6.0
+```
+
+The second command checks the snapshot against every reachable local source manifest. A future upstream branch must pass that graph audit, public API/behavior conformance and actual lockfile, tree-shaken bundle and workload comparisons before claiming eliminated installed dependencies. Artemis Core has no dependency or peer declarations, but it does not yet implement the full generic codec, crypto, realtime, RPC API, program and plugin surfaces covered by the upstream graph.

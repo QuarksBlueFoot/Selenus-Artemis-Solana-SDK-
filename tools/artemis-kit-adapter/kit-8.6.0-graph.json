@@ -1,0 +1,318 @@
+{
+  "upstream": "anza-xyz/kit",
+  "version": "8.6.0",
+  "commit": "37301ae0f2e8073039f2ecda1dc5f4d5e87145ac",
+  "root": "@solana/kit",
+  "scope": "Source package.json dependencies only; includes type-only names declared in dependencies. Excludes dev, peer, optional, conditional export and external transitive resolution. Not installed or bundled size.",
+  "packages": {
+    "@solana/accounts": [
+      "@solana/addresses",
+      "@solana/codecs-core",
+      "@solana/codecs-strings",
+      "@solana/errors",
+      "@solana/rpc-spec",
+      "@solana/rpc-types"
+    ],
+    "@solana/addresses": [
+      "@solana/assertions",
+      "@solana/codecs-core",
+      "@solana/codecs-strings",
+      "@solana/errors",
+      "@solana/nominal-types"
+    ],
+    "@solana/assertions": [
+      "@solana/errors"
+    ],
+    "@solana/codecs": [
+      "@solana/codecs-core",
+      "@solana/codecs-data-structures",
+      "@solana/codecs-numbers",
+      "@solana/codecs-strings",
+      "@solana/fixed-points",
+      "@solana/options"
+    ],
+    "@solana/codecs-core": [
+      "@solana/errors"
+    ],
+    "@solana/codecs-data-structures": [
+      "@solana/codecs-core",
+      "@solana/codecs-numbers",
+      "@solana/errors"
+    ],
+    "@solana/codecs-numbers": [
+      "@solana/codecs-core",
+      "@solana/errors"
+    ],
+    "@solana/codecs-strings": [
+      "@solana/codecs-core",
+      "@solana/codecs-numbers",
+      "@solana/errors"
+    ],
+    "@solana/errors": [
+      "chalk",
+      "commander"
+    ],
+    "@solana/fast-stable-stringify": [],
+    "@solana/fixed-points": [
+      "@solana/codecs-core",
+      "@solana/errors"
+    ],
+    "@solana/functional": [],
+    "@solana/instruction-plans": [
+      "@solana/errors",
+      "@solana/instructions",
+      "@solana/keys",
+      "@solana/promises",
+      "@solana/transaction-messages",
+      "@solana/transactions"
+    ],
+    "@solana/instructions": [
+      "@solana/codecs-core",
+      "@solana/errors"
+    ],
+    "@solana/keys": [
+      "@solana/assertions",
+      "@solana/codecs-core",
+      "@solana/codecs-strings",
+      "@solana/errors",
+      "@solana/nominal-types",
+      "@solana/promises"
+    ],
+    "@solana/kit": [
+      "@solana/accounts",
+      "@solana/addresses",
+      "@solana/codecs",
+      "@solana/errors",
+      "@solana/functional",
+      "@solana/instruction-plans",
+      "@solana/instructions",
+      "@solana/keys",
+      "@solana/offchain-messages",
+      "@solana/plugin-core",
+      "@solana/plugin-interfaces",
+      "@solana/program-client-core",
+      "@solana/programs",
+      "@solana/promises",
+      "@solana/rpc",
+      "@solana/rpc-api",
+      "@solana/rpc-parsed-types",
+      "@solana/rpc-spec-types",
+      "@solana/rpc-subscriptions",
+      "@solana/rpc-types",
+      "@solana/signers",
+      "@solana/subscribable",
+      "@solana/sysvars",
+      "@solana/transaction-confirmation",
+      "@solana/transaction-introspection",
+      "@solana/transaction-messages",
+      "@solana/transactions"
+    ],
+    "@solana/nominal-types": [],
+    "@solana/offchain-messages": [
+      "@solana/addresses",
+      "@solana/codecs-core",
+      "@solana/codecs-data-structures",
+      "@solana/codecs-numbers",
+      "@solana/codecs-strings",
+      "@solana/errors",
+      "@solana/keys",
+      "@solana/nominal-types"
+    ],
+    "@solana/options": [
+      "@solana/codecs-core",
+      "@solana/codecs-data-structures",
+      "@solana/codecs-numbers",
+      "@solana/codecs-strings",
+      "@solana/errors"
+    ],
+    "@solana/plugin-core": [],
+    "@solana/plugin-interfaces": [
+      "@solana/accounts",
+      "@solana/addresses",
+      "@solana/instruction-plans",
+      "@solana/keys",
+      "@solana/rpc-spec",
+      "@solana/rpc-subscriptions-spec",
+      "@solana/rpc-types",
+      "@solana/signers",
+      "@solana/transactions"
+    ],
+    "@solana/program-client-core": [
+      "@solana/accounts",
+      "@solana/addresses",
+      "@solana/codecs-core",
+      "@solana/errors",
+      "@solana/instruction-plans",
+      "@solana/instructions",
+      "@solana/plugin-interfaces",
+      "@solana/rpc-api",
+      "@solana/signers"
+    ],
+    "@solana/programs": [
+      "@solana/addresses",
+      "@solana/errors"
+    ],
+    "@solana/promises": [],
+    "@solana/rpc": [
+      "@solana/errors",
+      "@solana/fast-stable-stringify",
+      "@solana/functional",
+      "@solana/rpc-api",
+      "@solana/rpc-spec",
+      "@solana/rpc-spec-types",
+      "@solana/rpc-transformers",
+      "@solana/rpc-transport-http",
+      "@solana/rpc-types"
+    ],
+    "@solana/rpc-api": [
+      "@solana/addresses",
+      "@solana/codecs-core",
+      "@solana/codecs-strings",
+      "@solana/errors",
+      "@solana/keys",
+      "@solana/rpc-parsed-types",
+      "@solana/rpc-spec",
+      "@solana/rpc-transformers",
+      "@solana/rpc-types",
+      "@solana/transaction-messages",
+      "@solana/transactions"
+    ],
+    "@solana/rpc-parsed-types": [],
+    "@solana/rpc-spec": [
+      "@solana/errors",
+      "@solana/rpc-spec-types",
+      "@solana/subscribable"
+    ],
+    "@solana/rpc-spec-types": [
+      "@solana/errors"
+    ],
+    "@solana/rpc-subscriptions": [
+      "@solana/errors",
+      "@solana/fast-stable-stringify",
+      "@solana/functional",
+      "@solana/promises",
+      "@solana/rpc-spec-types",
+      "@solana/rpc-subscriptions-api",
+      "@solana/rpc-subscriptions-channel-websocket",
+      "@solana/rpc-subscriptions-spec",
+      "@solana/rpc-transformers",
+      "@solana/rpc-types",
+      "@solana/subscribable"
+    ],
+    "@solana/rpc-subscriptions-api": [
+      "@solana/addresses",
+      "@solana/keys",
+      "@solana/rpc-subscriptions-spec",
+      "@solana/rpc-transformers",
+      "@solana/rpc-types",
+      "@solana/transaction-messages",
+      "@solana/transactions"
+    ],
+    "@solana/rpc-subscriptions-channel-websocket": [
+      "@solana/errors",
+      "@solana/functional",
+      "@solana/rpc-subscriptions-spec",
+      "@solana/subscribable",
+      "ws"
+    ],
+    "@solana/rpc-subscriptions-spec": [
+      "@solana/errors",
+      "@solana/promises",
+      "@solana/rpc-spec-types",
+      "@solana/subscribable"
+    ],
+    "@solana/rpc-transformers": [
+      "@solana/errors",
+      "@solana/functional",
+      "@solana/nominal-types",
+      "@solana/rpc-spec-types",
+      "@solana/rpc-types"
+    ],
+    "@solana/rpc-transport-http": [
+      "@solana/errors",
+      "@solana/rpc-spec",
+      "@solana/rpc-spec-types",
+      "undici-types"
+    ],
+    "@solana/rpc-types": [
+      "@solana/addresses",
+      "@solana/codecs-core",
+      "@solana/codecs-numbers",
+      "@solana/codecs-strings",
+      "@solana/errors",
+      "@solana/fixed-points",
+      "@solana/nominal-types"
+    ],
+    "@solana/signers": [
+      "@solana/addresses",
+      "@solana/codecs-core",
+      "@solana/errors",
+      "@solana/instruction-plans",
+      "@solana/instructions",
+      "@solana/keys",
+      "@solana/nominal-types",
+      "@solana/offchain-messages",
+      "@solana/transaction-messages",
+      "@solana/transactions"
+    ],
+    "@solana/subscribable": [
+      "@solana/errors",
+      "@solana/promises"
+    ],
+    "@solana/sysvars": [
+      "@solana/accounts",
+      "@solana/codecs-core",
+      "@solana/codecs-data-structures",
+      "@solana/codecs-numbers",
+      "@solana/errors",
+      "@solana/rpc-types"
+    ],
+    "@solana/transaction-confirmation": [
+      "@solana/addresses",
+      "@solana/codecs-strings",
+      "@solana/errors",
+      "@solana/keys",
+      "@solana/promises",
+      "@solana/rpc",
+      "@solana/rpc-subscriptions",
+      "@solana/rpc-types",
+      "@solana/transaction-messages",
+      "@solana/transactions"
+    ],
+    "@solana/transaction-introspection": [
+      "@solana/addresses",
+      "@solana/codecs-core",
+      "@solana/codecs-strings",
+      "@solana/errors",
+      "@solana/instructions",
+      "@solana/rpc-types",
+      "@solana/transaction-messages",
+      "@solana/transactions"
+    ],
+    "@solana/transaction-messages": [
+      "@solana/addresses",
+      "@solana/codecs-core",
+      "@solana/codecs-data-structures",
+      "@solana/codecs-numbers",
+      "@solana/errors",
+      "@solana/functional",
+      "@solana/instructions",
+      "@solana/nominal-types",
+      "@solana/rpc-types"
+    ],
+    "@solana/transactions": [
+      "@solana/addresses",
+      "@solana/codecs-core",
+      "@solana/codecs-data-structures",
+      "@solana/codecs-numbers",
+      "@solana/codecs-strings",
+      "@solana/errors",
+      "@solana/functional",
+      "@solana/instructions",
+      "@solana/keys",
+      "@solana/nominal-types",
+      "@solana/rpc-types",
+      "@solana/transaction-messages"
+    ]
+  }
+}
