@@ -43,6 +43,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
+      - name: Verify standalone Kit adapter
+        run: |
+          node --test advanced/artemis-react-native/tests/kit-isolation.contract.cjs
+          node tools/artemis-kit-adapter/stage.cjs
+          npm pack --dry-run ./build/artemis-kit-adapter
+
       - name: Verify generated Kotlin client fixtures
         working-directory: tools/artemis-codegen
         run: python3 -m unittest discover -s tests -v
