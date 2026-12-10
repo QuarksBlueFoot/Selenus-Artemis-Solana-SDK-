@@ -1,0 +1,31 @@
+# Artemis Core
+
+Artemis by [Bluefoot Labs](https://www.bluefootlabs.xyz/), built by MoonManQuark as part of the Selenus stack.
+
+This private development package is the upstream-neutral boundary. It has no declared npm dependencies or peers, and its TypeScript declarations do not import Solana Kit. It stages the same source implementations as the optional Kit compatibility package. No package is published by staging.
+
+| Export | Responsibility |
+| --- | --- |
+| /address | Canonical 32-byte Base58 address/lifetime codec |
+| /legacy | Prepared legacy/V0 wire compiler, resolved lookup-table selection by wire cost |
+| /v1 | Prepared V1 wire compiler and strict resource migration |
+| /json | Lossless, bounded JSON codec |
+| /rpc | Structural single-request RPC transport and optional streaming Fetch host |
+
+Use individual subpaths to avoid loading unrelated components. Both CommonJS and ESM have matching declarations. The root exports the same primitives. The optional Kit adapter retains its own signer type peer; this core never imports it.
+
+```typescript
+import { decodeArtemisAddress } from '@selenus/artemis-core/address';
+import { prepareArtemisV1WithBudget } from '@selenus/artemis-core/v1';
+import { artemisRpcJsonCodec } from '@selenus/artemis-core/json';
+import { createArtemisRpcTransport, createArtemisFetchRpcHost } from '@selenus/artemis-core/rpc';
+
+const host = createArtemisFetchRpcHost('https://your-trusted-rpc.example');
+const transport = createArtemisRpcTransport(host, artemisRpcJsonCodec);
+const plan = prepareArtemisV1WithBudget({ feePayer: decodeArtemisAddress(walletAddress), instructions });
+const unsigned = plan.materialize(decodeArtemisAddress(blockhash), measuredConfig);
+```
+
+The example expects raw normalized instruction account/program keys and appropriate measured resource limits. Wire preparation produces fresh unsigned bytes; it does not verify signatures, account state, table/lifetime validity or on-chain delivery. Use a trusted host and re-sign after changing a message. Fetch environments must support streaming Fetch and text encoders. The standalone runtime does not automatically replay requests.
+
+This is an unpublished component set, not a drop-in replacement for all Kit exports, generic codecs, wallet APIs or subscriptions. Pinned fixture, isolated oracle, and package-isolation evidence does not substitute for upstream API, validator and device qualification. See the repository's adapter guide and parity matrix.

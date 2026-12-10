@@ -131,4 +131,7 @@ function createArtemisFetchRpcHost(endpoint, options = {}) {
     } });
 }
 
-module.exports = { createArtemisKitRpcTransport, ArtemisKitRpcProtocolError, createArtemisFetchRpcHost, ArtemisRpcHttpError };
+// A neutral entry point for consumers that do not use Kit.
+const createArtemisRpcTransport = createArtemisKitRpcTransport;
+
+module.exports = { createArtemisRpcTransport, createArtemisKitRpcTransport, ArtemisKitRpcProtocolError, createArtemisFetchRpcHost, ArtemisRpcHttpError };

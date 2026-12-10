@@ -6,6 +6,8 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Stage upstream-neutral Artemis Core as a separate private npm package with no dependency or peer declarations. Emit shared address, legacy/V0, V1, RPC and JSON source surfaces in CJS/ESM with local structural types; retain the optional Kit signer adapter separately. Add offline isolation, type and source-equality gates.
+
 - Add independent legacy/V0 prepared wire compilation with canonical compact lengths, explicit account ordering and cost-aware lookup selection. Optimize actual wire bytes with bounded exact subset selection or greedy fallback, retain only owned prepared bytes, and bind fresh lifetimes into unsigned outputs. Add legacy fixture and exhaustive lookup-cost regression coverage.
 
 - Add an independent 32-byte Solana Base58 address/lifetime codec using bounded five-digit arithmetic chunks, with canonical width validation, no runtime imports and bigint-reference regression coverage.

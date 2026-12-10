@@ -183,3 +183,16 @@ const fresh = plan.materialize(recentBlockhash);
 ```
 
 The isolated JavaScript contract matched the existing native Web3JsTransactionParityTest's pinned 1.98.4 legacy message and signed wire (using its known fixture signature), hand-built V0 lookup layouts, and 2,000 randomized exhaustive subset cost comparisons with independent wire decoding. It includes an overlapping-table case in which exact selection saves 34 more bytes than greedy, a 1232-byte packet boundary, the upper 32-bit mask, snapshot isolation and fresh signatures. This is a wire compiler, not signature verification, a live lookup resolver or an actual upstream Kit API replacement. Full Node package, native differential, current Kit and validator qualification remain required.
+
+## Upstream-neutral Artemis Core package
+
+Stage a separate private @selenus/artemis-core package with no runtime, optional or peer dependencies and no upstream SDK imports in its declarations:
+
+```sh
+node tools/artemis-kit-adapter/stage.cjs --core
+npm pack --dry-run ./build/artemis-core
+```
+
+Both packages use identical implementations for the address, legacy, V1, RPC and JSON subpaths. The standalone RPC transport exposes a neutral createArtemisRpcTransport spelling and returns a structural generic interface matching the Kit transport shape, without importing its types. The existing adapter retains its optional Kit peer for signer types and backward-compatible RPC spelling. The core omits the Kit signer adapter; cryptographic signing, subscriptions and upstream API mapping are separate capabilities, not implied by the package name.
+
+The verification script stages both packages, checks their source equality, CJS/ESM exports and declaration boundaries, installs core into an empty offline consumer and type-checks it separately. The upstream type fixture remains isolated from this consumer. No publication or reduction to Kit's installed graph is implied: replacing Kit's implementation and requalifying its public exports is a separate step.

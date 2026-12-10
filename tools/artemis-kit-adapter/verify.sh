@@ -13,7 +13,8 @@ node --test advanced/artemis-react-native/tests/kit.contract.cjs \
   tools/artemis-kit-adapter/v1-prepared.contract.cjs \
   tools/artemis-kit-adapter/v1-budget.contract.cjs \
   tools/artemis-kit-adapter/address.contract.cjs \
-  tools/artemis-kit-adapter/legacy.contract.cjs
+  tools/artemis-kit-adapter/legacy.contract.cjs \
+  tools/artemis-kit-adapter/core-isolation.contract.cjs
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -36,6 +37,19 @@ printf '{"name":"artemis-local-consumer","version":"1.0.0","private":true}\n' > 
   node --input-type=module -e 'import { measureArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget } from "@selenus/artemis-kit-adapter/v1";if(typeof measureArtemisV1!=="function"||typeof prepareArtemisV1!=="function"||typeof prepareArtemisV1WithBudget!=="function")process.exit(1)'
   node --input-type=module -e 'import { stringifyArtemisRpcJson } from "@selenus/artemis-kit-adapter/json";if(stringifyArtemisRpcJson(18446744073709551615n)!=="18446744073709551615")process.exit(1)'
 )
+# The upstream-neutral core is installed into a separate, empty consumer.
+node tools/artemis-kit-adapter/stage.cjs --core "$work/core"
+core_tarball="$(npm pack --silent --pack-destination "$work" "$work/core")"
+mkdir -p "$work/core-consumer"
+printf '{"name":"artemis-core-consumer","version":"1.0.0","private":true}\n' > "$work/core-consumer/package.json"
+cp tools/artemis-kit-adapter/core-consumer.ts "$work/core-consumer/consumer.mts"
+cp tools/artemis-kit-adapter/core-consumer.ts "$work/core-consumer/consumer.cts"
+(
+  cd "$work/core-consumer"
+  npm install --offline --ignore-scripts --no-audit --no-fund "$work/$core_tarball"
+  node -e 'const fs=require("node:fs");const assert=require("node:assert/strict");assert.deepEqual(fs.readdirSync("node_modules").filter(x=>!x.startsWith(".")),["@selenus"]);assert.deepEqual(fs.readdirSync("node_modules/@selenus"),["artemis-core"]);const core=require("@selenus/artemis-core");assert.equal(core.encodeArtemisAddress(new Uint8Array(32)),"1".repeat(32))'
+  node --input-type=module -e 'import { prepareArtemisLegacy } from "@selenus/artemis-core/legacy";import { createArtemisRpcTransport } from "@selenus/artemis-core/rpc";if(typeof prepareArtemisLegacy!=="function"||typeof createArtemisRpcTransport!=="function")process.exit(1)'
+)
 # Upstream packages are used only in this disposable type-checking fixture.
 npm install --prefix "$work/adapter" --no-save --package-lock=false --ignore-scripts --no-audit --no-fund \
   @solana/kit@8.6.0 @solana/rpc-spec-types@8.6.0 typescript@5.9.3 @types/node@22.15.3
@@ -49,6 +63,10 @@ cp advanced/artemis-react-native/raw-rpc.d.ts "$work/adapter/native-raw-rpc.d.ct
   ./node_modules/.bin/tsc --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext \
     consumer.mts consumer.cts
   node --test upstream.contract.mjs
+)
+(
+  cd "$work/core-consumer"
+  "$work/adapter/node_modules/.bin/tsc" --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext --lib ES2022,DOM,DOM.Iterable consumer.mts consumer.cts
 )
 
 # Performance comparisons are evidence, not wall-clock CI gates.
