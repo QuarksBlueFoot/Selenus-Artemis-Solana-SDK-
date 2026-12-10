@@ -1,6 +1,6 @@
 "use strict";
 
-const { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1 } = (function createV1Compiler() {
+const { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1 } = (function createV1Compiler() {
     const CURRENT_V1_LIMITS = Object.freeze({maxTransactionSize:4096,maxSignatures:12,maxAccounts:64,maxInstructions:64});
     const hex = Array.from({length:256},(_,i)=>i.toString(16).padStart(2,"0"));
     const budgetProgram = "0306466fe5211732ffecadba72c39be7bc8ce5bbc5f7126b2c439b3a40000000";
@@ -31,27 +31,27 @@ const { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1 } = (function crea
         const size=(fee!==undefined?8:0)+(cu!==undefined?4:0)+(loaded!==undefined?4:0)+(heap!==undefined?4:0);
         return {fee,cu,loaded,heap,mask,size};
     }
-    function analyze(input) {
-        const {feePayer,recentBlockhash,instructions,config={},limits=CURRENT_V1_LIMITS}=input;
+    // The measurement path retains only account roles and counts, never instruction index lists.
+    function scan(input, capture) {
+        const {feePayer,instructions,limits=CURRENT_V1_LIMITS}=input;
         const payer=identity(feePayer);
-        bytes(recentBlockhash,32,"lifetime specifier",true);
         if(!Array.isArray(instructions))fail("Expected instruction array");
         const sizeLimit=uint(limits.maxTransactionSize,106,65535,"transaction limit");
         const accountLimit=uint(limits.maxAccounts,1,255,"account limit");
         const signerLimit=uint(limits.maxSignatures,1,255,"signer limit");
         const instructionLimit=uint(limits.maxInstructions,0,255,"instruction limit");
-        if(instructions.length>instructionLimit)fail("V1 instruction limit exceeded");
-        const settings=budget(config,instructions.length);
-        const accounts=new Map();
-        const programKeys=new Map();
-        const records=[];
+        const instructionCount=instructions.length;
+        if(instructionCount>instructionLimit)fail("V1 instruction limit exceeded");
+        const accounts=new Map(), programKeys=new Map();
+        const records=capture?[]:null;
         let payloadSize=0, signers=0, readonlySigners=0, readonlyUnsigned=0;
+        const minimumConfigSize=instructionCount?8:0;
         function add(id,key,role) {
             const entry=accounts.get(id);
             if(entry) entry.role|=role;
             else {
                 if(accounts.size>=accountLimit)fail("V1 account limit exceeded");
-                accounts.set(id,{key,role,index:-1});
+                accounts.set(id,{key:capture?key:null,role,index:-1});
             }
         }
         add(payer,feePayer,3);
@@ -62,16 +62,16 @@ const { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1 } = (function crea
             if(!Array.isArray(ix.accounts)||ix.accounts.length>255)fail("Invalid instruction account count");
             const data=bytes(ix.data,65535,"instruction data");
             payloadSize+=4+ix.accounts.length+data.length;
-            if(42+payloadSize+settings.size+64>sizeLimit)fail("V1 transaction byte limit exceeded");
-            const ids=[];
+            if(42+32+payloadSize+minimumConfigSize+64>sizeLimit)fail("V1 transaction byte limit exceeded");
+            const ids=capture?[]:null;
             for(const meta of ix.accounts){
                 if(typeof meta.isSigner!=="boolean"||typeof meta.isWritable!=="boolean")fail("Invalid account privileges");
                 const id=identity(meta.publicKey);
                 add(id,meta.publicKey,(meta.isSigner?1:0)|(meta.isWritable?2:0));
-                ids.push(id);
+                if(capture)ids.push(id);
             }
-            if(!programKeys.has(program))programKeys.set(program,ix.programId);
-            records.push({program,ids,data});
+            if(!programKeys.has(program))programKeys.set(program,capture?ix.programId:null);
+            if(capture)records.push({program,ids,data});
         }
         for(const [id,key] of programKeys)if(!accounts.has(id))add(id,key,0);
         for(const {role} of accounts.values()){
@@ -80,50 +80,117 @@ const { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1 } = (function crea
             if(role===0)readonlyUnsigned++;
         }
         if(signers>signerLimit)fail("V1 signature limit exceeded");
-        const messageBytes=42+32*accounts.size+settings.size+payloadSize;
-        const transactionBytes=messageBytes+64*signers;
-        if(transactionBytes>sizeLimit)fail("V1 transaction byte limit exceeded");
-        const footprint=Object.freeze({version:1,messageBytes,transactionBytes,accounts:accounts.size,signatures:signers,instructions:records.length});
-        return {accounts,records,settings,recentBlockhash,signers,readonlySigners,readonlyUnsigned,footprint};
+        const summary=Object.freeze({
+            accountCount:accounts.size,instructionCount,signers,readonlySigners,readonlyUnsigned,
+            baseMessageBytes:42+32*accounts.size+payloadSize,sizeLimit
+        });
+        // Even the smallest valid resource config must fit the requested policy.
+        footprint(summary,{size:minimumConfigSize});
+        return {accounts,records,summary};
     }
-    /** Measure exact signed size without ordering keys or allocating a wire buffer. */
-    function measureArtemisV1(input) {return analyze(input).footprint;}
-    /** Compile normalized instructions into the native V1 message and zeroed signature slots. */
-    function compileArtemisV1(input) {
-        const a=analyze(input);
-        const wire=new Uint8Array(a.footprint.transactionBytes);
-        const view=new DataView(wire.buffer);
-        wire.set([0x81,a.signers,a.readonlySigners,a.readonlyUnsigned],0);
-        view.setUint32(4,a.settings.mask,true);
-        wire.set(a.recentBlockhash,8);
-        wire[40]=a.records.length;
-        wire[41]=a.accounts.size;
-        const signerKeys=[];
-        let at=42,index=0;
+    function footprint(summary,settings) {
+        const messageBytes=summary.baseMessageBytes+settings.size;
+        const transactionBytes=messageBytes+64*summary.signers;
+        if(transactionBytes>summary.sizeLimit)fail("V1 transaction byte limit exceeded");
+        return Object.freeze({version:1,messageBytes,transactionBytes,accounts:summary.accountCount,
+            signatures:summary.signers,instructions:summary.instructionCount});
+    }
+    function writeHeader(summary,wire,view,lifetime,settings) {
+        wire[0]=0x81;
+        wire[1]=summary.signers;
+        wire[2]=summary.readonlySigners;
+        wire[3]=summary.readonlyUnsigned;
+        view.setUint32(4,settings.mask,true);
+        wire.set(lifetime,8);
+        wire[40]=summary.instructionCount;
+        wire[41]=summary.accountCount;
+    }
+    function writeAccounts(scan,wire,at) {
+        let index=0;
         for(const role of [3,1,2,0]){
-            for(const entry of a.accounts.values()){
+            for(const entry of scan.accounts.values()){
                 if(entry.role!==role)continue;
                 entry.index=index++;
                 wire.set(entry.key,at);at+=32;
-                if(role&1)signerKeys.push(Uint8Array.from(entry.key));
             }
         }
-        const {fee,cu,loaded,heap}=a.settings;
+        return at;
+    }
+    function writeConfig(settings,view,at) {
+        const {fee,cu,loaded,heap}=settings;
         if(fee!==undefined){view.setBigUint64(at,fee,true);at+=8;}
         for(const v of [cu,loaded,heap])if(v!==undefined){view.setUint32(at,v,true);at+=4;}
-        let dataAt=at+4*a.records.length;
-        for(const record of a.records){
-            wire[at]=a.accounts.get(record.program).index;
+        return at;
+    }
+    function writeInstructions(scan,wire,view,at) {
+        let dataAt=at+4*scan.records.length;
+        for(const record of scan.records){
+            wire[at]=scan.accounts.get(record.program).index;
             wire[at+1]=record.ids.length;
             view.setUint16(at+2,record.data.length,true);at+=4;
-            for(const id of record.ids)wire[dataAt++]=a.accounts.get(id).index;
+            for(const id of record.ids)wire[dataAt++]=scan.accounts.get(id).index;
             wire.set(record.data,dataAt);dataAt+=record.data.length;
         }
-        if(dataAt!==a.footprint.messageBytes)throw new Error("V1 wire accounting mismatch");
-        // Message and slots are disjoint views of one owned allocation.
-        return {footprint:a.footprint,transactionBytes:wire,messageBytes:wire.subarray(0,dataAt),signatureBytes:wire.subarray(dataAt),signerKeys};
+        return dataAt;
     }
-    return {CURRENT_V1_LIMITS,measureArtemisV1,compileArtemisV1};
+    function compiledResult(wire,fp) {
+        const signerKeys=[];
+        for(let i=0;i<fp.signatures;i++){
+            signerKeys.push(wire.slice(42+32*i,74+32*i));
+        }
+        return {footprint:fp,transactionBytes:wire,messageBytes:wire.subarray(0,fp.messageBytes),
+            signatureBytes:wire.subarray(fp.messageBytes),signerKeys};
+    }
+    /** Measure exact signed size without ordering keys or allocating a wire buffer or index lists. */
+    function measureArtemisV1(input) {
+        bytes(input.recentBlockhash,32,"lifetime specifier",true);
+        const {summary}=scan(input,false);
+        return footprint(summary,budget(input.config===undefined?{}:input.config,summary.instructionCount));
+    }
+    /** Compile normalized instructions into the native V1 message and zeroed signature slots. */
+    function compileArtemisV1(input) {
+        const lifetime=bytes(input.recentBlockhash,32,"lifetime specifier",true);
+        const layout=scan(input,true);
+        const settings=budget(input.config===undefined?{}:input.config,layout.summary.instructionCount);
+        const fp=footprint(layout.summary,settings);
+        const wire=new Uint8Array(fp.transactionBytes),view=new DataView(wire.buffer);
+        writeHeader(layout.summary,wire,view,lifetime,settings);
+        const at=writeConfig(settings,view,writeAccounts(layout,wire,42));
+        if(writeInstructions(layout,wire,view,at)!==fp.messageBytes)throw new Error("V1 wire accounting mismatch");
+        return compiledResult(wire,fp);
+    }
+    function prepared(summary,accountBytes,instructionBytes) {
+        // Only the private immutable-by-ownership segments and scalar summary
+        // survive preparation. No input instruction graph or signed bytes are retained.
+        return Object.freeze({
+            measure(config={}) {
+                return footprint(summary,budget(config,summary.instructionCount));
+            },
+            materialize(recentBlockhash,config={}) {
+                const lifetime=bytes(recentBlockhash,32,"lifetime specifier",true);
+                const settings=budget(config,summary.instructionCount);
+                const fp=footprint(summary,settings);
+                const wire=new Uint8Array(fp.transactionBytes),view=new DataView(wire.buffer);
+                writeHeader(summary,wire,view,lifetime,settings);
+                wire.set(accountBytes,42);
+                const at=writeConfig(settings,view,42+accountBytes.length);
+                wire.set(instructionBytes,at);
+                if(at+instructionBytes.length!==fp.messageBytes)throw new Error("V1 wire accounting mismatch");
+                return compiledResult(wire,fp);
+            }
+        });
+    }
+    /** Snapshot stable account ordering and instruction bytes once. Every materialization is unsigned. */
+    function prepareArtemisV1(input) {
+        const layout=scan(input,true);
+        const summary=layout.summary;
+        const staticBytes=new Uint8Array(summary.baseMessageBytes-42);
+        const end=writeAccounts(layout,staticBytes,0);
+        if(writeInstructions(layout,staticBytes,new DataView(staticBytes.buffer),end)!==staticBytes.length)
+            throw new Error("V1 prepared wire accounting mismatch");
+        return prepared(summary,staticBytes.subarray(0,end),staticBytes.subarray(end));
+    }
+    return {CURRENT_V1_LIMITS,measureArtemisV1,compileArtemisV1,prepareArtemisV1};
 })();
 
-module.exports = { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1 };
+module.exports = { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1 };

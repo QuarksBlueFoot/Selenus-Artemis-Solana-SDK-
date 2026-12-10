@@ -104,3 +104,28 @@ const compiled = compileArtemisV1(input);
 The measurement does not order accounts or allocate the wire buffer. Compilation allocates one exact-length wire array, with disjoint message and zeroed signature views; signer keys are copied. The output is mutable: retain exact approved message bytes and verify signatures before submission. This is not a signing or verification function. The caller owns instruction semantics, lifetime validity and cluster feature selection. Default policy: 4,096 total signed bytes, 64 accounts, 12 signatures and 64 instructions, matching the existing Kotlin development policy. Custom limits are explicit and do not activate features. The standalone compiler requires explicit nonzero execution limits for nonempty instructions and rejects inline ComputeBudget instructions rather than silently ignoring them. The Kotlin compiler additionally lifts ComputeBudget instructions and fills missing limits; those features, legacy/V0 compilation, base58 input conveniences, ALT planning and Kit transaction-object mapping are outside this initial surface.
 
 The byte vector comes from the repository's pinned TransactionV1Test.kt: exact 172-byte transfer message and 236-byte transaction when the known fixture signature is copied into the slot. The implementation and its contract ran successfully in an isolated JavaScript runtime against that vector, boundary checks and 10,000 deterministic structural oracle comparisons. The checked-in Node test and dual-module/type fixtures are wired into verify.sh; full Node package, Kotlin differential, validator and performance qualification remain gates. No comparative performance result is claimed.
+
+### Prepared V1 compilation
+
+For repeated construction from the same stable intent, use prepareArtemisV1. Preparation resolves privileges and first-seen ordering once, emits the account and instruction segments into a private owned byte array, then releases the intermediate account and instruction graph. The prepared object retains scalar counts and the selected policy, not the caller's mutable arrays. Resource fields can change presence and width, and every new lifetime is supplied explicitly.
+
+```ts
+import { prepareArtemisV1 } from '@selenus/artemis-kit-adapter/v1';
+
+const prepared = prepareArtemisV1({ feePayer, instructions });
+const footprint = prepared.measure(config);
+const next = prepared.materialize(freshBlockhash, config);
+// This is a new unsigned transaction. Obtain new approval and signatures.
+```
+
+A prepared measurement validates the resource config and adds the exact config width to the known static footprint. Materialization writes the dynamic header and config and copies the private account and instruction segments into a fresh exact-size wire array. It never rehashes public keys, reorders accounts, builds index lists, retains signed bytes, patches an already approved transaction or performs a network retry. The minimum possible valid footprint is checked at preparation and actual config width is checked on every measurement and materialization. The one-shot measurement path also skips instruction-index lists.
+
+The original pinned native byte vector and 10,000 structural oracle cases passed again in an isolated JavaScript runtime. An additional 5,000 generated topologies, each materialized with two different resource configs and lifetimes, matched both the preceding compiler and the revised direct compiler (10,000 materializations). All 16 empty-message config combinations, exact packet boundaries, caller/input mutation isolation, independent output allocations and fresh zeroed signature slots passed. The checked-in contract repeats these comparisons against the current direct compiler; the earlier commit remains the independent regression baseline. No live-node, native-device or competitor performance claim is made.
+
+Reproduce the warm-path and preparation-cost measurements on your target runtime:
+
+```sh
+node tools/artemis-kit-adapter/bench-v1-prepared.cjs
+```
+
+The benchmark checks byte and footprint parity before timing; it reports preparation separately from steady-state work. Full Node package, upstream Kit, Kotlin differential and validator qualification remain release gates. Rebinding a lifetime or fee always produces a new unsigned message; never use this API to automatically rebuild after an uncertain submission.

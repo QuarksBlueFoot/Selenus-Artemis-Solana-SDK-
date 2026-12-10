@@ -21,14 +21,16 @@ export interface ArtemisV1Config {
     readonly loadedAccountsDataSizeLimit?: number;
     readonly heapSize?: number;
 }
-export interface ArtemisV1Input {
+export interface ArtemisV1Topology {
     readonly feePayer: Uint8Array;
-    /** Exactly 32 raw lifetime bytes; recent blockhash or nonce. */
-    readonly recentBlockhash: Uint8Array;
     readonly instructions: readonly ArtemisV1Instruction[];
-    readonly config?: ArtemisV1Config;
     /** Explicit alternative policy; does not activate network features. */
     readonly limits?: ArtemisV1Limits;
+}
+export interface ArtemisV1Input extends ArtemisV1Topology {
+    /** Exactly 32 raw lifetime bytes; recent blockhash or nonce. */
+    readonly recentBlockhash: Uint8Array;
+    readonly config?: ArtemisV1Config;
 }
 export interface ArtemisV1Footprint {
     readonly version: 1;
@@ -54,3 +56,13 @@ export const CURRENT_V1_LIMITS: Readonly<ArtemisV1Limits>;
 export function measureArtemisV1(input: ArtemisV1Input): ArtemisV1Footprint;
 /** Compile normalized V1 instructions; no signing, verification, or network access. */
 export function compileArtemisV1(input: ArtemisV1Input): ArtemisV1Compiled;
+
+/** Stable, owned account and instruction layout; no caller input arrays are retained. */
+export interface ArtemisV1Prepared {
+    /** Exact signed size for this resource config; no account scan or wire allocation. */
+    measure(config?: ArtemisV1Config): ArtemisV1Footprint;
+    /** Fresh unsigned bytes for a lifetime and resource config. Never retains prior signatures. */
+    materialize(recentBlockhash: Uint8Array, config?: ArtemisV1Config): ArtemisV1Compiled;
+}
+/** Snapshot the stable transaction structure once, with the selected limits. */
+export function prepareArtemisV1(input: ArtemisV1Topology): ArtemisV1Prepared;

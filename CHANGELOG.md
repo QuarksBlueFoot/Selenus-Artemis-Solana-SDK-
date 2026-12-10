@@ -6,6 +6,8 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Prepare reusable V1 account and instruction wire segments once, with independent lifetime/resource binding and fresh unsigned outputs. Prepared measurement needs only scalar counts and config width; one-shot measurement skips instruction-index lists. Add snapshot isolation, exact packet boundary, config-mask and repeated-materialization tests and a warm-path benchmark.
+
 - Add a standalone byte-oriented V1 compiler and exact signed-footprint measurement to the private Kit adapter staging package. Share one wire allocation between message and signature views; preserve the native account ordering and explicit V1 resource policy. Include a pinned Kotlin byte vector and deterministic structural oracle tests. No new runtime dependencies or package publication.
 
 - Reduce lossless RPC parsing overhead with direct validated string slices, ordinary-integer fast paths and safe own-property writes. Preserve duplicate-key and prototype safety; add deterministic codec regression tests and a warmed, alternating-order benchmark against a pinned previous codec or installed upstream Kit RPC codec.
