@@ -59,3 +59,8 @@ import { decodeArtemisAddress, encodeArtemisAddress } from "@selenus/artemis-kit
 const addressBytes: Uint8Array = decodeArtemisAddress(account);
 const encodedAddress: string = encodeArtemisAddress(addressBytes);
 void encodedAddress;
+
+import { prepareArtemisLegacy, compileArtemisLegacy, type ArtemisLegacyInput } from "@selenus/artemis-kit-adapter/legacy";
+declare const legacyInput: ArtemisLegacyInput;
+const legacyPrepared = prepareArtemisLegacy(legacyInput);
+void [legacyPrepared.measure(), compileArtemisLegacy(legacyInput), legacyPrepared.materialize(legacyInput.recentBlockhash)];

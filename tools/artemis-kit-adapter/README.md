@@ -168,3 +168,18 @@ const printable = encodeArtemisAddress(feePayer);
 ```
 
 The isolated JavaScript contract passed 20,000 deterministic round trips against a separate bigint reference, 128 leading-zero cases, known System and ComputeBudget program vectors, overflow/noncanonical rejection and independent output storage. The Node and module/type gates are checked in, but actual package qualification and matched upstream benchmarks remain pending. This is a 32-byte codec, not a generic arbitrary-length Base58 replacement or a PDA derivation API.
+
+## Independent legacy and V0 wire preparation
+
+The unpublished /legacy entry point compiles raw, normalized legacy/V0 instructions, with private prepared message bytes and fresh lifetime binding. It accepts resolved lookup-table snapshots supplied by the caller, never resolves or validates them against a live cluster. Signers and invoked programs stay static. Static roles are merged and ordered with the fee payer first; bytewise or first-seen ordering is explicit, not a claim of Kit's address collation. Every materialization creates independent unsigned signature slots.
+
+The lookup planner optimizes signed wire bytes rather than coverage alone: under the current 64-account policy, each table descriptor costs 34 bytes plus one byte per loaded key, replacing 32-byte static keys. A one-key table is never profitable. For up to 12 useful candidate tables, bounded exhaustive two-word bitset selection maximizes 31 * distinct loaded addresses - 34 * selected tables. Larger candidate sets use deterministic marginal-savings greedy selection; global optimality is not claimed for that fallback. Duplicate table identifiers are rejected, overlapping addresses are loaded only once, and all writable loaded keys precede all readonly loaded keys across tables. Table order follows the selected strategy and input order; semantically equivalent messages can differ in wire bytes from another compiler. Current 1232-byte, 64-account, 12-signature and 64-instruction policy is enforced.
+
+```ts
+import { prepareArtemisLegacy } from '@selenus/artemis-kit-adapter/legacy';
+const plan = prepareArtemisLegacy({ version: 0, feePayer, instructions, lookupTables });
+const footprint = plan.measure();
+const fresh = plan.materialize(recentBlockhash);
+```
+
+The isolated JavaScript contract matched the existing native Web3JsTransactionParityTest's pinned 1.98.4 legacy message and signed wire (using its known fixture signature), hand-built V0 lookup layouts, and 2,000 randomized exhaustive subset cost comparisons with independent wire decoding. It includes an overlapping-table case in which exact selection saves 34 more bytes than greedy, a 1232-byte packet boundary, the upper 32-bit mask, snapshot isolation and fresh signatures. This is a wire compiler, not signature verification, a live lookup resolver or an actual upstream Kit API replacement. Full Node package, native differential, current Kit and validator qualification remain required.
