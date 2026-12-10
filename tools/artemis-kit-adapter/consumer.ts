@@ -39,3 +39,9 @@ declare const nativeBridge: ArtemisNativeRawRpcBridge;
 const nativeHost: ArtemisRawRpcHost = createArtemisNativeRpcHost(nativeBridge);
 const nativeTransport: RpcTransport = createArtemisKitRpcTransport(nativeHost, artemisRpcJsonCodec);
 void createSolanaRpcFromTransport(nativeTransport);
+
+import { compileArtemisV1, measureArtemisV1, type ArtemisV1Input } from "@selenus/artemis-kit-adapter/v1";
+declare const v1Input: ArtemisV1Input;
+const v1Compiled = compileArtemisV1(v1Input);
+const v1Footprint = measureArtemisV1(v1Input);
+void [v1Compiled.messageBytes, v1Footprint.transactionBytes];

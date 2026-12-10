@@ -6,6 +6,7 @@ const root = path.resolve(__dirname, "../..");
 const native = path.join(root, "advanced/artemis-react-native");
 const footer = "module.exports = { createArtemisKitPartialSigner, createArtemisKitSendingSigner, ArtemisKitSubmissionError };";
 const rpcFooter = "module.exports = { createArtemisKitRpcTransport, ArtemisKitRpcProtocolError, createArtemisFetchRpcHost, ArtemisRpcHttpError };";
+const v1Footer = "module.exports = { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1 };";
 const jsonFooter = "module.exports = { parseArtemisRpcJson, stringifyArtemisRpcJson, artemisRpcJsonCodec };";
 
 /** Stage a private, standalone package from the same implementation as the RN entry point. */
@@ -26,6 +27,11 @@ function stage(destination = path.join(root, "build/artemis-kit-adapter")) {
         throw new Error("RPC JSON codec must remain host-independent");
     }
     const jsonTypes = fs.readFileSync(path.join(__dirname, "rpc-json.d.ts"), "utf8");
+    const v1 = fs.readFileSync(path.join(__dirname, "v1-core.js"), "utf8");
+    if (v1.split(v1Footer).length !== 2 || /\brequire\s*\(|\bBuffer\b/.test(v1)) {
+        throw new Error("V1 compiler must remain host-independent");
+    }
+    const v1Types = fs.readFileSync(path.join(__dirname, "v1-core.d.ts"), "utf8");
     const pkg = {
         name: "@selenus/artemis-kit-adapter",
         version: manifest.version,
@@ -48,12 +54,16 @@ function stage(destination = path.join(root, "build/artemis-kit-adapter")) {
                 import: { types: "./rpc.d.mts", default: "./rpc.mjs" },
                 require: { types: "./rpc.d.cts", default: "./rpc.cjs" },
             },
+            "./v1": {
+                import: { types: "./v1.d.mts", default: "./v1.mjs" },
+                require: { types: "./v1.d.cts", default: "./v1.cjs" },
+            },
             "./json": {
                 import: { types: "./json.d.mts", default: "./json.mjs" },
                 require: { types: "./json.d.cts", default: "./json.cjs" },
             },
         },
-        files: ["index.cjs", "index.mjs", "index.d.cts", "index.d.mts", "rpc.cjs", "rpc.mjs", "rpc.d.cts", "rpc.d.mts", "json.cjs", "json.mjs", "json.d.cts", "json.d.mts", "README.md", "LICENSE"],
+        files: ["index.cjs", "index.mjs", "index.d.cts", "index.d.mts", "rpc.cjs", "rpc.mjs", "rpc.d.cts", "rpc.d.mts", "json.cjs", "json.mjs", "json.d.cts", "json.d.mts", "v1.cjs", "v1.mjs", "v1.d.cts", "v1.d.mts", "README.md", "LICENSE"],
         peerDependencies: { "@solana/kit": ">=8.6.0 <9" },
         peerDependenciesMeta: { "@solana/kit": { optional: true } },
     };
@@ -72,6 +82,10 @@ function stage(destination = path.join(root, "build/artemis-kit-adapter")) {
     write("json.mjs", json.replace(jsonFooter, jsonFooter.replace("module.exports = ", "export ")));
     write("json.d.cts", jsonTypes);
     write("json.d.mts", jsonTypes.replace("./rpc.cjs", "./rpc.mjs"));
+    write("v1.cjs", v1);
+    write("v1.mjs", v1.replace(v1Footer, v1Footer.replace("module.exports = ", "export ")));
+    write("v1.d.cts", v1Types);
+    write("v1.d.mts", v1Types);
     fs.copyFileSync(path.join(__dirname, "README.md"), path.join(destination, "README.md"));
     fs.copyFileSync(path.join(root, "LICENSE"), path.join(destination, "LICENSE"));
     return pkg;

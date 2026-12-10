@@ -1,0 +1,56 @@
+export interface ArtemisV1Limits {
+    readonly maxTransactionSize: number;
+    readonly maxSignatures: number;
+    readonly maxAccounts: number;
+    readonly maxInstructions: number;
+}
+export interface ArtemisV1AccountMeta {
+    /** Exactly 32 raw public-key bytes. */
+    readonly publicKey: Uint8Array;
+    readonly isSigner: boolean;
+    readonly isWritable: boolean;
+}
+export interface ArtemisV1Instruction {
+    readonly programId: Uint8Array;
+    readonly accounts: readonly ArtemisV1AccountMeta[];
+    readonly data: Uint8Array;
+}
+export interface ArtemisV1Config {
+    readonly priorityFeeLamports?: bigint;
+    readonly computeUnitLimit?: number;
+    readonly loadedAccountsDataSizeLimit?: number;
+    readonly heapSize?: number;
+}
+export interface ArtemisV1Input {
+    readonly feePayer: Uint8Array;
+    /** Exactly 32 raw lifetime bytes; recent blockhash or nonce. */
+    readonly recentBlockhash: Uint8Array;
+    readonly instructions: readonly ArtemisV1Instruction[];
+    readonly config?: ArtemisV1Config;
+    /** Explicit alternative policy; does not activate network features. */
+    readonly limits?: ArtemisV1Limits;
+}
+export interface ArtemisV1Footprint {
+    readonly version: 1;
+    readonly messageBytes: number;
+    readonly transactionBytes: number;
+    readonly accounts: number;
+    readonly signatures: number;
+    readonly instructions: number;
+}
+export interface ArtemisV1Compiled {
+    readonly footprint: ArtemisV1Footprint;
+    /** Mutable wire bytes containing a message followed by unsigned slots. */
+    readonly transactionBytes: Uint8Array;
+    /** Mutable view of the same allocation. Do not alter approved message bytes. */
+    readonly messageBytes: Uint8Array;
+    /** Mutable, initially zeroed, disjoint view of the signature slots. */
+    readonly signatureBytes: Uint8Array;
+    /** Owned copies in required signature order. */
+    readonly signerKeys: readonly Uint8Array[];
+}
+export const CURRENT_V1_LIMITS: Readonly<ArtemisV1Limits>;
+/** Exact signed footprint; no wire buffer allocation or account ordering. */
+export function measureArtemisV1(input: ArtemisV1Input): ArtemisV1Footprint;
+/** Compile normalized V1 instructions; no signing, verification, or network access. */
+export function compileArtemisV1(input: ArtemisV1Input): ArtemisV1Compiled;

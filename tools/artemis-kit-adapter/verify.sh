@@ -8,7 +8,8 @@ node --test advanced/artemis-react-native/tests/kit.contract.cjs \
   tools/artemis-kit-adapter/rpc.test.cjs \
   tools/artemis-kit-adapter/rpc-json.test.cjs \
   tools/artemis-kit-adapter/codec.test.cjs \
-  tools/artemis-kit-adapter/rpc-http.test.cjs
+  tools/artemis-kit-adapter/rpc-http.test.cjs \
+  tools/artemis-kit-adapter/v1.contract.cjs
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -23,6 +24,8 @@ printf '{"name":"artemis-local-consumer","version":"1.0.0","private":true}\n' > 
   node -e 'const fs=require("node:fs");const assert=require("node:assert/strict");assert.deepEqual(fs.readdirSync("node_modules").filter(x=>!x.startsWith(".")),["@selenus"]);assert.equal(typeof require("@selenus/artemis-kit-adapter").createArtemisKitPartialSigner,"function")'
   node --input-type=module -e 'import { createArtemisKitSendingSigner } from "@selenus/artemis-kit-adapter";import { createArtemisKitRpcTransport, createArtemisFetchRpcHost } from "@selenus/artemis-kit-adapter/rpc";if(typeof createArtemisKitSendingSigner!=="function"||typeof createArtemisKitRpcTransport!=="function"||typeof createArtemisFetchRpcHost!=="function")process.exit(1)'
   node -e 'if(typeof require("@selenus/artemis-kit-adapter/rpc").createArtemisKitRpcTransport!=="function"||typeof require("@selenus/artemis-kit-adapter/rpc").createArtemisFetchRpcHost!=="function")process.exit(1);if(require("@selenus/artemis-kit-adapter/json").parseArtemisRpcJson("18446744073709551615")!==18446744073709551615n)process.exit(1)'
+  node -e 'const v=require("@selenus/artemis-kit-adapter/v1");if(typeof v.compileArtemisV1!=="function")process.exit(1)'
+  node --input-type=module -e 'import { measureArtemisV1 } from "@selenus/artemis-kit-adapter/v1";if(typeof measureArtemisV1!=="function")process.exit(1)'
   node --input-type=module -e 'import { stringifyArtemisRpcJson } from "@selenus/artemis-kit-adapter/json";if(stringifyArtemisRpcJson(18446744073709551615n)!=="18446744073709551615")process.exit(1)'
 )
 # Upstream packages are used only in this disposable type-checking fixture.

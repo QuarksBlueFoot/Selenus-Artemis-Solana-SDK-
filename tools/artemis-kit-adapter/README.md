@@ -85,3 +85,22 @@ ARTEMIS_BENCHMARK=1 bash tools/artemis-kit-adapter/verify.sh
 ```
 
 The last command installs the pinned upstream Kit/RPC-spec-types 8.6.0 fixture and benchmarks the actual exported upstream codec, not a reimplementation. Installation was unavailable in the local environment, so the upstream comparison remains pending. The harness reports raw samples, runtime, CPU and fixture sizes; no fixed performance threshold is used in CI.
+
+## Independent V1 wire compiler
+
+The unpublished /v1 export compiles normalized instructions from 32-byte public keys and lifetime bytes into the native V1 wire format. It is independent of Kit, React Native and native networking. No runtime imports or dependencies. Its account privilege union and ordering follow the native Kotlin V1LayoutAnalysis contract: payer first, writable signers, readonly signers, writable unsigned, readonly unsigned; first-seen explicit metas precede program-only keys within a group.
+
+```ts
+import { compileArtemisV1, measureArtemisV1 } from '@selenus/artemis-kit-adapter/v1';
+const input = {
+    feePayer, recentBlockhash, instructions, // raw Uint8Array keys / data
+    config: { computeUnitLimit: 200_000, loadedAccountsDataSizeLimit: 64 * 1024 * 1024, priorityFeeLamports: 1000n },
+};
+const footprint = measureArtemisV1(input);
+const compiled = compileArtemisV1(input);
+// Sign compiled.messageBytes. Fill the signature slots in compiled.signerKeys order.
+```
+
+The measurement does not order accounts or allocate the wire buffer. Compilation allocates one exact-length wire array, with disjoint message and zeroed signature views; signer keys are copied. The output is mutable: retain exact approved message bytes and verify signatures before submission. This is not a signing or verification function. The caller owns instruction semantics, lifetime validity and cluster feature selection. Default policy: 4,096 total signed bytes, 64 accounts, 12 signatures and 64 instructions, matching the existing Kotlin development policy. Custom limits are explicit and do not activate features. The standalone compiler requires explicit nonzero execution limits for nonempty instructions and rejects inline ComputeBudget instructions rather than silently ignoring them. The Kotlin compiler additionally lifts ComputeBudget instructions and fills missing limits; those features, legacy/V0 compilation, base58 input conveniences, ALT planning and Kit transaction-object mapping are outside this initial surface.
+
+The byte vector comes from the repository's pinned TransactionV1Test.kt: exact 172-byte transfer message and 236-byte transaction when the known fixture signature is copied into the slot. The implementation and its contract ran successfully in an isolated JavaScript runtime against that vector, boundary checks and 10,000 deterministic structural oracle comparisons. The checked-in Node test and dual-module/type fixtures are wired into verify.sh; full Node package, Kotlin differential, validator and performance qualification remain gates. No comparative performance result is claimed.
