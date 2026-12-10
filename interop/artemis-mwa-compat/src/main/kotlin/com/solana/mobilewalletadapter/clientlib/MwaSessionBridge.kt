@@ -118,12 +118,17 @@ class MwaSessionBridge internal constructor(
             skipPreflight = skipPreflight ?: false,
             maxRetries = maxRetries,
             minContextSlot = minContextSlot?.toLong(),
+            waitForConfirmation = commitment != null,
             waitForCommitmentToSendNextTransaction =
                 waitForCommitmentToSendNextTransaction ?: false,
             commitment = mapCommitment(commitment)
                 ?: com.selenus.artemis.wallet.Commitment.CONFIRMED
         )
         val batch = adapter.signAndSendTransactions(transactions.toList(), options)
+        check(batch.results.size == transactions.size && batch.results.all { it.isSuccess }) {
+            "Wallet batch not fully acknowledged; reconcile any known transaction IDs: " +
+                batch.results.mapNotNull { it.signature.takeIf(String::isNotEmpty) }.joinToString(",")
+        }
         val signatures = batch.results.map { result ->
             com.selenus.artemis.runtime.Base58.decode(result.signature)
         }.toTypedArray()

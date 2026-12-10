@@ -589,6 +589,10 @@ the native surface (`ArtemisMobile.create`, `WalletSession`, `TxEngine`, `RpcApi
 
 Use the matching compatibility artifact to preserve supported upstream imports. Source and runtime conformance vary by upstream version. The sol4k 0.9.0 target includes transport, headers, response types, unsigned account values and a native compiled-message adapter, but complete upstream parity is not yet qualified. The compatibility `TransactionMessage.newMessage` now constructs V0 even without lookup tables, matching upstream. Use `Transaction` for legacy and `VersionedTransaction` for V0 or V1. Decoded layouts preserve the exact original message and signature slots; editing uses an explicit rebuild. V0 inspection of loaded accounts requires supplying the lookup table contents with `withResolvedLookupTables`. V1 construction uses `newV1Message` with an explicit configuration; V1 edits require that native construction path. Signature lists contain one slot per required signer, including empty slots. These are deliberate changes from the previous shim, not a claim of binary compatibility. MWA client and walletlib shims still target 2.1.0; modern upstream 2.2.1 behavior is not certified. See [PARITY_MATRIX.md](docs/PARITY_MATRIX.md) for evidence and limitations. The optional React Native `/kit` entry point provides Kit 8 partial and sending signers backed by native compiled-message signing and RPC submission. It is a development integration, not a claim of full JavaScript SDK parity or official adoption.
 
+### Local wallet association
+
+The native local MWA path follows the wallet-listener/dapp-client roles, negotiates binary or Base64 WebSocket transport and uses ordered, bounded request processing. Timeouts close the session; potentially submitted transactions still require reconciliation. See [local transport behavior and qualification](docs/MWA_LOCAL_TRANSPORT.md). Full Android and real external-wallet validation remain pending.
+
 ### Solana Kit on React Native (development)
 
 ```typescript

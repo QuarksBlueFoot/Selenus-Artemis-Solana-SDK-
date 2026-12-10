@@ -80,6 +80,7 @@ jobs:
             :artemis-ws:jvmTest \
             :artemis-wallet:jvmTest \
             :artemis-wallet-mwa-android:testDebugUnitTest \
+            :artemis-wallet-mwa-walletlib-android:testDebugUnitTest \
             :artemis-seed-vault:testDebugUnitTest
       - name: MWA walletlib 2.0 behavior gate
         run: ./gradlew --no-daemon :artemis-wallet-mwa-android:testDebugUnitTest --tests '*BehaviorTest*'

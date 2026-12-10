@@ -8,6 +8,7 @@ import com.selenus.artemis.tx.TransactionVersion
 import com.selenus.artemis.vtx.TransactionExecutionException
 import com.selenus.artemis.vtx.TxVersion
 import com.selenus.artemis.vtx.UnsupportedTransactionVersionException
+import com.selenus.artemis.vtx.UnconfirmedSendException
 import com.selenus.artemis.vtx.TxConfig
 import com.selenus.artemis.vtx.TxEngine
 import com.selenus.artemis.vtx.TxResult
@@ -43,6 +44,7 @@ class WalletSessionSignAndSendTest {
         val sent = ArrayList<Pair<WireTransaction, SendTransactionOptions>>()
         var signed = 0
         var submitted: WireTransaction? = null
+        var submissionError: String? = null
         var transform: (WireTransaction) -> WireTransaction = { it }
         override val publicKey: Pubkey = key.publicKey
         override suspend fun getCapabilities() = capabilities
@@ -58,7 +60,7 @@ class WalletSessionSignAndSendTest {
             sent.add(tx to options)
             val signed = transform(tx).signedBy(listOf(key))
             submitted = signed
-            return SendTransactionResult(signature = requireNotNull(signed.signature), confirmed = false)
+            return SendTransactionResult(signature = requireNotNull(signed.signature), confirmed = false, error = submissionError)
         }
 
         override suspend fun signAndSendTransactions(transactions: List<ByteArray>, options: SendTransactionOptions): BatchSendResult =
@@ -82,6 +84,19 @@ class WalletSessionSignAndSendTest {
         assertEquals(0, rpc.calls.count { it == "sendTransaction" }, "the engine did not send it as well")
         assertEquals(result.signature, rpc.statusFor.single())
         assertEquals(0, wallet.signed)
+    }
+
+    @Test
+    fun `wallet partial failure retains id without reporting success`(): Unit = runBlocking {
+        val rpc = Chain()
+        val wallet = Wallet(key).also { it.submissionError = "partial submission" }
+        val result = assertIs<TxResult.SendFailed>(
+            WalletSession.fromAdapter(wallet, TxEngine(RpcApi(rpc))).sendSol(recipient, 1_000, config)
+        )
+        assertIs<UnconfirmedSendException>(result.error)
+        assertEquals(wallet.submitted?.signature, result.signatureOrNull)
+        assertTrue(rpc.statusFor.isEmpty())
+        assertTrue("sendTransaction" !in rpc.calls)
     }
 
     @Test

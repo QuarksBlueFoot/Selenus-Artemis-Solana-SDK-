@@ -3,7 +3,8 @@ package com.selenus.artemis.wallet.mwa.walletlib
 import android.net.Uri
 import com.selenus.artemis.wallet.mwa.protocol.EcP256
 import com.selenus.artemis.wallet.mwa.protocol.MwaSession
-import com.selenus.artemis.wallet.mwa.protocol.MwaWebSocketServer
+import java.net.ServerSocket
+import java.net.InetAddress
 import io.mockk.unmockkAll
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -37,13 +38,10 @@ import java.util.Base64
 
 /**
  * End-to-end round trip between the walletlib (this module) and the
- * dApp-side `MwaSession` from `:artemis-wallet-mwa-android`. Uses real
- * loopback TCP because the dApp's WS server already lives on top of
- * `java.net.ServerSocket`; that costs at most a single port allocation
- * per test and avoids the surface-area cost of exposing an in-process
- * transport seam in production code.
+ * dApp-side MwaSession over the production local association roles.
+ * The wallet listens and the dapp connects using the shared frame engine.
  *
- * Sequence: bind dApp server → start wallet scenario → handshake →
+ * Sequence: start wallet listener, connect dapp, handshake,
  * authorize → sign_transactions → deauthorize. Asserts on every
  * callback shape and every dApp-side response.
  */
@@ -63,16 +61,11 @@ class RoundTripWithClientTest {
 
     @Test(timeout = 30_000)
     fun `connect authorize signTransactions deauthorize end to end`() = runBlocking<Unit> {
-        // dApp side: bind a random loopback port through the same WS
-        // server the production dApp uses. The wallet's transport
-        // factory then connects to that port via WalletWebSocketClient.
-        val dappServer = MwaWebSocketServer()
-        val port = dappServer.bind(0)
+        val port = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
         val associationKeypair: KeyPair = EcP256.generateKeypair()
         val associationPub = EcP256.x962Uncompressed(associationKeypair.public)
 
-        // Wallet side: parse a synthetic association URI that points
-        // at the dApp's port + association key.
+        // Wallet side: listen on the selected port and verify the association key.
         val uri = AssociationUri.Local(
             associationPublicKey = associationPub,
             port = port,
@@ -139,12 +132,10 @@ class RoundTripWithClientTest {
             scenario.start(callbacks)
         }
 
-        // dApp side: connect to the wallet (i.e., accept the wallet's
-        // outbound connection at the dApp's bound port), run the dApp
-        // end of the HELLO handshake, then exchange JSON-RPC verbs.
+        // Connect to the wallet listener and complete the real HELLO exchange.
         val session = withTimeout(10_000) {
             MwaSession.connectLocal(
-                server = dappServer,
+                port = port,
                 associationKeypair = associationKeypair,
                 protocolVersionMajor = 2,
                 timeoutMs = 10_000
@@ -222,7 +213,6 @@ class RoundTripWithClientTest {
         } finally {
             try { session.close() } catch (_: Throwable) {}
             try { scenario.close() } catch (_: Throwable) {}
-            try { dappServer.close() } catch (_: Throwable) {}
         }
     }
 }

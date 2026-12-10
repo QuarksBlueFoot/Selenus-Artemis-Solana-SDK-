@@ -63,6 +63,15 @@ class AssociationUriParseTest {
     }
 
     @Test
+    fun `accepts the standard repeated version parameters`() {
+        val uri = Uri.parse(
+            "solana-wallet:/v1/associate/local?association=$associationParam&port=54321&v=1&v=legacy"
+        )
+        val parsed = AssociationUri.parse(uri) as AssociationUri.Local
+        assertEquals(listOf(AssociationUri.ProtocolVersion.V1, AssociationUri.ProtocolVersion.LEGACY), parsed.protocolVersions)
+    }
+
+    @Test
     fun `parses comma-separated protocol version list`() {
         val uri = Uri.parse(
             "solana-wallet:/v1/associate/local?association=$associationParam&port=8080&v=v1,legacy"

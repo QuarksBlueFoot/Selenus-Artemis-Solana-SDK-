@@ -133,7 +133,8 @@ class WalletJsonRpcDispatchTest {
                 maxMessagesPerSigningRequest = 3,
                 supportedTransactionVersions = listOf(
                     MobileWalletAdapterConfig.TxVersion.Legacy,
-                    MobileWalletAdapterConfig.TxVersion.V0
+                    MobileWalletAdapterConfig.TxVersion.V0,
+                    MobileWalletAdapterConfig.TxVersion.V1
                 ),
                 optionalFeatures = setOf(
                     MobileWalletAdapterConfig.FEATURE_SIGN_TRANSACTIONS
@@ -149,12 +150,32 @@ class WalletJsonRpcDispatchTest {
             val versions = result["supported_transaction_versions"] as JsonArray
             assertEquals("legacy", (versions[0] as JsonPrimitive).contentOrNull)
             assertEquals(0, (versions[1] as JsonPrimitive).intOrNull)
+            assertEquals(1, (versions[2] as JsonPrimitive).intOrNull)
             assertTrue((result["features"] as JsonArray).any {
                 (it as JsonPrimitive).contentOrNull == MobileWalletAdapterConfig.FEATURE_SIGN_AND_SEND_TRANSACTIONS
             })
             assertTrue((result["features"] as JsonArray).any {
                 (it as JsonPrimitive).contentOrNull == MobileWalletAdapterConfig.FEATURE_SIGN_TRANSACTIONS
             })
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `invalid capabilities params produce one error and keep the next response correlated`() = runBlocking<Unit> {
+        val server = newDispatcher(NoOpCallbacks())
+        try {
+            pushRequest("get_capabilities", id = 1, params = buildJsonObject { put("unexpected", true) })
+            val first = nextReply()
+            assertEquals(1, first["id"]?.jsonPrimitive?.intOrNull)
+            assertEquals(-32602, first["error"]?.jsonObject?.get("code")?.jsonPrimitive?.intOrNull)
+            assertNull(first["result"])
+            pushRequest("get_capabilities", id = 2, params = JsonObject(emptyMap()))
+            val second = nextReply()
+            assertEquals(2, second["id"]?.jsonPrimitive?.intOrNull)
+            assertNotNull(second["result"])
+            assertNull(second["error"])
         } finally {
             server.close()
         }

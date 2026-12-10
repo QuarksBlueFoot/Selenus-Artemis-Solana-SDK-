@@ -123,11 +123,11 @@ data class MwaCapabilities(
   
   /** Check if wallet supports versioned transactions (v0) */
   fun supportsVersionedTransactions(): Boolean = 
-    supportedTransactionVersions?.any { it == 0 || it == "0" } == true
+    supportedTransactionVersions?.any { MwaTransactionFormat.fromWireValue(it) == MwaTransactionFormat.V0 } == true
 
   /** V1 support is independent of v0 and must be present in the wallet response. */
   fun supportsV1Transactions(): Boolean =
-    supportedTransactionVersions?.any { it == 1 || it == "1" } == true
+    supportedTransactionVersions?.any { MwaTransactionFormat.fromWireValue(it) == MwaTransactionFormat.V1 } == true
   
   /** Get all supported features as a set for easy checking */
   fun allFeatures(): Set<String> = features?.toSet() ?: emptySet()

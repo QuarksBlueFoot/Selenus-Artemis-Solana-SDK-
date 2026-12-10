@@ -1,5 +1,7 @@
 package com.selenus.artemis.wallet.mwa.walletlib
 
+import com.selenus.artemis.wallet.mwa.protocol.MwaTransactionFormat
+
 /**
  * Wallet-side configuration consumed by [Scenario] / [LocalScenario].
  *
@@ -14,7 +16,8 @@ package com.selenus.artemis.wallet.mwa.walletlib
  *   `sign_messages`. Mirrors the same `TOO_MANY_PAYLOADS` rejection.
  * @property supportedTransactionVersions Versions advertised in
  *   `get_capabilities`. Wire encoding is `"legacy"` for [TxVersion.Legacy]
- *   and the integer `0` for [TxVersion.V0].
+ *   and integers 0 or 1 for [TxVersion.V0] and [TxVersion.V1].
+ *   Advertise V1 only when the wallet's signing backend supports it.
  * @property optionalFeatures CAIP-104 feature identifiers the wallet
  *   advertises beyond the mandatory baseline. See [Companion] for
  *   constants.
@@ -38,6 +41,10 @@ data class MobileWalletAdapterConfig(
         require(maxMessagesPerSigningRequest >= 0) {
             "maxMessagesPerSigningRequest must be non-negative"
         }
+        require(supportedTransactionVersions.isNotEmpty() &&
+            supportedTransactionVersions.distinct().size == supportedTransactionVersions.size) {
+            "Transaction versions must be nonempty and unique"
+        }
         require(noConnectionWarningTimeoutMs > 0) {
             "noConnectionWarningTimeoutMs must be positive"
         }
@@ -57,6 +64,20 @@ data class MobileWalletAdapterConfig(
         /** Versioned transaction v0. Wire token: integer `0`. */
         object V0 : TxVersion() {
             override fun toString(): String = "V0"
+        }
+        /** Native V1 transaction format. Wire token: integer 1. */
+        object V1 : TxVersion() {
+            override fun toString(): String = "V1"
+        }
+
+        companion object {
+            /** Reject unknown versions instead of advertising a different format. */
+            fun fromWireValue(value: Any?): TxVersion = when (MwaTransactionFormat.fromWireValue(value)) {
+                MwaTransactionFormat.LEGACY -> Legacy
+                MwaTransactionFormat.V0 -> V0
+                MwaTransactionFormat.V1 -> V1
+                null -> throw IllegalArgumentException("Unsupported wallet transaction version")
+            }
         }
     }
 

@@ -7,8 +7,8 @@ import com.selenus.artemis.wallet.mwa.protocol.Base64Url
  * Parsed `solana-wallet:` association URI as the wallet sees it.
  *
  * Two flavors map to the two MWA association modes:
- *  - [Local]: same-device flow. The dApp runs a loopback WS server on
- *    [Local.port]; the wallet connects out as a WS client.
+ *  - [Local]: same-device flow. The wallet listens on [Local.port];
+ *    the dapp connects as a WebSocket client.
  *  - [Remote]: cross-device flow via a reflector. The wallet connects
  *    to `wss://<authority>/reflect?id=<reflectorId>` and exchanges the
  *    same HELLO frames as the local flow.
@@ -78,7 +78,8 @@ sealed class AssociationUri {
 
     /**
      * Negotiated MWA protocol version. Wire form is the lowercase string
-     * the dApp emits in the `v` query parameter (`legacy`, `v1`).
+     * the dApp emits in the `v` query parameter (`legacy`, `v1`). The bare
+     * `1` that the specification's association URI uses is read as `v1`.
      */
     enum class ProtocolVersion(val wireValue: String) {
         LEGACY("legacy"),
@@ -86,7 +87,7 @@ sealed class AssociationUri {
 
         companion object {
             fun fromWireValue(value: String): ProtocolVersion =
-                values().firstOrNull { it.wireValue == value }
+                values().firstOrNull { it.wireValue == value || (it == V1 && value == "1") }
                     ?: throw MwaAssociationException("unknown protocol version: $value")
         }
     }
@@ -127,12 +128,10 @@ sealed class AssociationUri {
                 ?: throw MwaAssociationException("missing `$PARAM_ASSOCIATION` query parameter")
             val associationKey = decodeAssociationKey(associationParam)
 
-            val versions = uri.getQueryParameter(PARAM_VERSION)
-                ?.split(',')
-                ?.map { it.trim() }
-                ?.filter { it.isNotEmpty() }
-                ?.map { ProtocolVersion.fromWireValue(it) }
-                ?: emptyList()
+            val versions = uri.getQueryParameters(PARAM_VERSION)
+                .flatMap { it.split(',') }
+                .map { ProtocolVersion.fromWireValue(it.trim()) }
+                .distinct()
 
             return when {
                 rawPath.equals(PATH_LOCAL, ignoreCase = true) -> {

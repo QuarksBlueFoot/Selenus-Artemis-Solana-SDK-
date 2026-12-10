@@ -57,6 +57,7 @@ jobs:
             :artemis-ws:jvmTest \
             :artemis-wallet:jvmTest \
             :artemis-wallet-mwa-android:testDebugUnitTest \
+            :artemis-wallet-mwa-walletlib-android:testDebugUnitTest \
             :artemis-seed-vault:testDebugUnitTest
 
       - name: Dependency ring enforcement
