@@ -1,15 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { address, createSolanaRpc, createSolanaRpcFromTransport, isSolanaError, SOLANA_ERROR__JSON_RPC__METHOD_NOT_FOUND } from '@solana/kit';
+import { address, createSolanaRpc, createSolanaRpcFromTransport, isSolanaError, SOLANA_ERROR__JSON_RPC__METHOD_NOT_FOUND, SOLANA_ERROR__RPC__INTEGER_OVERFLOW } from '@solana/kit';
 import { createArtemisKitRpcTransport, createArtemisFetchRpcHost, ArtemisKitRpcProtocolError } from '@selenus/artemis-kit-adapter/rpc';
 import { artemisRpcJsonCodec as codec } from '@selenus/artemis-kit-adapter/json';
 import { createArtemisNativeRpcHost } from './native-raw-rpc.cjs';
 
 const account = address('11111111111111111111111111111111');
 const maximum = 18446744073709551615n;
-const floor = 9007199254740993n;
-const balance = { context: { slot: floor }, value: maximum };
+// Kit refuses to send a request integer above Number.MAX_SAFE_INTEGER, so the
+// floor a caller asks for stays at that bound. Responses carry larger values.
+const floor = 9007199254740991n;
+const unsafe = 9007199254740993n;
+const balance = { context: { slot: unsafe }, value: maximum };
 
 test('actual Kit transformer parity against its default transport on a common HTTP fixture', async () => {
     const requests = [];
@@ -66,4 +69,13 @@ test('actual Kit consumes the injected native host contract and retains error se
     mode = 'mismatch';
     await assert.rejects(rpc.getBalance(account).send(), ArtemisKitRpcProtocolError);
     assert.equal(new Set(requests.map(r => r.handle)).size, 3);
+});
+
+test('actual Kit rejects an unsafe request integer before either transport is reached', async () => {
+    let calls = 0;
+    const host = { async request() { calls++; return '{}'; } };
+    const rpc = createSolanaRpcFromTransport(createArtemisKitRpcTransport(host, codec));
+    await assert.rejects(async () => rpc.getBalance(account, {minContextSlot: unsafe}).send(),
+        err => isSolanaError(err, SOLANA_ERROR__RPC__INTEGER_OVERFLOW));
+    assert.equal(calls, 0);
 });
