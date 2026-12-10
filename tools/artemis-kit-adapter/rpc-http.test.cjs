@@ -51,3 +51,35 @@ test('HTTP host passes cancellation to the underlying fetch and discards a late 
     } });
     await assert.rejects(host.request('{}', controller.signal), { name: 'AbortError' }); assert.equal(cancelled, true);
 });
+
+test('actual Fetch HTTP exchange and redirect rejection over loopback', async () => {
+    const { createServer } = require('node:http');
+    let received = 0, redirected = 0;
+    const server = createServer(async (req, res) => {
+        if (req.url === '/redirect') {
+            received++; res.writeHead(307, { location: '/target' }); res.end(); return;
+        }
+        if (req.url === '/target') { redirected++; res.end('{}'); return; }
+        received++;
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const raw = Buffer.concat(chunks).toString('utf8');
+        if (req.method !== 'POST' || req.headers['content-type'] !== 'application/json') {
+            res.writeHead(400); res.end(); return;
+        }
+        res.setHeader('Content-Type', 'application/json');
+        res.end(raw);
+    });
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+    try {
+        const url = 'http://127.0.0.1:' + server.address().port;
+        const payload = '{"jsonrpc":"2.0","id":"λ","params":[18446744073709551615]}';
+        assert.equal(await createArtemisFetchRpcHost(url).request(payload), payload);
+        await assert.rejects(createArtemisFetchRpcHost(url + '/redirect').request(payload));
+        assert.equal(received, 2);
+        assert.equal(redirected, 0);
+    } finally {
+        server.closeAllConnections();
+        await new Promise(resolve => server.close(resolve));
+    }
+});
