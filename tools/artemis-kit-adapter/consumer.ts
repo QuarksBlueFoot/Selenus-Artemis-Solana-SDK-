@@ -14,3 +14,13 @@ void [partial, sending];
 createArtemisKitPartialSigner(account);
 // @ts-expect-error a sending signer requires the submitCompiledMessages capability
 createArtemisKitSendingSigner(account, { signCompiledMessages: bridge.signCompiledMessages });
+
+import { createSolanaRpcFromTransport, type RpcTransport } from "@solana/kit";
+import { createArtemisKitRpcTransport, type ArtemisRawRpcHost, type ArtemisRpcTextCodec } from "@selenus/artemis-kit-adapter/rpc";
+declare const host: ArtemisRawRpcHost;
+declare const codec: ArtemisRpcTextCodec;
+const transport: RpcTransport = createArtemisKitRpcTransport(host, codec);
+const rpc = createSolanaRpcFromTransport(transport);
+void rpc;
+// @ts-expect-error lossless codec and transport host must be explicit
+createArtemisKitRpcTransport(host);

@@ -5,6 +5,7 @@ const path = require("node:path");
 const root = path.resolve(__dirname, "../..");
 const native = path.join(root, "advanced/artemis-react-native");
 const footer = "module.exports = { createArtemisKitPartialSigner, createArtemisKitSendingSigner, ArtemisKitSubmissionError };";
+const rpcFooter = "module.exports = { createArtemisKitRpcTransport, ArtemisKitRpcProtocolError };";
 
 /** Stage a private, standalone package from the same implementation as the RN entry point. */
 function stage(destination = path.join(root, "build/artemis-kit-adapter")) {
@@ -14,11 +15,16 @@ function stage(destination = path.join(root, "build/artemis-kit-adapter")) {
         throw new Error("Kit core must remain host-independent and use the known export surface");
     }
     const declaration = fs.readFileSync(path.join(native, "kit-core.d.ts"), "utf8");
+    const rpc = fs.readFileSync(path.join(__dirname, "kit-rpc-core.js"), "utf8");
+    if (rpc.split(rpcFooter).length !== 2 || /\brequire\s*\(|\bBuffer\b/.test(rpc)) {
+        throw new Error("Kit RPC adapter must remain host-independent");
+    }
+    const rpcTypes = fs.readFileSync(path.join(__dirname, "kit-rpc-core.d.ts"), "utf8");
     const pkg = {
         name: "@selenus/artemis-kit-adapter",
         version: manifest.version,
         private: true,
-        description: "Host-independent Solana Kit signer adapters for Artemis compiled-message bridges.",
+        description: "Host-independent Solana Kit signer and raw RPC transport adapters.",
         license: "Apache-2.0",
         repository: manifest.repository,
         homepage: manifest.homepage,
@@ -32,8 +38,12 @@ function stage(destination = path.join(root, "build/artemis-kit-adapter")) {
                 import: { types: "./index.d.mts", default: "./index.mjs" },
                 require: { types: "./index.d.cts", default: "./index.cjs" },
             },
+            "./rpc": {
+                import: { types: "./rpc.d.mts", default: "./rpc.mjs" },
+                require: { types: "./rpc.d.cts", default: "./rpc.cjs" },
+            },
         },
-        files: ["index.cjs", "index.mjs", "index.d.cts", "index.d.mts", "README.md", "LICENSE"],
+        files: ["index.cjs", "index.mjs", "index.d.cts", "index.d.mts", "rpc.cjs", "rpc.mjs", "rpc.d.cts", "rpc.d.mts", "README.md", "LICENSE"],
         peerDependencies: { "@solana/kit": ">=8.6.0 <9" },
         peerDependenciesMeta: { "@solana/kit": { optional: true } },
     };
@@ -44,6 +54,10 @@ function stage(destination = path.join(root, "build/artemis-kit-adapter")) {
     write("index.mjs", source.replace(footer, footer.replace("module.exports = ", "export ")));
     write("index.d.cts", declaration);
     write("index.d.mts", declaration);
+    write("rpc.cjs", rpc);
+    write("rpc.mjs", rpc.replace(rpcFooter, rpcFooter.replace("module.exports = ", "export ")));
+    write("rpc.d.cts", rpcTypes);
+    write("rpc.d.mts", rpcTypes);
     fs.copyFileSync(path.join(__dirname, "README.md"), path.join(destination, "README.md"));
     fs.copyFileSync(path.join(root, "LICENSE"), path.join(destination, "LICENSE"));
     return pkg;
