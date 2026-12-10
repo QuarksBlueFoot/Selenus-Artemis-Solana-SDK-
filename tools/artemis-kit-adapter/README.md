@@ -129,3 +129,14 @@ node tools/artemis-kit-adapter/bench-v1-prepared.cjs
 ```
 
 The benchmark checks byte and footprint parity before timing; it reports preparation separately from steady-state work. Full Node package, upstream Kit, Kotlin differential and validator qualification remain release gates. Rebinding a lifetime or fee always produces a new unsigned message; never use this API to automatically rebuild after an uncertain submission.
+
+#### Recorded local Node measurement
+
+Two separate runs of the checked-in harness on Node 22.16.0 (V8 12.4.254.21-node.26, AMD EPYC 9V74, Linux x64) verified both wire and footprint equality before timing. Each operation was warmed and measured in seven alternating-order rounds of 5,000 operations. The source and benchmark Git blob hashes matched commit d8aa8d7540b77ee342e6feec210d8c54374dcdda. First-run medians:
+
+| Stable fixture | Signed bytes | Prepare once (µs) | Direct compile (µs) | Prepared materialization (µs) | Direct measurement (µs) | Prepared measurement (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Transfer | 236 | 3.624 | 4.519 | 0.902 | 2.773 | 0.063 |
+| 24 instructions / 19 accounts | 1,498 | 92.417 | 90.335 | 1.543 | 83.574 | 0.057 |
+
+Across the two runs the direct-to-prepared materialization ratio was approximately 4.9–5.0x for the transfer and 57.3–58.6x for the shared 24-instruction fixture. Preparation is not free: when included, the median-based crossover on these fixtures is two materializations, not a guarantee for other workloads. Prepared measurement timings are particularly short and should not be extrapolated beyond this harness. The [recorded samples](bench-v1-prepared-results.json) include both runs and the tested source hashes. These are within-Artemis, stable-topology, unsigned wire operations only; changing instructions requires new preparation. They exclude signing, signature verification, simulation, networking and memory measurement. They do not establish comparative Kit or end-to-end SDK leadership.
