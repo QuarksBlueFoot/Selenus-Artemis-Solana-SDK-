@@ -33,3 +33,9 @@ import { createArtemisFetchRpcHost } from "@selenus/artemis-kit-adapter/rpc";
 const httpHost: ArtemisRawRpcHost = createArtemisFetchRpcHost("https://rpc.example.test");
 const httpTransport: RpcTransport = createArtemisKitRpcTransport(httpHost, artemisRpcJsonCodec);
 void createSolanaRpcFromTransport(httpTransport);
+
+import { createArtemisNativeRpcHost, type ArtemisNativeRawRpcBridge } from "./native-raw-rpc.cjs";
+declare const nativeBridge: ArtemisNativeRawRpcBridge;
+const nativeHost: ArtemisRawRpcHost = createArtemisNativeRpcHost(nativeBridge);
+const nativeTransport: RpcTransport = createArtemisKitRpcTransport(nativeHost, artemisRpcJsonCodec);
+void createSolanaRpcFromTransport(nativeTransport);

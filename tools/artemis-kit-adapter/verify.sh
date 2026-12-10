@@ -29,8 +29,12 @@ npm install --prefix "$work/adapter" --no-save --package-lock=false --ignore-scr
   @solana/kit@8.6.0 typescript@5.9.3 @types/node@22.15.3
 cp tools/artemis-kit-adapter/consumer.ts "$work/adapter/consumer.mts"
 cp tools/artemis-kit-adapter/consumer.ts "$work/adapter/consumer.cts"
+cp tools/artemis-kit-adapter/upstream.contract.mjs "$work/adapter/upstream.contract.mjs"
+cp advanced/artemis-react-native/raw-rpc.js "$work/adapter/native-raw-rpc.cjs"
+cp advanced/artemis-react-native/raw-rpc.d.ts "$work/adapter/native-raw-rpc.d.cts"
 (
   cd "$work/adapter"
   ./node_modules/.bin/tsc --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext \
     consumer.mts consumer.cts
+  node --test upstream.contract.mjs
 )
