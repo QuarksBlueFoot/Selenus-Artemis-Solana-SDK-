@@ -79,3 +79,28 @@ test('actual Kit rejects an unsafe request integer before either transport is re
         err => isSolanaError(err, SOLANA_ERROR__RPC__INTEGER_OVERFLOW));
     assert.equal(calls, 0);
 });
+
+// Opt-in: needs network access. Compares answers that do not change between two
+// requests, so a difference is a transport difference and not cluster progress.
+const live = process.env.ARTEMIS_DEVNET_LIVE === '1' || !!process.env.ARTEMIS_DEVNET_RPC;
+test('a live validator answers Kit identically through the Artemis transport', { skip: !live }, async () => {
+    const endpoint = process.env.ARTEMIS_DEVNET_RPC || 'https://api.devnet.solana.com';
+    const upstream = createSolanaRpc(endpoint);
+    const artemis = createSolanaRpcFromTransport(createArtemisKitRpcTransport(createArtemisFetchRpcHost(endpoint), codec));
+    const rent = address('SysvarRent111111111111111111111111111111111');
+    const finalized = { commitment: 'finalized' };
+
+    assert.equal(await artemis.getGenesisHash().send(), await upstream.getGenesisHash().send());
+    assert.deepEqual(await artemis.getEpochSchedule().send(), await upstream.getEpochSchedule().send());
+    assert.equal(await artemis.getMinimumBalanceForRentExemption(82n, finalized).send(),
+        await upstream.getMinimumBalanceForRentExemption(82n, finalized).send());
+
+    const read = rpc => rpc.getAccountInfo(rent, { ...finalized, encoding: 'base64' }).send();
+    const [ours, theirs] = [await read(artemis), await read(upstream)];
+    assert.deepEqual(ours.value, theirs.value);
+    assert.equal(typeof ours.value.lamports, 'bigint');
+    assert.equal(typeof ours.context.slot, 'bigint');
+
+    await assert.rejects(artemis.getAccountInfo(rent, { minContextSlot: 9007199254740991n }).send(),
+        err => isSolanaError(err) && err.context.__code === -32016);
+});

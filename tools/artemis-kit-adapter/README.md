@@ -56,6 +56,14 @@ The host posts exact UTF-8 bytes, forwards cancellation, rejects redirects, omit
 
 The pinned Kit 8.6.0 qualification script also runs actual upstream request/response transformers against the default Kit HTTP transport and the Artemis Fetch transport on a common local fixture, including an exact bigint context slot and u64 balance. It separately exercises the injected native host contract through Kit, structured RPC errors and mismatched response IDs. This fixture is not a validator or Android device test, and its execution remains pending where package installation or CI is blocked.
 
+Kit refuses to send a request integer above `Number.MAX_SAFE_INTEGER`, so the fixture keeps request values at that bound and returns the larger slot and balance only in responses; the refusal is asserted as its own case, before either transport is reached.
+
+Set `ARTEMIS_DEVNET_LIVE=1` (or `ARTEMIS_DEVNET_RPC` to an endpoint) to add one networked case to the same script. It asks a live validator the same questions through Kit's default transport and the Artemis transport, compares answers that cannot change between the two requests (genesis hash, epoch schedule, rent minimum, the finalized Rent sysvar account), and checks that a node's structured error reaches Kit unchanged. It is skipped by default and is not a device, wallet or submission test.
+
+```sh
+ARTEMIS_DEVNET_LIVE=1 bash tools/artemis-kit-adapter/verify.sh
+```
+
 ## Codec performance and reproduction
 
 The parser now slices ordinary validated strings directly, invokes the native string decoder only for escaped strings, and avoids splitting and exponentiation for ordinary integer tokens. Normal object keys use direct writes; inherited keys are defined as own data properties so inherited setters and prototype mutation are not invoked. Duplicate keys, UTF-16 escape grammar, integer bounds and nonfinite-number rejection remain enforced.
