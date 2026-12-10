@@ -6,6 +6,9 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Extract the shared JVM MWA protocol artifact: move six crypto, framing and wire-value sources and their six tests without changing package names or source bytes. Native walletlib no longer ships the full dapp client, RPC, transaction or NFT modules. Keep the client only for cross-role test coverage. Add resolved production dependency boundary checks, Maven metadata and BOM alignment.
+- Stage a private, host-independent Kit signer package from the same implementation used by the React Native entry point. Pure typed-array Base64 handling removes the Kit adapter's Buffer import, and explicit bridge injection removes its React Native runtime import. No production npm dependencies; Kit 8.6 is an optional type peer. Fifteen local Node contracts passed, including 8,192 message widths and CJS/ESM staging; local offline installation added only the adapter. Actual Kit type conformance and native integration remain release gates.
+
 - Native historical transaction inspection: fetch a base64 receipt once, preserve exact signed legacy/V0/V1 bytes, verify all required signatures and the requested ID, distinguish unavailable receipts from unavailable metadata and inspect V0 account ordering using recorded loaded addresses. Expose declared roles and lookup provenance, not a validator lock or inclusion attestation. The isolated account-layout helper passed 20,000 randomized cases; full receipt integration remains pending.
 - Opt-in unsigned contextual balance, account and multi-account reads with exact u64 slots, numeric minContextSlot encoding, local floor enforcement before payload decoding and explicit missing-context errors. Preserve null account positions and require a single 1-to-100-account snapshot response. The isolated slot-floor helper passed 100,000 reference comparisons; full RPC integration remains pending.
 

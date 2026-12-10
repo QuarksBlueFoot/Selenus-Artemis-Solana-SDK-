@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+node --test advanced/artemis-react-native/tests/kit.contract.cjs \
+  advanced/artemis-react-native/tests/sending.contract.cjs \
+  advanced/artemis-react-native/tests/kit-isolation.contract.cjs
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+node tools/artemis-kit-adapter/stage.cjs "$work/adapter"
+npm pack --dry-run "$work/adapter"
+tarball="$(npm pack --silent --pack-destination "$work" "$work/adapter")"
+mkdir -p "$work/consumer"
+printf '{"name":"artemis-local-consumer","version":"1.0.0","private":true}\n' > "$work/consumer/package.json"
+(
+  cd "$work/consumer"
+  npm install --offline --ignore-scripts --no-audit --no-fund "$work/$tarball"
+  node -e 'const fs=require("node:fs");const assert=require("node:assert/strict");assert.deepEqual(fs.readdirSync("node_modules").filter(x=>!x.startsWith(".")),["@selenus"]);assert.equal(typeof require("@selenus/artemis-kit-adapter").createArtemisKitPartialSigner,"function")'
+  node --input-type=module -e 'import { createArtemisKitSendingSigner } from "@selenus/artemis-kit-adapter";if(typeof createArtemisKitSendingSigner!=="function")process.exit(1)'
+)
+# Upstream packages are used only in this disposable type-checking fixture.
+npm install --prefix "$work/adapter" --no-save --package-lock=false --ignore-scripts --no-audit --no-fund \
+  @solana/kit@8.6.0 typescript@5.9.3 @types/node@22.15.3
+cp tools/artemis-kit-adapter/consumer.ts "$work/adapter/consumer.mts"
+cp tools/artemis-kit-adapter/consumer.ts "$work/adapter/consumer.cts"
+(
+  cd "$work/adapter"
+  ./node_modules/.bin/tsc --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext \
+    consumer.mts consumer.cts
+)

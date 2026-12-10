@@ -36,8 +36,9 @@ The sending signer requests sign-only approval, verifies the signature, and send
 - `AbortSignal` is observed before and after native approval. It cannot dismiss an already-open MWA approval screen.
 - Kit's optional `minContextSlot` is not enforced by MWA sign-only approval; the sending signer forwards it to native RPC as a decimal string without floating-point truncation. The native slot range is nonnegative signed 64-bit.
 - Cancellation before broadcast prevents submission. After submission starts, the sending signer retains the acknowledgement or recovery error even if the abort signal fires; an already-open MWA approval cannot be dismissed by this adapter.
-- This entry point has no runtime import of Kit or Web3.js. The broader React Native package retains its existing legacy peer dependencies and iOS fallbacks.
-- Run `npm run test:kit` for dependency-free Node contract tests. Native Android, actual Kit 8 typechecking and wallet device conformance remain release gates.
+- This entry point uses the same pure typed-array signer implementation as the independently staged Kit adapter, without Buffer or Kit imports. The broader React Native package retains its existing legacy peer dependencies, native host and iOS fallbacks.
+- A host that already provides the compiled-message bridge can stage the private `@selenus/artemis-kit-adapter` package from the repository root with `node tools/artemis-kit-adapter/stage.cjs`. It has no runtime npm dependencies; Kit is an optional type peer and the bridge is explicit. See [standalone adapter usage](../../tools/artemis-kit-adapter/README.md).
+- Run `npm run test:kit` for the signer contracts. From the source checkout, `npm run test:kit:adoption` adds the standalone packaging and typed-array byte tests. The root `tools/artemis-kit-adapter/verify.sh` also tests the pinned Kit types. Native Android, actual upstream typechecking and wallet device conformance remain release gates.
 
 ## Platform support
 

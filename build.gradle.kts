@@ -1126,8 +1126,10 @@ tasks.register("checkMwaDependencyBoundary") {
             }
             if (path == ":artemis-mwa-protocol") {
                 val unexpected = modules.filterNot {
-                    (it.group == "org.jetbrains.kotlin" && it.module.startsWith("kotlin-stdlib")) ||
-                    (it.group == "org.jetbrains.kotlinx" && it.module.startsWith("kotlinx-coroutines-core")) ||
+                    (it.group == "org.jetbrains.kotlin" &&
+                        (it.module.startsWith("kotlin-stdlib") || it.module == "kotlin-bom")) ||
+                    (it.group == "org.jetbrains.kotlinx" &&
+                        (it.module.startsWith("kotlinx-coroutines-core") || it.module == "kotlinx-coroutines-bom")) ||
                     (it.group == "org.jetbrains" && it.module == "annotations")
                 }
                 check(unexpected.isEmpty()) { "Unexpected protocol runtime dependencies: $unexpected" }

@@ -36,6 +36,8 @@ labels. "Drop-in client-SDK compatibility for Solana Mobile client libraries" is
 
 P0 items. Must be green in CI before tagging any serious release.
 
+- [ ] **Independent adoption boundary.** Run `checkMwaDependencyBoundary` against the resolved production JVM and Android runtime graphs, `:artemis-mwa-protocol:test` for the extracted primitives, and `tools/artemis-kit-adapter/verify.sh` for package isolation and the exact Kit 8.6.0 TypeScript consumer contract. Isolated Node tests and local packaging passed; resolved native runtime and upstream types remain unqualified.
+
 - [x] **Publish workflow path.** `advanced/artemis-react-native` resolves in
   the NPM publish job. A dry run of the workflow finds `package.json`.
 - [x] **Nightly fails loudly.** `|| true` is gone from the devnet step. A

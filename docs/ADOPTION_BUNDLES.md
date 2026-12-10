@@ -24,6 +24,18 @@ Covers: key types, Ed25519, Base58, RPC client, WebSocket subscriptions, legacy 
 
 Consolidates: solana-kmp core, Sol4k core, solanaKT primitives.
 
+## Independent MWA Protocol (development)
+
+For a JVM or Android consumer that only needs shared local MWA transport and cryptographic wire primitives:
+
+```kotlin
+dependencies {
+    implementation("xyz.selenus:artemis-mwa-protocol:2.4.0-dev.0")
+}
+```
+
+This development artifact is unpublished; stage locally using the SDK staging script. It does not depend on Android, other Artemis modules, a Solana SDK, or an external crypto provider. It uses the platform JCA provider and Kotlin coroutines. On Android it is intended for API 26+; it does not independently implement wallet authorization, activities, Seed Vault custody or reflector sessions.
+
 ## Solana Mobile Client Bundle
 
 Foundation plus wallet integration. This is the Artemis client layer for apps that use Solana Mobile primitives; MWA and Seed Vault remain the protocol and custody boundaries.

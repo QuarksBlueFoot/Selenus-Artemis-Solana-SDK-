@@ -10,6 +10,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  kit-adoption:
+    name: Kit adapter package and upstream types
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify standalone Kit adapter
+        run: bash tools/artemis-kit-adapter/verify.sh
+
   build:
     name: Build + unit tests
     runs-on: ubuntu-latest
@@ -37,12 +48,6 @@ jobs:
       - name: Install Android platforms
         run: |
           sdkmanager "platforms;android-35" "build-tools;35.0.0" || true
-
-      - name: Verify standalone Kit adapter
-        run: |
-          node --test advanced/artemis-react-native/tests/kit-isolation.contract.cjs
-          node tools/artemis-kit-adapter/stage.cjs
-          npm pack --dry-run ./build/artemis-kit-adapter
 
       - name: Verify generated Kotlin client fixtures
         working-directory: tools/artemis-codegen

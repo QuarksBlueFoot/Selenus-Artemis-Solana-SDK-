@@ -593,6 +593,19 @@ Use the matching compatibility artifact to preserve supported upstream imports. 
 
 The native local MWA path follows the wallet-listener/dapp-client roles, negotiates binary or Base64 WebSocket transport and uses ordered, bounded request processing. Timeouts close the session; potentially submitted transactions still require reconciliation. See [local transport behavior and qualification](docs/MWA_LOCAL_TRANSPORT.md). Full Android and real external-wallet validation remain pending.
 
+### Independent protocol and Kit adapter (development)
+
+Adopt the smallest surface needed. The JVM `artemis-mwa-protocol` JAR provides shared local WebSocket framing, association P-256 helpers, HKDF, AES-GCM and wire-value codecs without Android framework, RPC, wallet session, NFT or another Artemis module. The native Android dapp client and wallet-role library share these primitives under their existing Kotlin package names. Walletlib's production Artemis project closure shrank from 14 modules to one; the full client is used only by walletlib's integration tests. This is a source dependency-graph result, not a resolved external dependency or APK-size measurement.
+
+The standalone `@selenus/artemis-kit-adapter` staging package exposes the same compiled-message partial and sending signers as the React Native entry point, without importing React Native, Buffer, Web3.js, Wallet Adapter or Kit at runtime. It requires an explicitly supplied, trusted native compiled-message bridge. Stage locally:
+
+```sh
+node tools/artemis-kit-adapter/stage.cjs
+npm pack --dry-run ./build/artemis-kit-adapter
+```
+
+The package remains private and unpublished. CommonJS and ESM entry points are generated from one implementation. The Kit 8.6 declarations are an optional peer; no legacy SDK is installed by this package. This does not remove the host application's native runtime requirements. See [adoption boundaries](docs/ADOPTION_BOUNDARIES.md) and [standalone adapter usage](tools/artemis-kit-adapter/README.md).
+
 ### Solana Kit on React Native (development)
 
 ```typescript

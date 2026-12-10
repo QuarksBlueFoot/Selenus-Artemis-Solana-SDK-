@@ -49,6 +49,12 @@ Artemis replaces fragmented client-side SDK layers, not the platform primitives.
 
 Use language like "client SDK layer", "source-compatible shim", and "MWA-compatible wallet abstraction". Avoid language that implies Artemis is a new wallet protocol, a replacement for Seed Vault, or a replacement for the Solana Mobile platform.
 
+## Independent adoption surfaces
+
+Wallet implementations that only need local MWA association and wire primitives can use the `artemis-mwa-protocol` JVM JAR without the dapp client, RPC or NFT stack. The Android wallet-role library depends on that shared artifact rather than the full client. The dapp's full convenience layer remains separate. The walletlib compatibility shim retains its common compatibility types and core dependency, but no longer declares the dapp client or managed wallet module in production.
+
+For Kit applications, the separate staged `@selenus/artemis-kit-adapter` package provides partial and sending signer objects with no production JavaScript dependency and a required native bridge. Kit is TypeScript: this is an extension boundary, not a proposal to require Kotlin inside browser or Node Kit. Seed Vault and the MWA protocol remain platform contracts, not replaced security boundaries. See [adoption boundaries](ADOPTION_BOUNDARIES.md) for measured source-graph scope and build commands.
+
 ## Adoption tracks
 
 ### 1. Artemis-native client layer
