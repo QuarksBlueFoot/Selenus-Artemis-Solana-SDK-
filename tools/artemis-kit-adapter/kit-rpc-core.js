@@ -71,4 +71,64 @@ function createArtemisKitRpcTransport(host, codec, options = {}) {
     };
 }
 
-module.exports = { createArtemisKitRpcTransport, ArtemisKitRpcProtocolError };
+
+class ArtemisRpcHttpError extends Error {
+    constructor(status) {
+        super("RPC HTTP status " + status);
+        this.name = "ArtemisRpcHttpError";
+        this.status = status;
+    }
+}
+
+/** Optional standards-based HTTP host. No global patch, JSON conversion or application retry. */
+function createArtemisFetchRpcHost(endpoint, options = {}) {
+    const url = new URL(endpoint);
+    if (!(["http:", "https:"].includes(url.protocol)) || url.username || url.password || url.hash) {
+        throw new TypeError("Expected an HTTP(S) RPC endpoint without credentials or fragment");
+    }
+    const fetchImpl = options.fetch ?? globalThis.fetch?.bind(globalThis);
+    if (typeof fetchImpl !== "function") throw new TypeError("Fetch is unavailable; inject an HTTP host");
+    const headers = new Headers(options.headers);
+    headers.set("content-type", "application/json");
+    headers.set("accept", "application/json");
+    const maxRequestBytes = options.maxRequestBytes ?? 1_048_576;
+    const maxResponseBytes = options.maxResponseBytes ?? 16_777_216;
+    for (const size of [maxRequestBytes, maxResponseBytes]) {
+        if (!Number.isSafeInteger(size) || size < 1 || size > 67_108_864) throw new RangeError("Invalid RPC byte bound");
+    }
+    const encoder = new TextEncoder();
+    const cancel = stream => { if (stream) void stream.cancel().catch(() => {}); };
+    return Object.freeze({ async request(body, signal) {
+        if (signal?.aborted) throw abortReason(signal);
+        if (typeof body !== "string" || body.length > maxRequestBytes) throw new ArtemisKitRpcProtocolError("RPC request exceeds byte bound");
+        const bytes = encoder.encode(body);
+        if (bytes.byteLength > maxRequestBytes) throw new ArtemisKitRpcProtocolError("RPC request exceeds byte bound");
+        const response = await fetchImpl(url.href, { method: "POST", headers: new Headers(headers), body: bytes, signal, redirect: "error", credentials: "omit", cache: "no-store" });
+        if (signal?.aborted) { cancel(response.body); throw abortReason(signal); }
+        if (!response.ok) { cancel(response.body); throw new ArtemisRpcHttpError(response.status); }
+        if (!response.body || response.redirected) { cancel(response.body); throw new ArtemisKitRpcProtocolError("Expected a non-redirected streaming RPC response"); }
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+        let total = 0;
+        const parts = [];
+        try {
+            while (true) {
+                if (signal?.aborted) throw abortReason(signal);
+                const { value, done } = await reader.read();
+                if (signal?.aborted) throw abortReason(signal);
+                if (done) break;
+                total += value.byteLength;
+                if (total > maxResponseBytes) throw new ArtemisKitRpcProtocolError("RPC response exceeds byte bound");
+                const text = decoder.decode(value, { stream: true });
+                if (text) parts.push(text);
+            }
+            parts.push(decoder.decode());
+            return parts.join("");
+        } catch (error) {
+            cancel(reader);
+            throw error;
+        } finally { reader.releaseLock(); }
+    } });
+}
+
+module.exports = { createArtemisKitRpcTransport, ArtemisKitRpcProtocolError, createArtemisFetchRpcHost, ArtemisRpcHttpError };

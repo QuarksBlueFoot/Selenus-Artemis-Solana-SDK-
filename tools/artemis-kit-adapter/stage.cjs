@@ -5,7 +5,7 @@ const path = require("node:path");
 const root = path.resolve(__dirname, "../..");
 const native = path.join(root, "advanced/artemis-react-native");
 const footer = "module.exports = { createArtemisKitPartialSigner, createArtemisKitSendingSigner, ArtemisKitSubmissionError };";
-const rpcFooter = "module.exports = { createArtemisKitRpcTransport, ArtemisKitRpcProtocolError };";
+const rpcFooter = "module.exports = { createArtemisKitRpcTransport, ArtemisKitRpcProtocolError, createArtemisFetchRpcHost, ArtemisRpcHttpError };";
 const jsonFooter = "module.exports = { parseArtemisRpcJson, stringifyArtemisRpcJson, artemisRpcJsonCodec };";
 
 /** Stage a private, standalone package from the same implementation as the RN entry point. */
@@ -30,7 +30,7 @@ function stage(destination = path.join(root, "build/artemis-kit-adapter")) {
         name: "@selenus/artemis-kit-adapter",
         version: manifest.version,
         private: true,
-        description: "Host-independent Solana Kit signer and raw RPC transport adapters.",
+        description: "Host-independent Solana Kit signer, lossless RPC codec and optional streaming HTTP host.",
         license: "Apache-2.0",
         repository: manifest.repository,
         homepage: manifest.homepage,

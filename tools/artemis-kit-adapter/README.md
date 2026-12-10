@@ -18,7 +18,7 @@ Run the React Native `test:kit` contract tests from the source checkout. The sta
 
 ## Independent RPC transport
 
-The separate /rpc export implements Kit's RpcTransport contract over a caller-provided raw JSON text host. It accepts an explicit lossless codec, checks response IDs and result/error structure, bounds text size, forwards cancellation and never retries or replays a request by itself. For Solana RPC use the existing Kit-compatible bigint codec; plain JSON.parse loses u64 precision. The host must implement exactly one dispatch and honor the signal to stop actual I/O. A cancelled write may still have reached the cluster. Null-ID errors are rejected as unidentified, not correlated to the request. This adapter supports single JSON-RPC requests, not batches or subscriptions. It is not an Android raw RPC bridge implementation.
+The separate /rpc export implements Kit's RpcTransport contract over a caller-provided raw JSON text host. It accepts an explicit lossless codec, checks response IDs and result/error structure, bounds text size, forwards cancellation and never retries or replays a request by itself. For Solana RPC use an appropriate lossless bigint codec, including the independent /json export; plain JSON.parse loses u64 precision. The host must implement exactly one dispatch and honor the signal to stop actual I/O. A cancelled write may still have reached the cluster. Null-ID errors are rejected as unidentified, not correlated to the request. This adapter supports single JSON-RPC requests, not batches or subscriptions. It is not an Android raw RPC bridge implementation.
 
 ```typescript
 import { createSolanaRpcFromTransport } from '@solana/kit';
@@ -40,3 +40,16 @@ const transport = createArtemisKitRpcTransport(host, artemisRpcJsonCodec);
 ```
 
 Nine local Node transport and codec tests passed, including 50,000 deterministic 64-bit round trips, application bigint toJSON hooks, marker collisions, duplicate keys, bounds and structured RPC error data. The real Kit type fixture and pinned local-validator integration remain qualification gates. No comparative throughput claim is made.
+
+## Optional streaming HTTP host
+
+The /rpc export also provides createArtemisFetchRpcHost for Node or browsers with standard streaming Fetch APIs. It is opt-in and can be used with the independent codec without importing Kit at runtime. Keep platform hosts injectable. This does not replace Android's native RPC bridge.
+
+```typescript
+import { createArtemisFetchRpcHost, createArtemisKitRpcTransport } from '@selenus/artemis-kit-adapter/rpc';
+import { artemisRpcJsonCodec } from '@selenus/artemis-kit-adapter/json';
+const host = createArtemisFetchRpcHost('https://your-rpc.example', { maxResponseBytes: 16_777_216 });
+const transport = createArtemisKitRpcTransport(host, artemisRpcJsonCodec);
+```
+
+The host posts exact UTF-8 bytes, forwards cancellation, rejects redirects, omits ambient credentials and reads response chunks within an explicit byte budget. It never initiates an application retry. Fetch implementations, proxies and endpoints are still external trust boundaries; an HTTP error, cancelled write or lost response is not proof that a transaction was rejected. HTTP failures expose a numeric status, not response bodies or endpoint credentials. Use HTTPS for remote endpoints. Browser CORS and platform support remain deployment requirements. Four isolated Node host tests passed; real Kit type checks, local validator interoperability and platform performance remain release gates.

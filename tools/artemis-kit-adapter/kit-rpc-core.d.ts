@@ -24,3 +24,15 @@ export function createArtemisKitRpcTransport(
     codec: ArtemisRpcTextCodec,
     options?: ArtemisRpcTransportOptions
 ): RpcTransport;
+
+/** Optional HTTP host for environments with standard streaming Fetch APIs. */
+export interface ArtemisFetchRpcHostOptions {
+    fetch?: typeof fetch;
+    headers?: HeadersInit;
+    maxRequestBytes?: number;
+    maxResponseBytes?: number;
+}
+export class ArtemisRpcHttpError extends Error {
+    readonly status: number;
+}
+export function createArtemisFetchRpcHost(endpoint: string | URL, options?: ArtemisFetchRpcHostOptions): ArtemisRawRpcHost;

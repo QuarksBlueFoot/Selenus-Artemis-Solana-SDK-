@@ -1,5 +1,7 @@
 # Artemis Solana SDK
 
+Artemis by [Bluefoot Labs](https://www.bluefootlabs.xyz/). Built by [MoonManQuark](https://x.com/moonmanquark), part of the Selenus stack by Bluefoot Labs.
+
 Artemis is an independent, mobile-first Kotlin Solana SDK. It owns its application-side transaction compiler, wire codecs, RPC, realtime and execution pipeline, with migration adapters for existing Solana client libraries.
 
 [Website](https://www.selenus.xyz/) · [Solana Mobile adoption](docs/ADOPTING_ARTEMIS_WITH_SOLANA_MOBILE.md) · [Compatibility and evidence](docs/PARITY_MATRIX.md)
