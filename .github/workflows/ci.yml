@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, modern-solana, mwa-local-interop, adoption-boundaries]
+    branches: [main, modern-solana, mwa-local-interop, adoption-boundaries, codec-foundations]
   pull_request:
 
 concurrency:
