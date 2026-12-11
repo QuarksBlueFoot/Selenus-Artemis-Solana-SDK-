@@ -33,3 +33,8 @@ const composable:ArtemisComposableCodec<bigint>=asArtemisCodec(compileArtemisLay
 const readonlyBytes:Omit<Uint8Array,"copyWithin"|"fill"|"reverse"|"set"|"sort">=new Uint8Array(8);
 const decodedAmount:bigint=composable.read(readonlyBytes,0)[0];
 void decodedAmount;
+
+import { createArtemisTextCodec } from "@selenus/artemis-core/text";
+const textCodec = createArtemisTextCodec("base64url", { maxBytes: 32 });
+const textBytes: Uint8Array = textCodec.encode("AA");
+void [textCodec.read(textBytes, 0), textCodec.readRange(textBytes, 0, 1)];

@@ -260,3 +260,19 @@ The pinned binary implementation at commit edd0e52cd4f745f989f4897045c82f77f0341
 Across both runs projected access was 62.6–67.5x faster than fully decoding this specific record to select one field. The full path copies 32 byte-array fields and validates all fields; projection intentionally skips unrelated fields, and is not an equivalent validation workload. Direct DataView is faster still. No Kit comparison, account-owner validation, live workload or general codec speedup is claimed. The [raw rounded samples and source hashes](bench-binary-results.json) are retained. Reproduce with node tools/artemis-kit-adapter/bench-binary.cjs.
 
 For qualification without registry access, bash tools/artemis-kit-adapter/verify.sh --offline runs the local contracts, stages and installs both local tarballs offline, checks CJS/ESM imports and uses an existing local TypeScript compiler for the independent core declaration fixture. It fails if that compiler is unavailable. The full verify.sh remains the upstream package/type/runtime gate. The new offline entry point is checked in but the complete repository run is pending; the isolated binary tests and type fixture passed separately.
+
+## Portable and native text codecs
+
+The /text entry point provides bounded Base64, Base64url and hex conversions. It supports the structural offset codec interface and a bounded readRange operation. Input is validated before allocating or modifying destination bytes; the direct write path fills a caller-owned range without an intermediate decoded array. The auto backend uses standard typed-array methods when each operation exists; otherwise it uses the same host-independent arithmetic implementation. The portable backend always uses the fallback. No Node-specific runtime imports, external type declarations or dependency additions.
+
+```ts
+import { createArtemisTextCodec } from '@selenus/artemis-core/text';
+const codec = createArtemisTextCodec('base64url', { maxBytes: 32 });
+const raw = codec.encode(encoded);
+const end = codec.write(encoded, destination, offset);
+const printable = codec.readRange(destination, offset, end);
+```
+
+Base64 requires padding by default; Base64url omits it by default. Both reject invalid alphabet, whitespace, internal padding, nonzero unused tail bits and over-limit values. Padding policy is explicit. Hex accepts mixed case and emits lowercase; incomplete pairs are rejected unless oddHex is explicitly set to 'low-nibble', matching Kit 8.6.0's final odd-digit behavior. These strict defaults are intentionally not advertised as identical to Kit's permissive legacy or platform-specific invalid-input handling. The structural read consumes the remaining byte array; use readRange for a bounded window.
+
+This targets [Kit issue #1150](https://github.com/anza-xyz/kit/issues/1150) without requiring a new JavaScript runtime. The [TC39 typed-array API](https://tc39.es/proposal-arraybuffer-base64/) is optional, and native decode is selected only after canonical input validation. In isolated JavaScript, 65,536 byte-pair comparisons and 10,000 deterministic randomized cases passed against independent bitstream/hex references; RFC 4648 vectors, padding/tail rejection, exact offset writes, no destination mutation on invalid inputs, chunk boundaries and output limits also passed. Real native typed-array method and upstream Kit conformance require supported-runtime tests; no competing-codec speedup claim is made.
