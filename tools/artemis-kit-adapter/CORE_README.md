@@ -7,7 +7,7 @@ This private development package is the upstream-neutral boundary. It has no dec
 | Export | Responsibility |
 | --- | --- |
 | /text | Bounded canonical Base64, Base64url and hex with optional native acceleration |
-| /binary | Compiled bounded binary layouts, dependent lengths, discriminated unions and projected field access |
+| /binary | Compiled bounded binary layouts, dependent lengths, tagged unions, canonical collections, required sentinels and projected fields |
 | /address | Canonical 32-byte Base58 address/lifetime codec |
 | /legacy | Prepared legacy/V0 wire compiler, resolved lookup-table selection by wire cost |
 | /v1 | Prepared V1 wire compiler and strict resource migration |

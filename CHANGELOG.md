@@ -6,6 +6,8 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Add bounded canonical map/set layouts and required sentinel arrays to the compiled binary engine. Prepare sorted entry schedules once per encode, preserve owned collection keys, and validate nested sentinel collisions before exposing caller-owned writes. Cover independent collection wire and boundary fixtures.
+
 - Compile dependent array and byte lengths from preceding unsigned fields, eliminating repeated length prefixes for layouts that already carry counts. Add explicit u8 discriminated unions, fixed-size inference and bounded regression fixtures without external codecs or resolver callbacks.
 
 - Add bounded, host-independent Base64, Base64url and hexadecimal codecs with optional native typed-array acceleration, canonical input policy, explicit odd-hex compatibility and validated direct destination writes. Stage both packages from one source and cover exhaustive byte pairs, offset and malformed input cases.

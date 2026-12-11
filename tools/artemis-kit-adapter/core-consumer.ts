@@ -47,3 +47,12 @@ if(variant.tag===1){const amount:bigint=variant.value;void amount;}
 // @ts-expect-error the u64 variant requires bigint
 variantLayout.encode({tag:1,value:5});
 void depBytes;
+
+const canonicalMap=compileArtemisLayout({kind:"map",key:"u16",value:"u64",maxLength:16});
+const canonicalBytes=canonicalMap.encode(new Map([[1,2n],[256,3n]]));
+const canonicalAmount:bigint|undefined=canonicalMap.decode(canonicalBytes).get(1);
+const canonicalSet=compileArtemisLayout({kind:"set",item:"u8",maxLength:16});
+const sentinelItems=compileArtemisLayout({kind:"sentinelArray",item:"u16",sentinel:Uint8Array.of(255,255),maxLength:16});
+void [canonicalAmount,canonicalSet.encode(new Set([1,2])),sentinelItems.encode([1,2])];
+// @ts-expect-error numeric key has a bigint payload
+canonicalMap.encode(new Map([[1,2]]));

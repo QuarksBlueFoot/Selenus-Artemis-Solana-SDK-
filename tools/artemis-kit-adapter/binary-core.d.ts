@@ -1,4 +1,8 @@
 export type ArtemisWireScalar = "bool" | "shortU16" | "u8" | "i8" | "u16" | "i16" | "u32" | "i32" | "u64" | "i64" | "u128" | "i128";
+export type ArtemisWireKeySchema = ArtemisWireScalar
+    | { readonly kind: "bytes"; readonly length: number; readonly maxLength?: never }
+    | { readonly kind: "bytes"; readonly maxLength: number; readonly length?: never; readonly countFrom?: never }
+    | { readonly kind: "utf8"; readonly maxLength: number; readonly length?: never };
 export type ArtemisWireSchema = ArtemisWireScalar
     | { readonly kind: "bytes"; readonly length: number; readonly maxLength?: never }
     | { readonly kind: "bytes"; readonly maxLength: number; readonly length?: never; readonly countFrom?: string }
@@ -6,6 +10,9 @@ export type ArtemisWireSchema = ArtemisWireScalar
     | { readonly kind: "option"; readonly item: ArtemisWireSchema }
     | { readonly kind: "array"; readonly item: ArtemisWireSchema; readonly length: number; readonly maxLength?: never }
     | { readonly kind: "array"; readonly item: ArtemisWireSchema; readonly maxLength: number; readonly length?: never; readonly countFrom?: string }
+    | { readonly kind: "map"; readonly key: ArtemisWireKeySchema; readonly value: ArtemisWireSchema; readonly maxLength: number }
+    | { readonly kind: "set"; readonly item: ArtemisWireKeySchema; readonly maxLength: number }
+    | { readonly kind: "sentinelArray"; readonly item: ArtemisWireSchema; readonly sentinel: Uint8Array; readonly maxLength: number }
     | { readonly kind: "union"; readonly variants: readonly (readonly [number, ArtemisWireSchema])[] }
     | { readonly kind: "struct"; readonly fields: readonly (readonly [string, ArtemisWireSchema])[] };
 export type ArtemisWireValue<S extends ArtemisWireSchema> =
@@ -15,7 +22,9 @@ export type ArtemisWireValue<S extends ArtemisWireSchema> =
     S extends { kind: "bytes" } ? Uint8Array :
     S extends { kind: "utf8" } ? string :
     S extends { kind: "option"; item: infer I extends ArtemisWireSchema } ? ArtemisWireValue<I> | null :
-    S extends { kind: "array"; item: infer I extends ArtemisWireSchema } ? readonly ArtemisWireValue<I>[] :
+    S extends { kind: "array" | "sentinelArray"; item: infer I extends ArtemisWireSchema } ? readonly ArtemisWireValue<I>[] :
+    S extends { kind: "map"; key: infer K extends ArtemisWireKeySchema; value: infer V extends ArtemisWireSchema } ? ReadonlyMap<ArtemisWireValue<K>, ArtemisWireValue<V>> :
+    S extends { kind: "set"; item: infer I extends ArtemisWireKeySchema } ? ReadonlySet<ArtemisWireValue<I>> :
     S extends { kind: "union"; variants: infer V extends readonly (readonly [number, ArtemisWireSchema])[] } ?
         { [P in V[number] as P[0]]: { tag: P[0]; value: ArtemisWireValue<P[1]> } }[V[number][0]] :
     S extends { kind: "struct"; fields: infer F extends readonly (readonly [string, ArtemisWireSchema])[] } ?
@@ -23,11 +32,11 @@ export type ArtemisWireValue<S extends ArtemisWireSchema> =
 export interface ArtemisLayoutOptions {
     /** Per-value byte limit, at most 16 MiB. */
     readonly maxBytes?: number;
-    /** Aggregate array elements and struct fields, at most 1,000,000. */
+    /** Aggregate array elements, collection entries and struct fields, at most 1,000,000. */
     readonly maxItems?: number;
 }
 export interface ArtemisLayoutReadOptions {
-    /** Opt in to byte views that alias the caller's storage. Default is owned copies. */
+    /** Opt in to byte views that alias the caller's storage. Collection keys remain owned. */
     readonly borrowBytes?: boolean;
 }
 export interface ArtemisFieldRange { readonly offset: number; readonly size: number }
@@ -35,9 +44,10 @@ export interface ArtemisBinaryLayout<T> {
     readonly fixedSize: number | undefined;
     readonly maxSize: number;
     readonly fieldOffsets: Readonly<Record<string, ArtemisFieldRange | undefined>>;
+    /** Structural size; sentinel prefix collisions are checked during actual encoding. */
     getSizeFromValue(value: T): number;
     encode(value: T): Uint8Array<ArrayBuffer>;
-    /** Validate size before writing; byte fields must not share the destination backing store. */
+    /** Validate size before writing; byte fields must not share the destination backing store. Sentinel layouts validate in one private staging region. */
     write(value: T, bytes: Uint8Array, offset?: number): number;
     read(bytes: Uint8Array, offset?: number, end?: number, options?: ArtemisLayoutReadOptions): [T, number];
     /** Require exact input consumption. */

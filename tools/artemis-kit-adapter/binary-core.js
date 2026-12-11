@@ -44,6 +44,32 @@ function utf8Size(value, limit) {
     return size;
 }
 
+// Semantic ordering for the supported canonical key subset. Comparing the
+// little-endian serialization would give the wrong order for integers.
+function keyComparator(shape) {
+    if(typeof shape==="string")return (a,b)=>a<b?-1:a>b?1:0;
+    if(!shape||shape.countFrom!==undefined)fail("Unsupported canonical collection key");
+    if(shape.kind==="bytes")return (a,b)=>{
+        const n=Math.min(a.length,b.length);
+        for(let i=0;i<n;i++)if(a[i]!==b[i])return a[i]-b[i];
+        return a.length-b.length;
+    };
+    if(shape.kind==="utf8")return (a,b)=>{
+        // Valid Unicode scalar order is UTF-8 lexicographic order. No
+        // temporary UTF-8 byte arrays are needed just to sort keys.
+        let i=0,j=0;
+        while(i<a.length&&j<b.length){
+            const x=a.codePointAt(i),y=b.codePointAt(j);
+            if(x!==y)return x-y;
+            i+=x>0xffff?2:1;j+=y>0xffff?2:1;
+        }
+        return a.length-i-(b.length-j);
+    };
+    fail("Unsupported canonical collection key");
+}
+const mapCount=Object.getOwnPropertyDescriptor(Map.prototype,"size").get;
+const setCount=Object.getOwnPropertyDescriptor(Set.prototype,"size").get;
+
 // Nodes share one bounded cursor and item budget, including nested arrays.
 // A compiled node never retains the caller's schema or invokes user codecs.
 function compileArtemisLayout(schema, options = {}) {
@@ -107,7 +133,7 @@ function compileArtemisLayout(schema, options = {}) {
         }
         if (s.kind === "option") {
             const item=node(s.item,depth+1);
-            return {min:1,size(v,b){return v===null?1:sum(1,item.size(v,b),maxBytes);},write(v,c){c.bytes[take(c,1)]=v===null?0:1;if(v!==null)item.write(v,c);},read(c){const tag=c.bytes[take(c,1)];if(tag>1)fail("Invalid option tag");return tag?item.read(c):null;}};
+            return {min:1,collections:item.collections,staged:item.staged,size(v,b){return v===null?1:sum(1,item.size(v,b),maxBytes);},write(v,c){c.bytes[take(c,1)]=v===null?0:1;if(v!==null)item.write(v,c);},read(c){const tag=c.bytes[take(c,1)];if(tag>1)fail("Invalid option tag");return tag?item.read(c):null;}};
         }
         if (s.kind === "array") {
             const fixed=s.length!==undefined,countFrom=countLink(s,prior),dependent=countFrom!==undefined;
@@ -115,25 +141,110 @@ function compileArtemisLayout(schema, options = {}) {
             const limit=integer(fixed?s.length:s.maxLength,0,HARD_ITEMS,"array count"),item=node(s.item,depth+1);
             const width=fixed&&item.fixed!==undefined?cap(limit*item.fixed):undefined,prefix=fixed||dependent?0:4;
             const expected=count=>dependent?integer(count,0,limit,"dependent array count"):limit;
-            return {countFrom,fixed:width,min:fixed?cap(limit*item.min):prefix,
+            return {countFrom,fixed:width,min:fixed?cap(limit*item.min):prefix,collections:item.collections,staged:item.staged,
                 size(v,b,count){if(!Array.isArray(v)||v.length>limit||((fixed||dependent)&&v.length!==expected(count)))fail("Invalid array count");charge(b,v.length);let n=prefix;for(let i=0;i<v.length;i++)n=sum(n,item.size(v[i],b),maxBytes);return n;},
                 write(v,c,count){if(dependent&&v.length!==expected(count))fail("Dependent array count mismatch");if(prefix)c.view.setUint32(take(c,4),v.length,true);for(let i=0;i<v.length;i++)item.write(v[i],c);},
                 read(c,count){const n=fixed?limit:dependent?expected(count):c.view.getUint32(take(c,4),true);if(n>limit||n*item.min>c.end-c.at)fail("Invalid array count or truncated items");charge(c,n);const out=new Array(n);for(let i=0;i<n;i++)out[i]=item.read(c);return out;} };
         }
+        if(s.kind==="map"||s.kind==="set"){
+            const map=s.kind==="map";
+            const limit=integer(s.maxLength,0,HARD_ITEMS,"collection count");
+            const shape=map?s.key:s.item,compare=keyComparator(shape),key=node(shape,depth+1);
+            const value=map?node(s.value,depth+1):null;
+            const itemMin=sum(key.min,value?.min??0,maxBytes);
+            function sorted(v,b){
+                if(!(v instanceof (map?Map:Set)))fail("Expected "+(map?"Map":"Set"));
+                const n=(map?mapCount:setCount).call(v);
+                if(n>limit)fail("Collection count exceeded");
+                charge(b,n);
+                const entries=map?[...Map.prototype.entries.call(v)]:[...Set.prototype.values.call(v)];
+                let bytes=4;
+                for(const entry of entries)bytes=sum(bytes,key.size(map?entry[0]:entry,b),maxBytes);
+                entries.sort(map?(a,b)=>compare(a[0],b[0]):compare);
+                for(let i=1;i<entries.length;i++)if(compare(map?entries[i-1][0]:entries[i-1],map?entries[i][0]:entries[i])===0)
+                    fail("Duplicate canonical collection key");
+                // Store the sorted schedule before descending into map values.
+                // Nested collection schedules are consumed in the same order.
+                if(b.plans)b.plans.push(entries);
+                if(map)for(const entry of entries)bytes=sum(bytes,value.size(entry[1],b),maxBytes);
+                return bytes;
+            }
+            return {min:4,collections:true,staged:value?.staged,
+                size:sorted,
+                write(v,c){
+                    const entries=c.plans[c.planAt++];
+                    c.view.setUint32(take(c,4),entries.length,true);
+                    if(map)for(const [k,val] of entries){key.write(k,c);value.write(val,c);}
+                    else for(const k of entries)key.write(k,c);
+                },
+                read(c){
+                    const n=c.view.getUint32(take(c,4),true);
+                    if(n>limit||n*itemMin>c.end-c.at)fail("Invalid collection count or truncated items");
+                    charge(c,n);
+                    const out=map?new Map():new Set();let previous;
+                    for(let i=0;i<n;i++){
+                        // Keys are owned even when ordinary byte fields are borrowed.
+                        const borrow=c.borrow;c.borrow=false;
+                        let k;try{k=key.read(c);}finally{c.borrow=borrow;}
+                        if(i&&compare(previous,k)>=0)fail("Noncanonical collection order or duplicate key");
+                        previous=k;
+                        if(map)out.set(k,value.read(c));else out.add(k);
+                    }
+                    return out;
+                } };
+        }
+        if(s.kind==="sentinelArray"){
+            const limit=integer(s.maxLength,0,HARD_ITEMS,"sentinel item count");
+            const marker=Uint8Array.from(byteArray(s.sentinel)),item=node(s.item,depth+1);
+            if(!marker.length||marker.length>item.min||marker.length>maxBytes)
+                fail("Sentinel must fit within the minimum encoded item width");
+            function matches(c,at){
+                if(c.end-at<marker.length)return false;
+                for(let i=0;i<marker.length;i++)if(c.bytes[at+i]!==marker[i])return false;
+                return true;
+            }
+            return {min:marker.length,collections:item.collections,staged:true,
+                size(v,b){
+                    if(!Array.isArray(v)||v.length>limit)fail("Invalid sentinel item count");
+                    charge(b,v.length);let n=marker.length;
+                    for(const entry of v)n=sum(n,item.size(entry,b),maxBytes);
+                    return n;
+                },
+                write(v,c){
+                    for(const entry of v){
+                        const start=c.at;item.write(entry,c);
+                        if(c.at-start<marker.length||matches(c,start))fail("Sentinel collides with item prefix");
+                    }
+                    c.bytes.set(marker,take(c,marker.length));
+                },
+                read(c){
+                    const out=[];
+                    while(true){
+                        if(matches(c,c.at)){take(c,marker.length);return out;}
+                        if(c.end-c.at<marker.length)fail("Missing required sentinel");
+                        if(out.length>=limit)fail("Sentinel item count exceeded");
+                        if(item.min>c.end-c.at)fail("Truncated sentinel item");
+                        charge(c,1);const start=c.at;
+                        const entry=item.read(c);
+                        if(c.at-start<marker.length)fail("Sentinel item made insufficient progress");
+                        out.push(entry);
+                    }
+                } };
+        }
         if(s.kind==="union"){
             if(!Array.isArray(s.variants)||s.variants.length<1||s.variants.length>256)fail("Invalid union variants");
-            const variants=new Map();let min=Infinity,fixed;
+            const variants=new Map();let min=Infinity,fixed,collections=false,staged=false;
             for(const pair of s.variants){
                 if(!Array.isArray(pair)||pair.length!==2)fail("Invalid union variant");
                 const tag=integer(pair[0],0,255,"union tag");
                 if(variants.has(tag))fail("Duplicate union tag");
                 const item=node(pair[1],depth+1);
                 fixed=variants.size===0?item.fixed:fixed===item.fixed?fixed:undefined;
-                min=Math.min(min,item.min);variants.set(tag,item);
+                min=Math.min(min,item.min);collections||=!!item.collections;staged||=!!item.staged;variants.set(tag,item);
             }
             if(fixed!==undefined)fixed=sum(1,fixed,maxBytes);
             function select(tag){integer(tag,0,255,"union tag");const item=variants.get(tag);if(!item)fail("Unknown union tag");return item;}
-            return {fixed,min:sum(1,min,maxBytes),
+            return {fixed,min:sum(1,min,maxBytes),collections,staged,
                 size(v,b){const item=select(fieldValue(v,"tag"));return sum(1,item.size(fieldValue(v,"value"),b),maxBytes);},
                 write(v,c){const tag=fieldValue(v,"tag"),item=select(tag);c.bytes[take(c,1)]=tag;item.write(fieldValue(v,"value"),c);},
                 read(c){const tag=c.bytes[take(c,1)],item=select(tag);return {tag,value:item.read(c)};} };
@@ -144,7 +255,7 @@ function compileArtemisLayout(schema, options = {}) {
             for(const pair of s.fields){if(!Array.isArray(pair)||pair.length!==2||typeof pair[0]!=="string"||names.has(pair[0]))fail("Invalid or duplicate field name");const [key,shape]=pair;const item=node(shape,depth+1,names);names.set(key,typeof shape==="string"?shape:null);fields.push({key,item,offset:fixed,countFrom:item.countFrom});fixed=fixed===undefined||item.fixed===undefined?undefined:sum(fixed,item.fixed,maxBytes);min=sum(min,item.min,maxBytes);}
             const offsets=Object.create(null);
             for(const f of fields)if(f.offset!==undefined&&f.item.fixed!==undefined)offsets[f.key]=Object.freeze({offset:f.offset,size:f.item.fixed});
-            const metadata={fixed,min,fields,offsets:Object.freeze(offsets)};
+            const metadata={fixed,min,fields,offsets:Object.freeze(offsets),collections:fields.some(f=>f.item.collections),staged:fields.some(f=>f.item.staged)};
             function put(out,key,value){if(key in out)Object.defineProperty(out,key,{value,enumerable:true,writable:true,configurable:true});else out[key]=value;}
             // Keep ordinary structs on a dependency-free traversal. Only layouts
             // with an actual count link pay the extra record lookup.
@@ -167,17 +278,32 @@ function compileArtemisLayout(schema, options = {}) {
         return {bytes,view:new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),at:offset,end:Math.min(end,offset+maxBytes),items:maxItems,borrow};
     }
     function size(value){return cap(root.size(value,{items:maxItems}));}
+    function emit(value,bytes,offset,n,plans){
+        const c=cursor(bytes,offset,offset+n,false);
+        if(plans){c.plans=plans;c.planAt=0;}
+        root.write(value,c);
+        if(c.at!==offset+n||(plans&&c.planAt!==plans.length))fail("Binary write size mismatch");
+        return c.at;
+    }
     function write(value,bytes,offset=0){
-        byteArray(bytes);integer(offset,0,bytes.length,"offset");const n=cap(root.size(value,{items:maxItems,target:bytes.buffer}));
+        byteArray(bytes);integer(offset,0,bytes.length,"offset");
+        const plans=root.collections?[]:undefined;
+        const n=cap(root.size(value,{items:maxItems,target:bytes.buffer,plans}));
         if(n>bytes.length-offset)fail("Insufficient destination bytes");
-        const c=cursor(bytes,offset,offset+n,false);root.write(value,c);if(c.at!==offset+n)fail("Binary write size mismatch");return c.at;
+        if(root.staged){
+            // Sentinel collisions depend on actual encoded prefixes. Validate
+            // into one private exact-size region before exposing any writes.
+            const scratch=new Uint8Array(n);emit(value,scratch,0,n,plans);
+            bytes.set(scratch,offset);return offset+n;
+        }
+        return emit(value,bytes,offset,n,plans);
     }
     function read(bytes,offset=0,end=bytes.length,readOptions={}){
         const c=cursor(bytes,offset,end,readOptions.borrowBytes===true);const value=root.read(c);return [value,c.at];
     }
     const fieldsByName=new Map((root.fields||[]).filter(f=>own(root.offsets,f.key)).map(f=>[f.key,f]));
     return Object.freeze({fixedSize:root.fixed,maxSize:root.fixed??maxBytes,fieldOffsets:root.offsets||Object.freeze(Object.create(null)),getSizeFromValue:size,write,read,
-        encode(value){const bytes=new Uint8Array(size(value));const c=cursor(bytes,0,bytes.length,false);root.write(value,c);if(c.at!==bytes.length)fail("Binary write size mismatch");return bytes;},
+        encode(value){const plans=root.collections?[]:undefined;const n=plans?cap(root.size(value,{items:maxItems,plans})):size(value);const bytes=new Uint8Array(n);emit(value,bytes,0,n,plans);return bytes;},
         decode(bytes,readOptions={}){byteArray(bytes);if(bytes.length>maxBytes)fail("Binary layout byte budget exceeded");const [value,end]=read(bytes,0,bytes.length,readOptions);if(end!==bytes.length)fail("Trailing binary data");return value;},
         readField(bytes,name,offset=0,end=bytes.length,readOptions={}){const f=fieldsByName.get(name);if(!f)fail("Field has no static byte range");const c=cursor(bytes,offset,end,readOptions.borrowBytes===true);take(c,f.offset);const stop=c.at+f.item.fixed;if(stop>c.end)fail("Truncated field");c.end=stop;return f.item.read(c);} });
 }

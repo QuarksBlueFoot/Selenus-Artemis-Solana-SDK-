@@ -187,6 +187,10 @@ Solana's [upgrade tracker](https://solana.com/upgrades) distinguishes active 409
 
 The peer-free /binary engine now compiles scoped preceding-count links and explicit u8 discriminated unions, including fixed-width union projection. Isolated 10,000 dependent and 10,000 variant reference vectors passed alongside 10,000 preceding-implementation fixed-layout comparisons. This is a narrow wire-layout contract, not full Kit dependent struct, generic union or Codama v2 parity.
 
+## Canonical collection and sentinel coverage
+
+The peer-free binary engine includes u32-count map/set layouts with semantic numeric, byte and UTF-8 key order, strict duplicate/order checks and one sorted schedule per encode. Required sentinel arrays enforce positive minimum item width, bounded counts and atomic staged writes on collision. Isolated 30,000 independent map/set/sentinel wire vectors passed. Compound keys, optional/omitted sentinel strategies, arbitrary generic codec composition, Codama and full upstream qualification remain open.
+
 ## Standalone text codec coverage
 
 The peer-free /text surface implements bounded Base64, Base64url and hex with a portable path and optional native typed-array methods, structural offset composition and explicit strict input policy. Isolated exhaustive 65,536 byte-pair and 10,000 randomized comparisons passed. It targets Kit issue #1150; permissive upstream input/error parity, supported native runtime tests and equivalent-workload benchmarks remain qualification gates. No complete codecs-strings replacement claim is made.
