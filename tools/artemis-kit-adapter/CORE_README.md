@@ -13,6 +13,7 @@ This private development package is the upstream-neutral boundary. It has no dec
 | /v1 | Prepared V1 wire compiler, strict resource migration, indexed inspection and feature-evidence policy |
 | /json | Lossless, bounded JSON codec |
 | /rpc | Structural single-request RPC transport and optional streaming Fetch host |
+| /realtime | Shared lossless subscription sessions, bounded consumer leases and explicit gap errors |
 
 Use individual subpaths to avoid loading unrelated components. Both CommonJS and ESM have matching declarations. The root exports the same primitives. The optional Kit adapter retains its own signer type peer; this core never imports it.
 
@@ -30,7 +31,7 @@ const unsigned = plan.materialize(decodeArtemisAddress(blockhash), measuredConfi
 
 The example expects raw normalized instruction account/program keys and appropriate measured resource limits. Wire preparation produces fresh unsigned bytes; it does not verify signatures, account state, table/lifetime validity or on-chain delivery. Use a trusted host and re-sign after changing a message. Fetch environments must support streaming Fetch and text encoders. The standalone runtime does not automatically replay requests.
 
-This is an unpublished component set, not a drop-in replacement for all Kit exports, the complete generic codec API, wallet APIs or subscriptions. Pinned fixture, isolated oracle, and package-isolation evidence does not substitute for upstream API, validator and device qualification. See the repository's adapter guide and parity matrix.
+This is an unpublished component set, not a drop-in replacement for all Kit exports, the complete generic codec API, wallet APIs or the complete upstream subscription API. Pinned fixture, isolated oracle, and package-isolation evidence does not substitute for upstream API, validator and device qualification. See the repository's adapter guide and parity matrix.
 
 The binary surface also exposes asArtemisCodec for fixed/variable offset-based composition. The facade decodes a value at an offset; use the original compiled layout for exact-consumption validation and projected fields. Actual Kit composition remains a qualification gate.
 

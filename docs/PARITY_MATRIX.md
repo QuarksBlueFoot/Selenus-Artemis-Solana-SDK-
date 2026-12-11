@@ -205,6 +205,10 @@ The standalone /v1 inspector retains exact message/signature framing and exposes
 
 The standalone V1 capability reader composes the existing independent RPC, lossless JSON and Base64 surfaces, checks expected genesis hash and reads a single finalized feature-account batch. The final Agave 4.5.0 gate ID for SIMD-0596 differs from its RC; the released source is pinned in the adapter guide. Policy resolution requires fresh matching-route evidence, rejects conflicting activation order and retains the 4096-byte limit independent of 96/128 account activation. The isolated fixture and 2,000 randomized gate combinations passed. Real cluster, wallet/relay capability intersection, native and upstream integration remain qualification gates.
 
+## Independent realtime subscriptions
+
+The staged /realtime entry point implements a dedicated, host-injected JSON-RPC subscription session, canonical coalescing, immutable lossless notification fanout, bounded per-consumer queues, acknowledgement/retirement tracking, signature terminal handling and explicit block errors with V1 opt-in. Isolated 500 complete lifecycle models and edge fixtures passed. Automatic reconnect/reconciliation, cross-connection pooling, typed upstream request transformation, Kit async-iterator contract parity, actual socket/validator/device tests and comparative performance remain open. No installed Kit dependency removal is claimed.
+
 ## Declared upstream dependency reachability
 
 The [pinned graph audit](../tools/artemis-kit-adapter/dependency-audit.cjs) records the 43 reachable Solana source manifests at Kit 8.6.0 (including the umbrella package). It distinguishes declared source edges from installed and bundled dependencies. The peer-free staged Artemis Core currently covers address, legacy/V0 and V1 wire preparation, lossless JSON and a structural HTTP transport. Actual upstream graph reductions are not claimed; public compatibility and resolved graph measurements are still required.

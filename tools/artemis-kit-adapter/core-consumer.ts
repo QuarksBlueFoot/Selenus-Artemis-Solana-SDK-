@@ -71,3 +71,15 @@ async function capabilityTypeFixture() {
     else { const unavailable:null=decision.limits;void unavailable; }
 }
 void [capabilityTypeFixture,ARTEMIS_V1_FEATURES];
+
+import { createArtemisSubscriptionSession, type ArtemisSubscriptionHost, type ArtemisSubscriptionValue } from "@selenus/artemis-core/realtime";
+declare const realtimeHost: ArtemisSubscriptionHost;
+async function realtimeConsumerFixture() {
+    const session=createArtemisSubscriptionSession(realtimeHost,artemisRpcJsonCodec);
+    const lease=session.subscribe("blockSubscribe",["all",{maxSupportedTransactionVersion:1}]);
+    try { for await(const event of lease){const value:ArtemisSubscriptionValue=event;void value;break;} }
+    finally { lease.close();session.close(); }
+    // @ts-expect-error HTTP-only methods are not subscription methods
+    session.subscribe("getBalance",[]);
+}
+void realtimeConsumerFixture;

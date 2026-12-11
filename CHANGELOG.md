@@ -6,6 +6,8 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Add an independent lossless realtime subscription session with canonical request coalescing, per-consumer bounded leases, exact identifiers, reference-owned retirement and explicit notification-gap failures. Include a standard connected WebSocket host and deterministic lifecycle contracts without new runtime dependencies.
+
 - Resolve V1 account limits from a finalized feature-account batch scoped to a trusted RPC route and expected genesis hash. Preserve exact activation slots, reject stale or regressing snapshots, pin the final 4.5.0 gate identity, and keep the packet-size draft independent.
 
 - Add independent V1 transaction inspection with a private wire snapshot, compact instruction offset index, exact framing and explicit policy bounds. Preserve original signed bytes and full-width resource values; qualify 96-account and 8192-byte future-policy fixtures without changing active defaults.
