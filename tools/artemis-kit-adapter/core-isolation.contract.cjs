@@ -28,6 +28,8 @@ test("core has no peers or upstream declarations and shares the adapter's exact 
         }
         for(const ext of [".cjs",".mjs"]){
             const core = ext===".cjs"?require(path.join(dest,"index"+ext)):await import(pathToFileURL(path.join(dest,"index"+ext)).href);
+            const text=core.createArtemisTextCodec("base64url");
+            assert.equal(text.decode(text.encode("_w")),"_w");
             const field=core.compileArtemisLayout("u64");
             assert.equal(field.decode(field.encode(18446744073709551615n)),18446744073709551615n);
             const key=core.decodeArtemisAddress("1".repeat(32));

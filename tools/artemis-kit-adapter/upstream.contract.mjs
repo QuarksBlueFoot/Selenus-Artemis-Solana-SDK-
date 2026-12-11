@@ -104,3 +104,27 @@ test('a live validator answers Kit identically through the Artemis transport', {
     await assert.rejects(artemis.getAccountInfo(rent, { minContextSlot: 9007199254740991n }).send(),
         err => isSolanaError(err) && err.context.__code === -32016);
 });
+
+import { getBase16Codec, getBase64Codec, addCodecSizePrefix, getU32Codec } from '@solana/kit';
+import { createArtemisTextCodec } from '@selenus/artemis-kit-adapter/text';
+
+test('actual Kit composes the independent text codec and matches canonical input vectors', () => {
+    for (const [format, upstream] of [['hex',getBase16Codec()],['base64',getBase64Codec()]]) {
+        const independent=createArtemisTextCodec(format);
+        const wrapped=addCodecSizePrefix(independent,getU32Codec());
+        const reference=addCodecSizePrefix(upstream,getU32Codec());
+        let state=0x73d2c48f;
+        for(let n=0;n<=256;n++) {
+            const bytes=Uint8Array.from({length:n},()=>{state=(Math.imul(state,1664525)+1013904223)>>>0;return state>>>24;});
+            const text=Buffer.from(bytes).toString(format);
+            assert.deepEqual(independent.encode(text),Uint8Array.from(upstream.encode(text)));
+            assert.equal(independent.decode(bytes),upstream.decode(bytes));
+            assert.deepEqual(wrapped.encode(text),Uint8Array.from(reference.encode(text)));
+            assert.equal(wrapped.decode(reference.encode(text)),text);
+        }
+    }
+    const odd=createArtemisTextCodec('hex',{oddHex:'low-nibble'});
+    assert.deepEqual(odd.encode('abc'),Uint8Array.from(getBase16Codec().encode('abc')));
+    assert.throws(()=>createArtemisTextCodec('base64').encode('Zh=='));
+    assert.throws(()=>createArtemisTextCodec('hex').encode('abc'));
+});

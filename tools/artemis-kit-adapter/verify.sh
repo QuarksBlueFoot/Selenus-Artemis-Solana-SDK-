@@ -22,7 +22,8 @@ node --test advanced/artemis-react-native/tests/kit.contract.cjs \
   tools/artemis-kit-adapter/core-isolation.contract.cjs \
   tools/artemis-kit-adapter/dependency-audit.contract.cjs \
   tools/artemis-kit-adapter/binary.contract.cjs \
-  tools/artemis-kit-adapter/text.contract.cjs
+  tools/artemis-kit-adapter/text.contract.cjs \
+  tools/artemis-kit-adapter/text-runtime.contract.cjs
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT

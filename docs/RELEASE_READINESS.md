@@ -41,6 +41,8 @@ labels. "Drop-in client-SDK compatibility for Solana Mobile client libraries" is
 
 P0 items. Must be green in CI before tagging any serious release.
 
+- [ ] **Portable/native text and composition qualification.** Run the adapter gate on Node 22 and 26, requiring real typed-array text methods on 26; exercise the pinned Kit size-prefix composition fixture and native/browser/mobile compatibility. Local Node 22 reference and simulated capability tests passed, but real native and full upstream tests remain outstanding.
+
 - [ ] **Independent adoption boundary.** Run `checkMwaDependencyBoundary` against the resolved production JVM and Android runtime graphs, `:artemis-mwa-protocol:test` for the extracted primitives, and `tools/artemis-kit-adapter/verify.sh` for package isolation and the exact Kit 8.6.0 TypeScript consumer contract. Isolated Node tests and local packaging passed; resolved native runtime and upstream types remain unqualified.
 
 - [x] **Publish workflow path.** `advanced/artemis-react-native` resolves in

@@ -11,14 +11,20 @@ concurrency:
 
 jobs:
   kit-adoption:
-    name: Kit adapter package and upstream types
+    name: Kit adapter package and upstream types (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '26']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: ${{ matrix.node }}
       - name: Verify standalone Kit adapter
+        env:
+          ARTEMIS_REQUIRE_NATIVE_TEXT: ${{ matrix.node == '26' && '1' || '0' }}
         run: bash tools/artemis-kit-adapter/verify.sh
 
   build:

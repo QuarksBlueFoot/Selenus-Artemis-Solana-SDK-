@@ -73,3 +73,10 @@ const mixedRecord = getStructCodec([["tag",getU8Codec()],["amount",artemisU64],[
 const mixedBytes = mixedRecord.encode({tag:1,amount:18446744073709551615n,name:"Artemis"});
 const mixedDecoded:bigint = mixedRecord.decode(mixedBytes).amount;
 void mixedDecoded;
+
+import { type VariableSizeCodec, addCodecSizePrefix, getU32Codec } from "@solana/kit";
+import { createArtemisTextCodec } from "@selenus/artemis-kit-adapter/text";
+const textPrimitive: VariableSizeCodec<string> = createArtemisTextCodec("base64");
+const prefixedText = addCodecSizePrefix(textPrimitive, getU32Codec());
+const prefixedTextValue: string = prefixedText.decode(prefixedText.encode("Zm9v"));
+void prefixedTextValue;
