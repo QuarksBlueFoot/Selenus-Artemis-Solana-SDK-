@@ -310,3 +310,42 @@ test('a live cluster gives Kit the same slot notifications through the Artemis s
         session.close();
     }
 });
+
+import { signature } from '@solana/kit';
+
+test('actual Kit signature confirmation and reactive stores run on the Artemis session', async () => {
+    const a = scriptedSession();
+    const subscriptions = createSolanaRpcSubscriptionsFromTransport(createArtemisKitSubscriptionsTransport(a.session));
+    const stop = new AbortController();
+    const pending = subscriptions.signatureNotifications(signature('5'.repeat(88)), { commitment: 'confirmed' })
+        .subscribe({ abortSignal: stop.signal });
+    await settle();
+    assert.equal(a.sent[0].method, 'signatureSubscribe');
+    a.raw({ jsonrpc: '2.0', id: a.sent[0].id, result: 77 });
+    const confirmations = (await pending)[Symbol.asyncIterator]();
+    const confirmed = confirmations.next();
+    a.raw({ jsonrpc: '2.0', method: 'signatureNotification', params: { subscription: 77, result: { context: { slot: 9 }, value: { err: null } } } });
+    assert.deepEqual((await confirmed).value, { context: { slot: 9n }, value: { err: null } });
+    stop.abort(); await settle();
+    // The node drops a signature subscription once it has fired; no unsubscribe is owed.
+    assert.deepEqual(a.sent.map(request => request.method), ['signatureSubscribe']);
+    assert.deepEqual([a.session.stats().groups, a.session.stats().leases], [0, 0]);
+
+    const b = scriptedSession();
+    const store = createSolanaRpcSubscriptionsFromTransport(createArtemisKitSubscriptionsTransport(b.session))
+        .slotNotifications().reactiveStore();
+    let changes = 0;
+    store.subscribe(() => { changes++; });
+    store.connect();
+    await settle();
+    assert.equal(store.getState().status, 'loading');
+    b.raw({ jsonrpc: '2.0', id: b.sent[0].id, result: 5 }); await settle();
+    b.raw({ jsonrpc: '2.0', method: 'slotNotification', params: { subscription: 5, result: { slot: 8, parent: 7, root: 1 } } }); await settle();
+    assert.deepEqual([store.getState().status, store.getState().data], ['loaded', { slot: 8n, parent: 7n, root: 1n }]);
+    b.end(); await settle();
+    assert.equal(store.getState().status, 'error');
+    assert.ok(store.getState().error instanceof ArtemisSubscriptionGapError);
+    assert.ok(changes >= 2);
+    assert.equal(b.session.stats().leases, 0);
+    a.session.close(); b.session.close();
+});

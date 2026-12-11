@@ -420,5 +420,5 @@ Each Kit plan gets a private channel that speaks Kit's subscribe, acknowledge, n
 
 Until a consumer starts iterating, notifications wait in the lease's bounded queue and overflow is reported as a gap. Once a consumer iterates, Kit's iterator does its own queueing, and Kit drops notifications that arrive when no iterator is attached; neither is changed here. The lease also exposes ready(), which resolves when the node acknowledges the registration.
 
-Open: the session does not reconnect, ping or pool connections, so this is not a replacement for Kit's default subscriptions client on a long-lived connection. Reactive stores, browsers and React Native are not qualified. The opt-in live check compared eight slot notifications per connection against Kit's default client on public devnet once.
+Open: the session does not reconnect, ping or pool connections, so this is not a replacement for Kit's default subscriptions client on a long-lived connection. Kit's signature confirmation flow and reactive store are exercised against a scripted host only; browsers and React Native are not qualified. The opt-in live check compared eight slot notifications per connection against Kit's default client on public devnet once.
 
