@@ -195,6 +195,8 @@ The peer-free binary engine includes u32-count map/set layouts with semantic num
 
 The peer-free /text surface implements bounded Base64, Base64url and hex with a portable path and optional native typed-array methods, structural offset composition and explicit strict input policy. Isolated exhaustive 65,536 byte-pair and 10,000 randomized comparisons passed. It targets Kit issue #1150; permissive upstream input/error parity, supported native runtime tests and equivalent-workload benchmarks remain qualification gates. No complete codecs-strings replacement claim is made.
 
+The same surface adds bounded Base58 for signatures and whole transactions (at most 4096 bytes) without bigint. A 20,000-value bigint reference comparison passed locally, and both directions matched Kit 8.6.0's getBase58Codec for every length through 96 bytes and at transaction sizes. Base10, arbitrary-alphabet and UTF-8 string codecs, other engines and upstream error parity remain open.
+
 ## Declared upstream dependency reachability
 
 The [pinned graph audit](../tools/artemis-kit-adapter/dependency-audit.cjs) records the 43 reachable Solana source manifests at Kit 8.6.0 (including the umbrella package). It distinguishes declared source edges from installed and bundled dependencies. The peer-free staged Artemis Core currently covers address, legacy/V0 and V1 wire preparation, lossless JSON and a structural HTTP transport. Actual upstream graph reductions are not claimed; public compatibility and resolved graph measurements are still required.

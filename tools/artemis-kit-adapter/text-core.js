@@ -3,7 +3,14 @@
 const HEX = "0123456789abcdef";
 const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const BASE64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const MAX_BYTES = 16 * 1024 * 1024;
+// Radix conversion is quadratic, so Base58 has its own ceiling: one maximum
+// V1 transaction. Signatures, keys and wire transactions all fit.
+const MAX_BASE58_BYTES = 4096;
+// Six digits per step and 16-bit limbs keep every intermediate below 2^53:
+// 65535 * 58^6 + 58^6 is about 2.5e15.
+const B58_STEP = 6, B58_RADIX = 58 ** B58_STEP, B58_INVERSE = 1 / B58_RADIX;
 const hexPairs = Array.from({length:256},(_,i)=>HEX[i>>>4]+HEX[i&15]);
 
 function digitTable(alphabet) {
@@ -13,7 +20,7 @@ function digitTable(alphabet) {
 }
 const hexDigits=digitTable(HEX);
 for(let i=0;i<6;i++)hexDigits[65+i]=10+i;
-const base64Digits=digitTable(BASE64),urlDigits=digitTable(BASE64URL);
+const base64Digits=digitTable(BASE64),urlDigits=digitTable(BASE64URL),base58Digits=digitTable(BASE58);
 function digit(table,code){return code>=0&&code<128?table[code]:-1;}
 function fail(message){throw new RangeError(message);}
 function range(bytes,start,end,maxBytes){
@@ -67,6 +74,81 @@ function writeBase64(value,out,at,table){
     }
     return at;
 }
+// Every string over the alphabet names exactly one byte array: leading '1'
+// digits are zero bytes and the rest is one big-endian integer. Nothing
+// is written to a caller's array here; the result is private and exact.
+function fromBase58(value,maxBytes){
+    // ceil(n * log(256)/log(58)) digits is the longest text n bytes produce.
+    if(typeof value!=="string"||value.length>Math.ceil(maxBytes*1.3658)+1)fail("Invalid Base58 length");
+    const length=value.length;
+    let zeros=0;
+    while(zeros<length&&value.charCodeAt(zeros)===49)zeros++;
+    if(zeros>maxBytes)fail("Base58 exceeds byte bound");
+    // Little-endian 16-bit limbs; only the limbs in use are visited.
+    const limbs=new Uint16Array(Math.ceil((length-zeros)*0.3662)+2);
+    let used=0,at=zeros,group=(length-zeros)%B58_STEP||B58_STEP;
+    while(at<length){
+        let carry=0;
+        for(let j=0;j<group;j++){
+            const n=digit(base58Digits,value.charCodeAt(at++));
+            if(n<0)fail("Invalid Base58 digit");
+            carry=carry*58+n;
+        }
+        const factor=group===B58_STEP?B58_RADIX:58**group;
+        for(let i=0;i<used;i++){
+            // Dividing by a power of two is exact, so no modulo is needed.
+            const total=limbs[i]*factor+carry,high=Math.floor(total/65536);
+            limbs[i]=total-high*65536;
+            carry=high;
+        }
+        while(carry>0){const high=Math.floor(carry/65536);limbs[used++]=carry-high*65536;carry=high;}
+        group=B58_STEP;
+    }
+    const magnitude=used?2*used-(limbs[used-1]<256?1:0):0;
+    const size=zeros+magnitude;
+    if(size>maxBytes)fail("Base58 exceeds byte bound");
+    const out=new Uint8Array(size);
+    for(let i=0,to=size-1;to>=zeros;i++){
+        out[to--]=limbs[i]&255;
+        if(to>=zeros)out[to--]=limbs[i]>>>8;
+    }
+    return out;
+}
+function toBase58(bytes,start,end){
+    let zeros=start;
+    while(zeros<end&&bytes[zeros]===0)zeros++;
+    const count=end-zeros;
+    // Big-endian 16-bit limbs of the magnitude, divided in place.
+    const limbs=new Uint16Array((count+1)>>>1);
+    let from=zeros;
+    if(count&1)limbs[0]=bytes[from++];
+    for(let i=count&1;i<limbs.length;i++,from+=2)limbs[i]=(bytes[from]<<8)|bytes[from+1];
+    const chunks=[];
+    let first=0;
+    while(first<limbs.length){
+        let remainder=0;
+        for(let i=first;i<limbs.length;i++){
+            // Estimate the quotient with one multiplication, then correct it:
+            // the estimate is never off by more than one.
+            const total=remainder*65536+limbs[i];
+            let quotient=Math.floor(total*B58_INVERSE);
+            remainder=total-quotient*B58_RADIX;
+            if(remainder<0){quotient--;remainder+=B58_RADIX;}
+            else if(remainder>=B58_RADIX){quotient++;remainder-=B58_RADIX;}
+            limbs[i]=quotient;
+        }
+        while(first<limbs.length&&limbs[first]===0)first++;
+        let part="";
+        // The most significant group carries no leading zero digits.
+        const last=first===limbs.length;
+        for(let i=0;i<B58_STEP&&!(last&&remainder===0);i++){
+            part=BASE58[remainder%58]+part;
+            remainder=Math.floor(remainder/58);
+        }
+        chunks.push(part);
+    }
+    return "1".repeat(zeros-start)+chunks.reverse().join("");
+}
 function readHex(bytes,start,end){
     const chunks=[];
     for(let at=start;at<end;){
@@ -100,17 +182,41 @@ function readBase64(bytes,start,end,alphabet,padded){
     return chunks.join("");
 }
 
+// Base58 has no native typed-array method and its decoded size is only known
+// after conversion, so it converts once into private storage. A failed
+// write therefore still leaves the caller's range untouched.
+function base58Codec(maxBytes){
+    const encode=value=>fromBase58(value,maxBytes);
+    function write(value,bytes,offset=0){
+        const out=fromBase58(value,maxBytes);
+        if(!Number.isSafeInteger(offset)||offset<0||!(bytes instanceof Uint8Array)||offset>bytes.length-out.length)
+            fail("Text codec destination is too small");
+        bytes.set(out,offset);
+        return offset+out.length;
+    }
+    function readRange(bytes,offset=0,end=bytes.length){
+        range(bytes,offset,end,maxBytes);
+        return toBase58(bytes,offset,end);
+    }
+    return Object.freeze({maxSize:maxBytes,getSizeFromValue:value=>fromBase58(value,maxBytes).length,encode,write,
+        read(bytes,offset=0){return [readRange(bytes,offset),bytes.length];},
+        decode(bytes,offset=0){return readRange(bytes,offset);},readRange});
+}
+
 /**
  * Canonical byte/text conversion with identical validation across engines.
  * String-to-byte writes validate first and fill the caller's range directly.
  * Native methods are optional per operation; they never define input policy.
  */
 function createArtemisTextCodec(format,options={}){
-    if(!["hex","base64","base64url"].includes(format))fail("Unsupported text codec");
-    const {maxBytes=MAX_BYTES,backend="auto",padding=format==="base64"?"required":"omitted",oddHex="reject"}=options;
-    if(!Number.isSafeInteger(maxBytes)||maxBytes<0||maxBytes>MAX_BYTES)fail("Invalid text codec byte limit");
+    if(!["hex","base64","base64url","base58"].includes(format))fail("Unsupported text codec");
+    const ceiling=format==="base58"?MAX_BASE58_BYTES:MAX_BYTES;
+    const {maxBytes=ceiling,backend="auto",padding=format==="base64"?"required":"omitted",oddHex="reject"}=options;
+    if(!Number.isSafeInteger(maxBytes)||maxBytes<0||maxBytes>ceiling)fail("Invalid text codec byte limit");
     if(!["auto","portable"].includes(backend)||!["required","omitted"].includes(padding)||!["reject","low-nibble"].includes(oddHex))fail("Invalid text codec policy");
-    if((format==="hex"&&options.padding!==undefined)||(format!=="hex"&&options.oddHex!==undefined))fail("Text codec option does not apply to format");
+    if((format==="hex"&&options.padding!==undefined)||(format!=="hex"&&options.oddHex!==undefined)||
+        (format==="base58"&&options.padding!==undefined))fail("Text codec option does not apply to format");
+    if(format==="base58")return base58Codec(maxBytes);
     const hex=format==="hex",url=format==="base64url",padded=padding==="required";
     const table=url?urlDigits:base64Digits,alphabet=url?BASE64URL:BASE64;
     const inspect=hex?value=>inspectHex(value,maxBytes,oddHex==="low-nibble"):value=>inspectBase64(value,maxBytes,table,padded);

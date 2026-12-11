@@ -128,3 +128,27 @@ test('actual Kit composes the independent text codec and matches canonical input
     assert.throws(()=>createArtemisTextCodec('base64').encode('Zh=='));
     assert.throws(()=>createArtemisTextCodec('hex').encode('abc'));
 });
+
+import { getBase58Codec } from '@solana/kit';
+
+test('actual Kit Base58 agrees with the independent codec for keys, signatures and transactions', () => {
+    const upstream=getBase58Codec(),independent=createArtemisTextCodec('base58');
+    const wrapped=addCodecSizePrefix(independent,getU32Codec()),reference=addCodecSizePrefix(upstream,getU32Codec());
+    let state=0x58c0dec5;
+    const next=()=>{state=(Math.imul(state,1664525)+1013904223)>>>0;return state>>>24;};
+    for(const length of [...Array.from({length:97},(_,i)=>i),128,255,256,1232,4096]) {
+        for(let round=0;round<(length>256?2:8);round++) {
+            const bytes=Uint8Array.from({length},()=>next()<40?0:next());
+            const text=upstream.decode(bytes);
+            assert.equal(independent.decode(bytes),text);
+            assert.deepEqual(independent.encode(text),Uint8Array.from(upstream.encode(text)));
+            assert.deepEqual(wrapped.encode(text),Uint8Array.from(reference.encode(text)));
+            assert.equal(wrapped.decode(reference.encode(text)),text);
+        }
+    }
+    assert.equal(independent.decode(independent.encode(account)),account);
+    for(const invalid of ['0','O','I','l','3 3']) {
+        assert.throws(()=>upstream.encode(invalid));
+        assert.throws(()=>independent.encode(invalid));
+    }
+});

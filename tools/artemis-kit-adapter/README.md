@@ -279,6 +279,31 @@ This targets [Kit issue #1150](https://github.com/anza-xyz/kit/issues/1150) with
 
 A second Node 22.16.0 check used the exact committed text implementation blob bab392ba98d428740e55bd7248b1699beb7127a9 and compared 10,000 deterministic nonzero-offset byte views across all three formats against Node's byte conversion reference, including caller-owned destination writes. A simulated capability dispatch check verified validation precedes native delegation, that the native option fields are correct, and that portable/direct writes do not call the native allocation method. Both passed locally; actual native methods were absent on the local runtime and that test was skipped. The checked-in runtime fixture adds the explicit required-native gate; CI runs Node 22 and 26, with native methods mandatory in the latter job. The pinned Kit consumer and runtime fixture also exercise canonical hex/Base64 vectors and actual size-prefix composition, not equivalence on invalid inputs. Current CI qualification remains pending.
 
+### Base58 of any bounded length
+
+The same /text entry point accepts 'base58' for values the fixed 32-byte /address codec does not cover: 64-byte signatures and whole Base58 transactions.
+
+```ts
+const base58 = createArtemisTextCodec('base58', { maxBytes: 64 });
+const signature = base58.decode(compiled.signatureBytes.subarray(0, 64));
+const bytes = base58.encode(signature);
+```
+
+Conversion uses no bigint. Text to bytes folds six digits at a time into 16-bit limbs, and bytes to text divides the limbs by 58^6, so every intermediate stays an exact double. Radix conversion is quadratic, so the byte limit defaults to and cannot exceed 4096, one maximum V1 transaction. Every string over the alphabet is accepted and maps to exactly one byte array; anything else, including whitespace, is rejected before a caller's destination is touched. Unlike the other formats, a write converts into private storage first because the decoded size is only known after conversion.
+
+The local contract compares 20,000 deterministic values, every length through 300 bytes and full 4096-byte extremes against a separate bigint reference. The pinned Kit 8.6.0 script compares both directions with Kit's getBase58Codec for every length through 96 bytes and at 128, 255, 256, 1232 and 4096 bytes, and composes the codec under Kit's size prefix. The earlier pinned-blob and native-method notes above predate this format and do not cover it.
+
+One run of `ARTEMIS_BENCHMARK=1 bash tools/artemis-kit-adapter/verify.sh` on Node 22.16.0 (Intel Core i9-13900K, Windows, median of seven samples, microseconds per operation):
+
+| Value | Bytes to text: Artemis | Kit 8.6.0 | Text to bytes: Artemis | Kit 8.6.0 |
+| --- | ---: | ---: | ---: | ---: |
+| Key, 32 bytes | 0.90 | 7.06 | 0.24 | 8.91 |
+| Signature, 64 bytes | 2.73 | 23.87 | 1.40 | 28.48 |
+| Legacy transaction, 1232 bytes | 545 | 4252 | 282 | 4011 |
+| V1 transaction, 4096 bytes | 4706 | 42245 | 2546 | 36493 |
+
+This is a single machine and a single run, not a release claim. Other engines, mobile runtimes and Kit's error codes for invalid input are not qualified.
+
 ## Dependent lengths and discriminated wire layouts
 
 Compile a dependent array or byte field by adding countFrom to its bounded maxLength schema. The count must be a preceding direct unsigned scalar (u8, u16, u32 or shortU16) in the same struct. No duplicate prefix is emitted and no user resolver callback or per-record dependency context is needed. Forward, missing, signed, nested-scope and conflicting fixed-count references fail at compilation. Counts are validated against the field cap, actual value length, read window and aggregate item budget.

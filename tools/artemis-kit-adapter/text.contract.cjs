@@ -87,3 +87,60 @@ function contracts(api){
 test("canonical text codecs, exhaustive byte pairs, randomized oracles and atomic invalid writes",()=>{
     assert.deepEqual(contracts(api),{exhaustivePairs:65536,randomized:10000,canonicalRejection:true,rangeIsolation:true});
 });
+
+test("Base58 of any bounded length matches a bigint reference and leaves a destination untouched on failure",()=>{
+    const {createArtemisTextCodec:create}=api;
+    const codec=create("base58");
+    // Written out separately from the implementation's alphabet constant.
+    const digits="123456789"+"ABCDEFGH"+"JKLMN"+"PQRSTUVWXYZ"+"abcdefghijk"+"mnopqrstuvwxyz";
+    assert.equal(digits.length,58);
+    function reference(bytes){
+        let zeros=0;while(zeros<bytes.length&&bytes[zeros]===0)zeros++;
+        let n=0n;for(const b of bytes)n=n*256n+BigInt(b);
+        let out="";while(n>0n){out=digits[Number(n%58n)]+out;n/=58n;}
+        return "1".repeat(zeros)+out;
+    }
+    for(const [text,expected] of [["Hello World!","2NEpo7TZRRrLZSi2U"],["","" ],["\0\0a","112g"]])
+        assert.equal(codec.decode(Uint8Array.from(text,c=>c.charCodeAt(0))),expected);
+    assert.equal(codec.decode(new Uint8Array(32)),"1".repeat(32));
+    assert.equal(codec.decode(new Uint8Array(64).fill(255)).length,88);
+    let state=0x5eed58;
+    const next=()=>{state=(Math.imul(state,1664525)+1013904223)>>>0;return state>>>24;};
+    // Every length through 300 covers each partial digit group and limb parity.
+    for(let i=0;i<20000;i++){
+        const length=i<=300?i:next()%130;
+        const bytes=Uint8Array.from({length},()=>next()<48?0:next());
+        const text=reference(bytes);
+        assert.equal(codec.decode(bytes),text);
+        assert.deepEqual(codec.encode(text),bytes);
+        if(i%16===0){
+            assert.equal(codec.getSizeFromValue(text),length);
+            const out=new Uint8Array(length+2).fill(17);
+            assert.equal(codec.write(text,out,1),length+1);
+            assert.deepEqual(out.subarray(1,-1),bytes);
+            assert.equal(out[0]+out[length+1],34);
+        }
+    }
+    for(const fill of [0,1,255]){
+        const full=new Uint8Array(4096).fill(fill);
+        assert.equal(codec.decode(full),reference(full));
+        assert.deepEqual(codec.encode(reference(full)),full);
+    }
+    const window=Uint8Array.of(9,0,0,7,200,9);
+    assert.equal(codec.readRange(window,1,5),reference(window.subarray(1,5)));
+    for(const invalid of ["0","O","I","l","3 3","3\n","\u00e91","+","1".repeat(4097),reference(new Uint8Array(4097).fill(1))])
+        assert.throws(()=>codec.encode(invalid),RangeError);
+    assert.throws(()=>codec.encode(7),RangeError);
+    const signature=create("base58",{maxBytes:64});
+    assert.equal(signature.encode(reference(new Uint8Array(64).fill(255))).length,64);
+    assert.throws(()=>signature.encode(reference(new Uint8Array(65).fill(255))),RangeError);
+    assert.throws(()=>signature.encode("1".repeat(65)),RangeError);
+    assert.throws(()=>signature.decode(new Uint8Array(65)),RangeError);
+    const destination=new Uint8Array(8).fill(93);
+    assert.throws(()=>codec.write("2NEpo7TZRRrLZSi2U",destination,0),RangeError);
+    assert.throws(()=>codec.write("2NEp0",destination,0),RangeError);
+    assert.ok(destination.every(x=>x===93));
+    assert.throws(()=>create("base58",{maxBytes:4097}),RangeError);
+    assert.throws(()=>create("base58",{padding:"omitted"}),RangeError);
+    assert.throws(()=>create("base58",{oddHex:"reject"}),RangeError);
+});
