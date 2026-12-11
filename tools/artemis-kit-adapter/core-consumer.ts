@@ -61,3 +61,13 @@ import { inspectArtemisV1Transaction } from "@selenus/artemis-core/v1";
 const inspectedV1 = inspectArtemisV1Transaction(prepareArtemisV1(input).materialize(key).transactionBytes);
 const inspectedFee: bigint | undefined = inspectedV1.config.priorityFeeLamports;
 void [inspectedFee,inspectedV1.getAccount(0),inspectedV1.getSignature(0),inspectedV1.hasSignature(0)];
+
+import { createArtemisV1CapabilityReader, ARTEMIS_V1_FEATURES } from "@selenus/artemis-core/v1";
+const capabilityReader=createArtemisV1CapabilityReader(transport,createArtemisTextCodec("base64",{maxBytes:9}).encode,{genesisHash:"configured-genesis",sourceId:"trusted-route"});
+async function capabilityTypeFixture() {
+    const snapshot=await capabilityReader.refresh({minContextSlot:1n});
+    const decision=snapshot.policyAt({genesisHash:"configured-genesis",sourceId:"trusted-route",slot:snapshot.observedSlot});
+    if(decision.supported) { const count:number=decision.limits.maxAccounts;void count; }
+    else { const unavailable:null=decision.limits;void unavailable; }
+}
+void [capabilityTypeFixture,ARTEMIS_V1_FEATURES];

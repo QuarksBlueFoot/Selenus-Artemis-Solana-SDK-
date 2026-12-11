@@ -12,7 +12,7 @@ const coreModules = [
     ["binary", "binary-core", "module.exports = { compileArtemisLayout, asArtemisCodec };"],
     ["address", "address-core", "module.exports = { decodeArtemisAddress, encodeArtemisAddress };"],
     ["legacy", "legacy-core", "module.exports = { LEGACY_WIRE_LIMITS, prepareArtemisLegacy, compileArtemisLegacy };"],
-    ["v1", "v1-core", "module.exports = { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget, inspectArtemisV1Transaction };"],
+    ["v1", "v1-core", "module.exports = { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget, inspectArtemisV1Transaction, ARTEMIS_V1_FEATURES, createArtemisV1CapabilityReader };"],
     ["rpc", "kit-rpc-core", "module.exports = { createArtemisRpcTransport, createArtemisKitRpcTransport, ArtemisKitRpcProtocolError, createArtemisFetchRpcHost, ArtemisRpcHttpError };"],
     ["json", "rpc-json", "module.exports = { parseArtemisRpcJson, stringifyArtemisRpcJson, artemisRpcJsonCodec };"]
 ];

@@ -18,6 +18,7 @@ node --test advanced/artemis-react-native/tests/kit.contract.cjs \
   tools/artemis-kit-adapter/v1-prepared.contract.cjs \
   tools/artemis-kit-adapter/v1-budget.contract.cjs \
   tools/artemis-kit-adapter/v1-inspect.contract.cjs \
+  tools/artemis-kit-adapter/v1-capability.contract.cjs \
   tools/artemis-kit-adapter/address.contract.cjs \
   tools/artemis-kit-adapter/legacy.contract.cjs \
   tools/artemis-kit-adapter/core-isolation.contract.cjs \

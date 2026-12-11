@@ -1,6 +1,6 @@
 "use strict";
 
-const { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget, inspectArtemisV1Transaction } = (function createV1Compiler() {
+const { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget, inspectArtemisV1Transaction, ARTEMIS_V1_FEATURES, createArtemisV1CapabilityReader } = (function createV1Compiler() {
     const CURRENT_V1_LIMITS = Object.freeze({maxTransactionSize:4096,maxSignatures:12,maxAccounts:64,maxInstructions:64});
     const hex = Array.from({length:256},(_,i)=>i.toString(16).padStart(2,"0"));
     const budgetProgram = "0306466fe5211732ffecadba72c39be7bc8ce5bbc5f7126b2c439b3a40000000";
@@ -345,7 +345,105 @@ const { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1,
             validateResourceConfig(){budget(config,instructionCount);}
         });
     }
-    return {CURRENT_V1_LIMITS,measureArtemisV1,compileArtemisV1,prepareArtemisV1,prepareArtemisV1WithBudget,inspectArtemisV1Transaction};
+    // Pin the released Agave 4.5.0 identity, not the replaced RC gate.
+    // The 128-account gate is separately recognized in the current source.
+    const ARTEMIS_V1_FEATURES = Object.freeze({
+        v1:"txv1aq4pp281K9um3tnPgkfX8UqtFT6wcVW3hNezGLL",
+        accounts96:"28mfE1G1NQXsPZCEFSUe2YdX35v3ZVSKvqZBKQfq7HFp",
+        accounts128:"u1288hz6VPRfZtyvENv3Y6vt9pZFVViPMkoouSB5Hkm"
+    });
+    const featureOwner="Feature111111111111111111111111111111111111";
+    const featureNames=Object.freeze(Object.keys(ARTEMIS_V1_FEATURES));
+    const featureAddresses=Object.freeze(featureNames.map(name=>ARTEMIS_V1_FEATURES[name]));
+    function slot(value,name) {
+        if(typeof value==="number"&&Number.isSafeInteger(value)&&value>=0)value=BigInt(value);
+        if(typeof value!=="bigint"||value<0n||value>0xffffffffffffffffn)fail("Invalid "+name);
+        return value;
+    }
+    function scopeText(value,name){
+        if(typeof value!=="string"||!value.length||value.length>256||value.trim()!==value)
+            fail("Invalid "+name);
+        return value;
+    }
+    function activation(account,decodeBase64){
+        if(account===null)return null;
+        if(!account||account.owner!==featureOwner||account.executable!==false||
+            !Array.isArray(account.data)||account.data.length!==2||account.data[1]!=="base64"||
+            typeof account.data[0]!=="string"||account.data[0].length!==12)
+            fail("Invalid feature account response");
+        // A nine-byte data slice is enough for both None and Some(u64).
+        const raw=bytes(decodeBase64(account.data[0]),9,"feature account data",true);
+        if(raw[0]===0)return null;
+        if(raw[0]!==1)fail("Invalid feature activation tag");
+        return new DataView(raw.buffer,raw.byteOffset,raw.byteLength).getBigUint64(1,true);
+    }
+    /**
+     * Read feature evidence from one caller-trusted RPC route. Each refresh
+     * obtains the recognized gates from one finalized bank, not three
+     * independently timed account reads. No dates or feature-set numbers
+     * can enable a feature. The caller supplies the current target slot
+     * from the same route when resolving an immutable snapshot.
+     */
+    function createArtemisV1CapabilityReader(transport,decodeBase64,options){
+        if(typeof transport!=="function"||typeof decodeBase64!=="function")
+            throw new TypeError("RPC transport and bounded Base64 decoder required");
+        const genesisHash=scopeText(options.genesisHash,"expected genesis hash");
+        const sourceId=scopeText(options.sourceId,"RPC source identity");
+        const maxSlotAge=slot(options.maxSlotAge??512n,"maximum slot age");
+        if(maxSlotAge>100000n)fail("Maximum slot age exceeds policy bound");
+        let sequence=0,latestSlot=-1n;
+        async function call(method,params,signal){
+            if(signal?.aborted)throw signal.reason??new Error("Capability read aborted");
+            if(sequence===Number.MAX_SAFE_INTEGER)fail("Capability request sequence exhausted");
+            const id="artemis-v1-capability-"+(++sequence);
+            const result=await transport({payload:{jsonrpc:"2.0",id,method,params},signal});
+            if(signal?.aborted)throw signal.reason??new Error("Capability read aborted");
+            if(!result||result.jsonrpc!=="2.0"||result.id!==id||
+                !Object.prototype.hasOwnProperty.call(result,"result")||
+                Object.prototype.hasOwnProperty.call(result,"error"))fail("Capability RPC failed or returned an invalid envelope");
+            return result.result;
+        }
+        return Object.freeze({
+            async refresh({minContextSlot=0n,signal}={}){
+                const floor=slot(minContextSlot,"minimum context slot");
+                // RPC integers must stay exact even when the consumer uses a
+                // number-only upstream request transformer.
+                if(floor>BigInt(Number.MAX_SAFE_INTEGER))fail("Minimum context slot exceeds exact RPC request range");
+                if(await call("getGenesisHash",[],signal)!==genesisHash)fail("Unexpected RPC genesis hash");
+                const response=await call("getMultipleAccounts",[featureAddresses,{
+                    commitment:"finalized",encoding:"base64",dataSlice:{offset:0,length:9},
+                    minContextSlot:Number(floor)
+                }],signal);
+                if(!response||!response.context||!Array.isArray(response.value)||response.value.length!==featureAddresses.length)
+                    fail("Invalid feature account batch");
+                const observedSlot=slot(response.context.slot,"feature context slot");
+                if(observedSlot<floor||observedSlot<latestSlot)fail("Feature snapshot regressed below required slot");
+                const activatedAt={};
+                for(let i=0;i<featureNames.length;i++)activatedAt[featureNames[i]]=activation(response.value[i],decodeBase64);
+                Object.freeze(activatedAt);
+                const active=name=>activatedAt[name]!==null&&activatedAt[name]<=observedSlot;
+                const base=active("v1"),a96=active("accounts96"),a128=active("accounts128");
+                if((a96&&!base)||(a128&&(!a96||activatedAt.accounts128<=activatedAt.accounts96)))
+                    fail("Inconsistent V1 feature activation order");
+                // The draft 8192-byte upgrade has no recognized gate yet.
+                // Never infer it from the number of active account locks.
+                const limits=base?Object.freeze({...CURRENT_V1_LIMITS,maxAccounts:a128?128:a96?96:64}):null;
+                latestSlot=observedSlot;
+                return Object.freeze({
+                    sourceId,genesisHash,observedSlot,activatedAt,
+                    policyAt(target){
+                        if(!target||target.sourceId!==sourceId||target.genesisHash!==genesisHash)
+                            fail("Capability target does not match observed RPC route");
+                        const targetSlot=slot(target.slot,"target slot");
+                        if(targetSlot<observedSlot||targetSlot-observedSlot>maxSlotAge||
+                            observedSlot<latestSlot)fail("Capability snapshot is stale or ahead of target");
+                        return Object.freeze({supported:base,limits,observedSlot,targetSlot});
+                    }
+                });
+            }
+        });
+    }
+    return {CURRENT_V1_LIMITS,measureArtemisV1,compileArtemisV1,prepareArtemisV1,prepareArtemisV1WithBudget,inspectArtemisV1Transaction,ARTEMIS_V1_FEATURES,createArtemisV1CapabilityReader};
 })();
 
-module.exports = { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget, inspectArtemisV1Transaction };
+module.exports = { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget, inspectArtemisV1Transaction, ARTEMIS_V1_FEATURES, createArtemisV1CapabilityReader };

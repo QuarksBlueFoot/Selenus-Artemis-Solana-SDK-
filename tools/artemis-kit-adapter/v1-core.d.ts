@@ -113,3 +113,43 @@ export interface ArtemisV1Inspection {
  * Accessors return owned byte copies. This is not signature verification or full runtime sanitization.
  */
 export function inspectArtemisV1Transaction(input: Uint8Array, limits?: ArtemisV1Limits): ArtemisV1Inspection;
+
+/** Known feature account IDs, not a claim of cluster activation. */
+export const ARTEMIS_V1_FEATURES: Readonly<{v1:string;accounts96:string;accounts128:string}>;
+export interface ArtemisV1CapabilityScope {
+    /** Expected cluster genesis hash, independently configured by the caller. */
+    readonly genesisHash: string;
+    /** Stable identity of one trusted RPC route. */
+    readonly sourceId: string;
+    /** Maximum age in slots at policy resolution; default 512. */
+    readonly maxSlotAge?: bigint | number;
+}
+export interface ArtemisV1CapabilityTarget {
+    readonly genesisHash: string;
+    readonly sourceId: string;
+    /** Current target-bank slot observed through the same trusted route. */
+    readonly slot: bigint | number;
+}
+export type ArtemisV1PolicyDecision =
+    | Readonly<{supported:true;limits:Readonly<ArtemisV1Limits>;observedSlot:bigint;targetSlot:bigint}>
+    | Readonly<{supported:false;limits:null;observedSlot:bigint;targetSlot:bigint}>;
+export interface ArtemisV1CapabilitySnapshot {
+    readonly genesisHash: string;
+    readonly sourceId: string;
+    readonly observedSlot: bigint;
+    readonly activatedAt: Readonly<{v1:bigint|null;accounts96:bigint|null;accounts128:bigint|null}>;
+    /** Reject stale, superseded, earlier-bank or cross-route evidence. */
+    policyAt(target: ArtemisV1CapabilityTarget): ArtemisV1PolicyDecision;
+}
+export interface ArtemisV1CapabilityReader {
+    refresh(options?: {minContextSlot?: bigint | number; signal?: AbortSignal}): Promise<ArtemisV1CapabilitySnapshot>;
+}
+/** Read recognized feature accounts from one finalized RPC bank; check the
+ * expected genesis hash. The supplied host and target slot must be trusted.
+ * Does not attest bank state or negotiate wallet/relay limits.
+ */
+export function createArtemisV1CapabilityReader(
+    transport: (config: Readonly<{payload:unknown;signal?:AbortSignal}>) => Promise<unknown>,
+    decodeBase64: (value:string) => Uint8Array,
+    options: ArtemisV1CapabilityScope
+): ArtemisV1CapabilityReader;

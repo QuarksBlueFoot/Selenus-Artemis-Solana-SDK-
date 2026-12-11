@@ -10,7 +10,7 @@ This private development package is the upstream-neutral boundary. It has no dec
 | /binary | Compiled bounded binary layouts, dependent lengths, tagged unions, canonical collections, required sentinels and projected fields |
 | /address | Canonical 32-byte Base58 address/lifetime codec |
 | /legacy | Prepared legacy/V0 wire compiler, resolved lookup-table selection by wire cost |
-| /v1 | Prepared V1 wire compiler, strict resource migration and indexed wire inspection |
+| /v1 | Prepared V1 wire compiler, strict resource migration, indexed inspection and feature-evidence policy |
 | /json | Lossless, bounded JSON codec |
 | /rpc | Structural single-request RPC transport and optional streaming Fetch host |
 

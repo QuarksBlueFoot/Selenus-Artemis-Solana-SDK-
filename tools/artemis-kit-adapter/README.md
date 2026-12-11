@@ -357,3 +357,22 @@ inspected.validateResourceConfig();
 The [December 2026 account-limit tracker](https://solana.com/upgrades/v1-account-limit) identifies SIMD-0596 (96 accounts) as not activated on any cluster as of the December 11 review, with mainnet activation not before December 14. The [8192-byte proposal](https://solana.com/upgrades/doubling-transaction-sizes) is separate from account-limit increases. Default policy remains 4096 bytes / 64 accounts. Tests exercise explicit 96-account and 128-account / 8192-byte policies, independently reject either exceeded limit, and check an exact 8192-byte packet. Custom limits are test or caller-selected policy, not feature activation or wallet capability negotiation.
 
 Isolated JavaScript tests passed 5,000 deterministic prepared-compiler/inspector comparisons, all 16 resource mask combinations, exact original byte preservation, malformed headers, truncation, duplicate addresses, out-of-range indexes, signature slot boundaries and snapshot mutation isolation. This is not a measured performance claim, full Kit transaction-object compatibility, native wallet integration or live validator qualification. The checked-in Node contract is included in the offline gate.
+
+## Route-bound V1 capability evidence
+
+Use createArtemisV1CapabilityReader with an existing structural Artemis RPC transport, the bounded Base64 encoder from /text, and an independently configured genesis hash and stable trusted route identity. Each refresh checks getGenesisHash and reads the three recognized feature accounts in one finalized getMultipleAccounts call with a nine-byte data slice. Exact slot values are retained as bigint. The caller supplies the current target-bank slot from that same trusted route; an older target, stale or superseded snapshot, mismatched identity, regressing context, malformed feature data or contradictory activation sequence fails closed. The default freshness window is 512 slots and configurable up to 100,000; this is an application evidence-age bound, not an estimate of finality or a guarantee of provider honesty.
+
+```ts
+const reader = createArtemisV1CapabilityReader(
+    transport, createArtemisTextCodec('base64', {maxBytes:9}).encode,
+    {genesisHash, sourceId: 'primary-rpc'}
+);
+const evidence = await reader.refresh({minContextSlot});
+const decision = evidence.policyAt({genesisHash, sourceId:'primary-rpc', slot:targetSlot});
+if (!decision.supported) throw new Error('V1 not observed active');
+const prepared = prepareArtemisV1({feePayer, instructions, limits:decision.limits});
+```
+
+The final [Agave v4.5.0 feature-set source](https://github.com/anza-xyz/agave/blob/889c59a6add6f8f9ee10aa604d8efd93cd788353/feature-set/src/lib.rs) uses 28mfE1G1NQXsPZCEFSUe2YdX35v3ZVSKvqZBKQfq7HFp for SIMD-0596, replacing the 8ZVMrzG6pPBREHMbHNyrErKJsXA7b1vg9e1iycSooCeY ID in [4.5.0-rc.1](https://github.com/anza-xyz/agave/blob/a114a93bab6db80ac7964ee8c73af5859f0d26aa/feature-set/src/lib.rs). The reader intentionally does not recognize the superseded RC address. The [December 11 Agave source](https://github.com/anza-xyz/agave/blob/d28a8926051df8c764724a2455ec4feb97c678e2/feature-set/src/lib.rs) also identifies the 128-account gate. The [feature state interface](https://github.com/anza-xyz/solana-sdk/blob/8f35636d7459dc5f221a03963c21fdbe33138c4e/feature-gate-interface/src/state.rs) specifies the owner check and nine-byte allocation. The resolver never assumes a scheduled date activates a feature, never uses a validator version as an active-feature bitmap, and leaves the unsigned transaction byte cap at 4096 even when both account gates are observed. SIMD-0742 has no assigned gate yet. Explicit offline compiler/inspector policies are unchanged.
+
+The isolated contract exercised actual Artemis text, lossless JSON and RPC transport code with a fixture host, including 2,000 randomized activation combinations, exact u64 context, stale and cross-route rejection, malformed owner/data/tag, context-floor and regression rejection, contradictory gates, pending/future activations, and a resolved 96-account compile/inspect round trip. It does not prove live bank state, RPC honesty, wallet or relay capacity, signature validity, or full native/upstream compatibility. A caller must re-resolve evidence before use and separately check its signing and delivery path; prepared wire objects do not automatically expire.
