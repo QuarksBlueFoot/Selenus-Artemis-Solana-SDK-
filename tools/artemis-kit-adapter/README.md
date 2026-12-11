@@ -341,3 +341,19 @@ Isolated JavaScript qualification passed 10,000 independent numeric map vectors,
 Collection schedules and sentinel staging are activated by the visited value during preflight, rather than by all possible schema branches. An absent option or an unselected sentinel variant does not allocate a staging region. The instrumented constructor contract observed no staging allocation for a scalar or map variant, one exact-size staging allocation for a selected sentinel write, and one output allocation for owned sentinel encoding. This is allocation-event coverage, not heap or latency measurement.
 
 The existing integer, compact-u16, fixed-layout, dependent and collection contracts passed again against the revised implementation in the isolated JavaScript runtime. Unicode reference checks in that environment used a test-only UTF-8 adapter, not the platform TextEncoder/TextDecoder. The expanded declaration fixture (hash 48eaa27b4e7a3e086ece1e64673b0ca8d6196e3f) passed strict local TypeScript 5.8.3 checking, including nested map/set/union types and expected negative cases. GitHub Actions is not required for this local evidence; full offline package and pinned upstream qualification remain outstanding.
+
+## Indexed V1 transaction inspection
+
+The independent /v1 export inspectArtemisV1Transaction accepts a complete V1 transaction, including its trailing signature slots. It bounds the input before copying, retains one private wire snapshot and indexes the split instruction headers/payloads with a compact offset array. It checks exact framing, header counts, unique static addresses, known config mask, program and account indexes, and the selected size/count policy. It preserves the exact signed message bytes, never recompiles them. Account, instruction, lifetime and signature accessors return owned copies only when requested. Nonzero signature slots are presence indicators, not verification. Resource fields preserve the full u64 fee and absent-versus-zero distinction; structurally readable failed transactions can be inspected, with validateResourceConfig explicitly checking compiler resource rules. No account state, signature validity, lifetime, runtime sanitization or delivery is attested.
+
+```ts
+import { inspectArtemisV1Transaction, CURRENT_V1_LIMITS } from '@selenus/artemis-core/v1';
+const inspected = inspectArtemisV1Transaction(rawTransaction);
+const fee = inspected.config.priorityFeeLamports;
+const first = inspected.getInstruction(0);
+inspected.validateResourceConfig();
+```
+
+The [December 2026 account-limit tracker](https://solana.com/upgrades/v1-account-limit) identifies SIMD-0596 (96 accounts) as not activated on any cluster as of the December 11 review, with mainnet activation not before December 14. The [8192-byte proposal](https://solana.com/upgrades/doubling-transaction-sizes) is separate from account-limit increases. Default policy remains 4096 bytes / 64 accounts. Tests exercise explicit 96-account and 128-account / 8192-byte policies, independently reject either exceeded limit, and check an exact 8192-byte packet. Custom limits are test or caller-selected policy, not feature activation or wallet capability negotiation.
+
+Isolated JavaScript tests passed 5,000 deterministic prepared-compiler/inspector comparisons, all 16 resource mask combinations, exact original byte preservation, malformed headers, truncation, duplicate addresses, out-of-range indexes, signature slot boundaries and snapshot mutation isolation. This is not a measured performance claim, full Kit transaction-object compatibility, native wallet integration or live validator qualification. The checked-in Node contract is included in the offline gate.

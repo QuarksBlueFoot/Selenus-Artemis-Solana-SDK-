@@ -197,6 +197,10 @@ The peer-free /text surface implements bounded Base64, Base64url and hex with a 
 
 The same surface adds bounded Base58 for signatures and whole transactions (at most 4096 bytes) without bigint. A 20,000-value bigint reference comparison passed locally, and both directions matched Kit 8.6.0's getBase58Codec for every length through 96 bytes and at transaction sizes. Base10, arbitrary-alphabet and UTF-8 string codecs, other engines and upstream error parity remain open.
 
+## V1 wire inspection and future policy
+
+The standalone /v1 inspector retains exact message/signature framing and exposes owned account, instruction, resource and signature-slot accessors without reconstructing a message. Isolated 5,000 prepared-wire comparisons and malformed framing tests passed. Explicit 96-account and 128-account/8192-byte policies are tested independently; the active default remains 64/4096. As of December 11, 2026, [SIMD-0596](https://solana.com/upgrades/v1-account-limit) is not activated and [SIMD-0742](https://solana.com/upgrades/doubling-transaction-sizes) is unscheduled. Signature verification, current cluster capability detection, native and upstream transaction-object parity remain separate gates.
+
 ## Declared upstream dependency reachability
 
 The [pinned graph audit](../tools/artemis-kit-adapter/dependency-audit.cjs) records the 43 reachable Solana source manifests at Kit 8.6.0 (including the umbrella package). It distinguishes declared source edges from installed and bundled dependencies. The peer-free staged Artemis Core currently covers address, legacy/V0 and V1 wire preparation, lossless JSON and a structural HTTP transport. Actual upstream graph reductions are not claimed; public compatibility and resolved graph measurements are still required.

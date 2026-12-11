@@ -6,11 +6,11 @@ This private development package is the upstream-neutral boundary. It has no dec
 
 | Export | Responsibility |
 | --- | --- |
-| /text | Bounded canonical Base64, Base64url and hex with optional native acceleration |
+| /text | Bounded canonical Base58, Base64, Base64url and hex with optional native acceleration for supported formats |
 | /binary | Compiled bounded binary layouts, dependent lengths, tagged unions, canonical collections, required sentinels and projected fields |
 | /address | Canonical 32-byte Base58 address/lifetime codec |
 | /legacy | Prepared legacy/V0 wire compiler, resolved lookup-table selection by wire cost |
-| /v1 | Prepared V1 wire compiler and strict resource migration |
+| /v1 | Prepared V1 wire compiler, strict resource migration and indexed wire inspection |
 | /json | Lossless, bounded JSON codec |
 | /rpc | Structural single-request RPC transport and optional streaming Fetch host |
 

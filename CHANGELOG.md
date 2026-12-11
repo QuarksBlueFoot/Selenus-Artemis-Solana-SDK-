@@ -6,6 +6,8 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Add independent V1 transaction inspection with a private wire snapshot, compact instruction offset index, exact framing and explicit policy bounds. Preserve original signed bytes and full-width resource values; qualify 96-account and 8192-byte future-policy fixtures without changing active defaults.
+
 - Add a bounded Base58 format to the standalone text codec for signatures and whole transactions, converting through 16-bit limbs without bigint. Compare it with a bigint reference locally and with Kit 8.6.0's Base58 codec in the pinned script, and add an opt-in benchmark.
 
 - Add bounded canonical map/set layouts and required sentinel arrays to the compiled binary engine. Prepare sorted entry schedules once per encode, preserve owned collection keys, and validate nested sentinel collisions before exposing caller-owned writes. Cover independent collection wire and boundary fixtures.

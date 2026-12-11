@@ -1,6 +1,6 @@
 "use strict";
 
-const { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget } = (function createV1Compiler() {
+const { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget, inspectArtemisV1Transaction } = (function createV1Compiler() {
     const CURRENT_V1_LIMITS = Object.freeze({maxTransactionSize:4096,maxSignatures:12,maxAccounts:64,maxInstructions:64});
     const hex = Array.from({length:256},(_,i)=>i.toString(16).padStart(2,"0"));
     const budgetProgram = "0306466fe5211732ffecadba72c39be7bc8ce5bbc5f7126b2c439b3a40000000";
@@ -266,7 +266,86 @@ const { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1,
             materialize(recentBlockhash,overrides={}){return plan.materialize(recentBlockhash,resolveConfig(overrides));}
         });
     }
-    return {CURRENT_V1_LIMITS,measureArtemisV1,compileArtemisV1,prepareArtemisV1,prepareArtemisV1WithBudget};
+    /**
+     * Inspect a complete V1 wire transaction without reconstructing its message.
+     * Keep one private snapshot and index the split instruction header/payload
+     * layout. Byte accessors copy only the requested region.
+     */
+    function inspectArtemisV1Transaction(input,limits=CURRENT_V1_LIMITS) {
+        const sizeLimit=uint(limits.maxTransactionSize,106,65535,"transaction limit");
+        const accountLimit=uint(limits.maxAccounts,1,255,"account limit");
+        const signerLimit=uint(limits.maxSignatures,1,255,"signer limit");
+        const instructionLimit=uint(limits.maxInstructions,0,255,"instruction limit");
+        bytes(input,sizeLimit,"V1 transaction");
+        if(input.length<42)fail("Truncated V1 header");
+        const wire=new Uint8Array(input),view=new DataView(wire.buffer);
+        if(wire[0]!==0x81)fail("Expected V1 transaction");
+        const signers=wire[1],readonlySigners=wire[2],readonlyUnsigned=wire[3];
+        const instructionCount=wire[40],accountCount=wire[41];
+        if(signers<1||signers>signerLimit||readonlySigners>=signers||
+            signers+readonlyUnsigned>accountCount||accountCount>accountLimit)
+            fail("Invalid V1 account header or policy");
+        if(instructionCount>instructionLimit)fail("V1 instruction limit exceeded");
+        const mask=view.getUint32(4,true);
+        if((mask&~31)!==0||((mask&3)!==0&&(mask&3)!==3))fail("Invalid V1 config mask");
+        // Signatures occupy the tail; never interpret their bytes as message data.
+        const messageEnd=wire.length-64*signers;
+        let at=42;
+        function take(n){
+            if(n>messageEnd-at)fail("Truncated V1 message");
+            const start=at;at+=n;return start;
+        }
+        const accountStart=take(32*accountCount);
+        const seen=new Set();
+        for(let i=0;i<accountCount;i++){
+            const key=identity(wire.subarray(accountStart+32*i,accountStart+32*(i+1)));
+            if(seen.has(key))fail("Duplicate V1 account");
+            seen.add(key);
+        }
+        const config={};
+        if(mask&3)config.priorityFeeLamports=view.getBigUint64(take(8),true);
+        if(mask&4)config.computeUnitLimit=view.getUint32(take(4),true);
+        if(mask&8)config.loadedAccountsDataSizeLimit=view.getUint32(take(4),true);
+        if(mask&16)config.heapSize=view.getUint32(take(4),true);
+        Object.freeze(config);
+        const headerStart=take(4*instructionCount);
+        // One compact offset index; instruction payload arrays are not decoded
+        // or retained until a consumer explicitly requests them.
+        const offsets=new Uint32Array(instructionCount);
+        for(let i=0;i<instructionCount;i++){
+            const h=headerStart+4*i,program=wire[h],count=wire[h+1],length=view.getUint16(h+2,true);
+            if(program===0||program>=accountCount)fail("Invalid V1 program index");
+            const start=take(count+length);offsets[i]=start;
+            for(let j=0;j<count;j++)if(wire[start+j]>=accountCount)fail("Invalid V1 account index");
+        }
+        if(at!==messageEnd)fail("Unexpected V1 message or signature length");
+        const footprint=Object.freeze({version:1,messageBytes:messageEnd,transactionBytes:wire.length,
+            accounts:accountCount,signatures:signers,instructions:instructionCount});
+        const header=Object.freeze({numRequiredSignatures:signers,numReadonlySigned:readonlySigners,numReadonlyUnsigned:readonlyUnsigned});
+        function accountIndex(index){return uint(index,0,accountCount-1,"account index");}
+        function signatureOffset(index){return messageEnd+64*uint(index,0,signers-1,"signature index");}
+        return Object.freeze({
+            footprint,header,config,
+            getLifetime(){return wire.slice(8,40);},
+            getAccount(index){const start=accountStart+32*accountIndex(index);return wire.slice(start,start+32);},
+            isSigner(index){return accountIndex(index)<signers;},
+            isWritable(index){const i=accountIndex(index);return i<signers?i<signers-readonlySigners:i<accountCount-readonlyUnsigned;},
+            getInstruction(index){
+                const i=uint(index,0,instructionCount-1,"instruction index"),h=headerStart+4*i,start=offsets[i],count=wire[h+1];
+                return {programIdIndex:wire[h],accountIndexes:wire.slice(start,start+count),
+                    data:wire.slice(start+count,start+count+view.getUint16(h+2,true))};
+            },
+            getSignature(index){const start=signatureOffset(index);return wire.slice(start,start+64);},
+            hasSignature(index){const start=signatureOffset(index);for(let i=start;i<start+64;i++)if(wire[i]!==0)return true;return false;},
+            getMessageBytes(){return wire.slice(0,messageEnd);},
+            getTransactionBytes(){return wire.slice();},
+            // Structurally readable failed transactions may have invalid or
+            // absent execution limits. Explicitly validate before using a
+            // resource policy for a new submission; this is not simulation.
+            validateResourceConfig(){budget(config,instructionCount);}
+        });
+    }
+    return {CURRENT_V1_LIMITS,measureArtemisV1,compileArtemisV1,prepareArtemisV1,prepareArtemisV1WithBudget,inspectArtemisV1Transaction};
 })();
 
-module.exports = { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget };
+module.exports = { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget, inspectArtemisV1Transaction };

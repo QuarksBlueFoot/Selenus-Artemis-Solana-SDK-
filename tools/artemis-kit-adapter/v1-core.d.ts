@@ -90,3 +90,26 @@ export interface ArtemisV1BudgetPrepared {
 }
 /** Strict legacy ComputeBudget migration into prepared V1 resource config. */
 export function prepareArtemisV1WithBudget(input: ArtemisV1BudgetTopology): ArtemisV1BudgetPrepared;
+
+export interface ArtemisV1Inspection {
+    readonly footprint: ArtemisV1Footprint;
+    readonly header: Readonly<{numRequiredSignatures:number;numReadonlySigned:number;numReadonlyUnsigned:number}>;
+    /** Exact encoded resource fields, including absent versus zero. */
+    readonly config: Readonly<ArtemisV1Config>;
+    getLifetime(): Uint8Array;
+    getAccount(index: number): Uint8Array;
+    isSigner(index: number): boolean;
+    isWritable(index: number): boolean;
+    getInstruction(index: number): {programIdIndex:number;accountIndexes:Uint8Array;data:Uint8Array};
+    getSignature(index: number): Uint8Array;
+    /** Nonzero slot only; does not verify a signature. */
+    hasSignature(index: number): boolean;
+    getMessageBytes(): Uint8Array;
+    getTransactionBytes(): Uint8Array;
+    /** Validate encoded resource values under the compiler policy, not on-chain execution. */
+    validateResourceConfig(): void;
+}
+/** Inspect exact V1 wire framing under an explicit policy, retaining one private snapshot.
+ * Accessors return owned byte copies. This is not signature verification or full runtime sanitization.
+ */
+export function inspectArtemisV1Transaction(input: Uint8Array, limits?: ArtemisV1Limits): ArtemisV1Inspection;

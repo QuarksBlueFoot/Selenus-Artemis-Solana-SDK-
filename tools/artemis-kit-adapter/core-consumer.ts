@@ -56,3 +56,8 @@ const sentinelItems=compileArtemisLayout({kind:"sentinelArray",item:"u16",sentin
 void [canonicalAmount,canonicalSet.encode(new Set([1,2])),sentinelItems.encode([1,2])];
 // @ts-expect-error numeric key has a bigint payload
 canonicalMap.encode(new Map([[1,2]]));
+
+import { inspectArtemisV1Transaction } from "@selenus/artemis-core/v1";
+const inspectedV1 = inspectArtemisV1Transaction(prepareArtemisV1(input).materialize(key).transactionBytes);
+const inspectedFee: bigint | undefined = inspectedV1.config.priorityFeeLamports;
+void [inspectedFee,inspectedV1.getAccount(0),inspectedV1.getSignature(0),inspectedV1.hasSignature(0)];
