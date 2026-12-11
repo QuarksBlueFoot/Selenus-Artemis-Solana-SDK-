@@ -67,7 +67,12 @@ async function capabilityContracts(api,textCodec,rpc,json){
     accounts=[null,null,null];const inactive=await reader.refresh();same(inactive.policyAt(target(104n)).supported,false,"Missing base gate");same(inactive.policyAt(target(104n)).limits,null,"No limits on unsupported network");
     accounts=[feature(null),null,null];same((await reader.refresh()).policyAt(target(104n)).supported,false,"Pending gate");
     accounts=[feature(105n),null,null];same((await reader.refresh()).policyAt(target(104n)).supported,false,"Future base activation");
-    accounts=[{...feature(10n),owner:"other"},null,null];await rejects(()=>reader.refresh(),"Wrong owner");
+    // Observed on devnet, testnet and mainnet: the 96-account gate address is funded but still an empty System account.
+    const funded={owner:"11111111111111111111111111111111",executable:false,lamports:352775n,space:0n,data:["","base64"]};
+    accounts=[feature(10n),funded,null];same((await reader.refresh()).policyAt(target(104n)).limits.maxAccounts,64,"Funded unassigned gate is inactive");
+    accounts=[{...feature(10n),owner:"11111111111111111111111111111111"},null,null];same((await reader.refresh()).policyAt(target(104n)).supported,false,"Only the Feature program's account is a gate");
+    accounts=[{...feature(10n),owner:7},null,null];await rejects(()=>reader.refresh(),"Malformed owner");
+    accounts=["feature",null,null];await rejects(()=>reader.refresh(),"Malformed account");
     accounts=[{...feature(10n),executable:true},null,null];await rejects(()=>reader.refresh(),"Executable account");
     accounts=[{...feature(10n),data:["AgAAAAAAAAAA","base64"]},null,null];await rejects(()=>reader.refresh(),"Malformed tag");
     accounts=[{...feature(10n),data:["AA==","base64"]},null,null];await rejects(()=>reader.refresh(),"Short feature data");

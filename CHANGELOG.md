@@ -6,6 +6,8 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Fix V1 limit resolution on live clusters: a gate address that is funded but not yet owned by the Feature program now reads as inactive instead of failing the whole refresh. Add opt-in live checks for limit resolution and for the realtime subscription session over a real WebSocket.
+
 - Add an independent lossless realtime subscription session with canonical request coalescing, per-consumer bounded leases, exact identifiers, reference-owned retirement and explicit notification-gap failures. Include a standard connected WebSocket host and deterministic lifecycle contracts without new runtime dependencies.
 
 - Resolve V1 account limits from a finalized feature-account batch scoped to a trusted RPC route and expected genesis hash. Preserve exact activation slots, reject stale or regressing snapshots, pin the final 4.5.0 gate identity, and keep the packet-size draft independent.

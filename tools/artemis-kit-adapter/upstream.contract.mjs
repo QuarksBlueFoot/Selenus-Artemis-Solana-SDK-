@@ -152,3 +152,60 @@ test('actual Kit Base58 agrees with the independent codec for keys, signatures a
         assert.throws(()=>independent.encode(invalid));
     }
 });
+
+import { createArtemisRpcTransport } from '@selenus/artemis-kit-adapter/rpc';
+import { createArtemisV1CapabilityReader } from '@selenus/artemis-kit-adapter/v1';
+import { createArtemisSubscriptionSession, createArtemisWebSocketHost } from '@selenus/artemis-kit-adapter/realtime';
+
+// Opt-in. Gate addresses on real clusters can be funded System accounts that
+// the Feature program does not own yet; fixtures alone never showed that state.
+test('a live cluster yields V1 limits from its finalized feature accounts', { skip: !live }, async () => {
+    const endpoint = process.env.ARTEMIS_DEVNET_RPC || 'https://api.devnet.solana.com';
+    const genesisHash = await createSolanaRpc(endpoint).getGenesisHash().send();
+    const transport = createArtemisRpcTransport(createArtemisFetchRpcHost(endpoint), codec);
+    const base64 = createArtemisTextCodec('base64', { maxBytes: 9 });
+    const reader = createArtemisV1CapabilityReader(transport, base64.encode, { genesisHash, sourceId: 'live' });
+    const snapshot = await reader.refresh();
+    assert.equal(typeof snapshot.observedSlot, 'bigint');
+    const policy = snapshot.policyAt({ genesisHash, sourceId: 'live', slot: snapshot.observedSlot });
+    assert.equal(policy.supported, snapshot.activatedAt.v1 !== null && snapshot.activatedAt.v1 <= snapshot.observedSlot);
+    if (policy.supported) {
+        assert.equal(policy.limits.maxTransactionSize, 4096);
+        assert.ok([64, 96, 128].includes(policy.limits.maxAccounts));
+    }
+    await assert.rejects(createArtemisV1CapabilityReader(transport, base64.encode,
+        { genesisHash: '11111111111111111111111111111111', sourceId: 'live' }).refresh(), RangeError);
+});
+
+test('a live cluster streams lossless notifications through one coalesced subscription', { skip: !live }, async () => {
+    const endpoint = process.env.ARTEMIS_DEVNET_WS ||
+        (process.env.ARTEMIS_DEVNET_RPC || 'https://api.devnet.solana.com').replace(/^http/, 'ws');
+    const socket = new WebSocket(endpoint);
+    await new Promise((resolve, reject) => {
+        socket.addEventListener('open', resolve, { once: true });
+        socket.addEventListener('error', () => reject(new Error('WebSocket connection failed')), { once: true });
+    });
+    const session = createArtemisSubscriptionSession(createArtemisWebSocketHost(socket), codec);
+    try {
+        const [first, second] = [session.subscribe('slotSubscribe'), session.subscribe('slotSubscribe')];
+        const clock = session.subscribe('accountSubscribe',
+            ['SysvarC1ock11111111111111111111111111111111', { commitment: 'confirmed', encoding: 'base64' }]);
+        const [a, b, shared] = [await first.next(), await first.next(), await second.next()];
+        assert.equal(typeof a.value.slot, 'bigint');
+        assert.ok(b.value.slot > a.value.slot);
+        // Both leases read the same decoded notification, not two copies.
+        assert.equal(shared.value, a.value);
+        assert.ok(Object.isFrozen(a.value));
+        const account = (await clock.next()).value;
+        assert.equal(typeof account.context.slot, 'bigint');
+        assert.equal(typeof account.value.lamports, 'bigint');
+        assert.equal(account.value.owner, 'Sysvar1111111111111111111111111111111111111');
+        assert.equal(session.stats().requestsSent, 2);
+        first.close(); second.close(); clock.close();
+        for (let i = 0; i < 100 && session.stats().groups; i++) await new Promise(resolve => setTimeout(resolve, 100));
+        assert.deepEqual([session.stats().groups, session.stats().remoteSubscriptions, session.stats().leases], [0, 0, 0]);
+        assert.equal(session.stats().requestsSent, 4);
+    } finally {
+        session.close();
+    }
+});

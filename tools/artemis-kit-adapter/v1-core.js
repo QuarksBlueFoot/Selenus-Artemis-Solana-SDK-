@@ -367,7 +367,12 @@ const { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1,
     }
     function activation(account,decodeBase64){
         if(account===null)return null;
-        if(!account||account.owner!==featureOwner||account.executable!==false||
+        if(!account||typeof account!=="object"||typeof account.owner!=="string")fail("Invalid feature account response");
+        // The runtime reads a gate only from an account the Feature program
+        // owns. Gate addresses are routinely funded before that assignment and
+        // sit as empty System accounts; that is an inactive gate, not an error.
+        if(account.owner!==featureOwner)return null;
+        if(account.executable!==false||
             !Array.isArray(account.data)||account.data.length!==2||account.data[1]!=="base64"||
             typeof account.data[0]!=="string"||account.data[0].length!==12)
             fail("Invalid feature account response");

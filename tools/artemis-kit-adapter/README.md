@@ -379,6 +379,8 @@ The isolated contract exercised actual Artemis text, lossless JSON and RPC trans
 
 Refresh revisions revoke prior snapshots at the start of a valid refresh, even if the next observation is at the same bank slot or fails. Overlapping refreshes cannot publish out of order: a superseded response fails, and only the newest refresh can resolve policy. The fixture exercises equal-slot replacement, failed-refresh revocation and a deliberately delayed response. A previously copied limits object or already prepared transaction cannot be revoked by the reader; resolve policy again at each use.
 
+An account at a gate address that the Feature program does not own is an inactive gate, not a malformed response. Gate addresses are commonly funded before activation is requested: on December 11, 2026 the 96-account address was an empty System account on devnet, testnet and mainnet. Accounts the Feature program does own are still validated strictly. `ARTEMIS_DEVNET_LIVE=1 bash tools/artemis-kit-adapter/verify.sh` also resolves limits from a live endpoint and runs the realtime session over a real WebSocket (`ARTEMIS_DEVNET_RPC` and `ARTEMIS_DEVNET_WS` select the endpoints); both are skipped by default.
+
 ## Independent realtime subscription sessions
 
 The staged /realtime export owns one already-connected text transport. It composes the existing lossless JSON codec without importing Kit, React Native or a WebSocket library. The optional createArtemisWebSocketHost adapter takes an already-open standard WebSocket; other platforms may implement the small text host interface. The connection must be dedicated to the session and preserve frame order; do not share it with unrelated RPC requests. Establishing or reconnecting a socket is a caller responsibility.
