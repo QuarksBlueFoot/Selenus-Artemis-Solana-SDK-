@@ -38,3 +38,12 @@ import { createArtemisTextCodec } from "@selenus/artemis-core/text";
 const textCodec = createArtemisTextCodec("base64url", { maxBytes: 32 });
 const textBytes: Uint8Array = textCodec.encode("AA");
 void [textCodec.read(textBytes, 0), textCodec.readRange(textBytes, 0, 1)];
+
+const dependentLayout=compileArtemisLayout({kind:"struct",fields:[["n","u8"],["data",{kind:"bytes",maxLength:32,countFrom:"n"}]]});
+const depBytes=dependentLayout.encode({n:2,data:Uint8Array.of(1,2)});
+const variantLayout=compileArtemisLayout({kind:"union",variants:[[0,"u8"],[1,"u64"]]});
+const variant=variantLayout.decode(variantLayout.encode({tag:1,value:5n}));
+if(variant.tag===1){const amount:bigint=variant.value;void amount;}
+// @ts-expect-error the u64 variant requires bigint
+variantLayout.encode({tag:1,value:5});
+void depBytes;

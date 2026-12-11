@@ -278,3 +278,20 @@ Base64 requires padding by default; Base64url omits it by default. Both reject i
 This targets [Kit issue #1150](https://github.com/anza-xyz/kit/issues/1150) without requiring a new JavaScript runtime. The [TC39 typed-array API](https://tc39.es/proposal-arraybuffer-base64/) is optional, and native decode is selected only after canonical input validation. In isolated JavaScript, 65,536 byte-pair comparisons and 10,000 deterministic randomized cases passed against independent bitstream/hex references; RFC 4648 vectors, padding/tail rejection, exact offset writes, no destination mutation on invalid inputs, chunk boundaries and output limits also passed. Real native typed-array method and upstream Kit conformance require supported-runtime tests; no competing-codec speedup claim is made.
 
 A second Node 22.16.0 check used the exact committed text implementation blob bab392ba98d428740e55bd7248b1699beb7127a9 and compared 10,000 deterministic nonzero-offset byte views across all three formats against Node's byte conversion reference, including caller-owned destination writes. A simulated capability dispatch check verified validation precedes native delegation, that the native option fields are correct, and that portable/direct writes do not call the native allocation method. Both passed locally; actual native methods were absent on the local runtime and that test was skipped. The checked-in runtime fixture adds the explicit required-native gate; CI runs Node 22 and 26, with native methods mandatory in the latter job. The pinned Kit consumer and runtime fixture also exercise canonical hex/Base64 vectors and actual size-prefix composition, not equivalence on invalid inputs. Current CI qualification remains pending.
+
+## Dependent lengths and discriminated wire layouts
+
+Compile a dependent array or byte field by adding countFrom to its bounded maxLength schema. The count must be a preceding direct unsigned scalar (u8, u16, u32 or shortU16) in the same struct. No duplicate prefix is emitted and no user resolver callback or per-record dependency context is needed. Forward, missing, signed, nested-scope and conflicting fixed-count references fail at compilation. Counts are validated against the field cap, actual value length, read window and aggregate item budget.
+
+```ts
+const packet = compileArtemisLayout({ kind: 'struct', fields: [
+    ['count', 'shortU16'],
+    ['values', { kind: 'array', item: 'u64', countFrom: 'count', maxLength: 256 }],
+    ['length', 'u16'],
+    ['data', { kind: 'bytes', countFrom: 'length', maxLength: 1024 }]
+] });
+```
+
+The union schema uses explicit unique u8 tags and a discriminated {tag, value} record, with unknown tags rejected. Equal fixed-width payloads retain a static encoded width, so a subsequent field remains directly projectable. This supports Borsh-shaped enum payloads and dependent wire layouts without code generation or callbacks.
+
+Isolated JavaScript qualification compared 10,000 dependent records and 10,000 tagged variants against independent DataView byte references; 10,000 existing fixed records matched the preceding implementation. Negative tests cover malformed counts, strict tags, truncated windows, explicit borrowing, inherited field names, exact offsets, zero-width item budget enforcement and invalid-write preflight. The checked-in regression suite and strict TypeScript consumer are part of offline qualification. The baseline comparison was against the previous source in the development run; the persisted fixture uses the current fixed-layout API. Full Codama v2 and Kit dependent-codec compatibility, native runtime and performance comparisons remain separate gates.

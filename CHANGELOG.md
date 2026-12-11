@@ -6,6 +6,8 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Compile dependent array and byte lengths from preceding unsigned fields, eliminating repeated length prefixes for layouts that already carry counts. Add explicit u8 discriminated unions, fixed-size inference and bounded regression fixtures without external codecs or resolver callbacks.
+
 - Add bounded, host-independent Base64, Base64url and hexadecimal codecs with optional native typed-array acceleration, canonical input policy, explicit odd-hex compatibility and validated direct destination writes. Stage both packages from one source and cover exhaustive byte pairs, offset and malformed input cases.
 
 - Add compiled binary layouts to the peer-free core: bounded cursors, exact sizing, signed/unsigned integer widths through 128 bits, canonical compact-u16, strict tags and UTF-8, nested arrays/structs, and projected fixed-offset fields. Add aggregate work limits, copy/borrow ownership and independent golden tests.

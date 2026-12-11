@@ -183,6 +183,10 @@ Solana's [upgrade tracker](https://solana.com/upgrades) distinguishes active 409
 - Metaplex support is selected-flow support, not a full replacement for every Metaplex SDK surface.
 - v1 transactions are available through the native Artemis API. The `sol4k`, `web3-solana` and `solana-kmp` compat shims read and write legacy and v0 only, matching the upstream versions they mirror; they reject v1 input with a clear error.
 - A wallet has to support v1 to sign a v1 transaction. Artemis hands the wallet correctly laid out bytes; it cannot make a wallet that only knows legacy and v0 accept them. Wallet sessions prefer V1 only when advertised; direct `TxConfig()` prefers V1 in AUTO. Explicit V0 and legacy remain available; restrict raw external signers and target clusters explicitly. Use native `WireTransaction` for historical decoding.
+## Dependent binary layout coverage
+
+The peer-free /binary engine now compiles scoped preceding-count links and explicit u8 discriminated unions, including fixed-width union projection. Isolated 10,000 dependent and 10,000 variant reference vectors passed alongside 10,000 preceding-implementation fixed-layout comparisons. This is a narrow wire-layout contract, not full Kit dependent struct, generic union or Codama v2 parity.
+
 ## Standalone text codec coverage
 
 The peer-free /text surface implements bounded Base64, Base64url and hex with a portable path and optional native typed-array methods, structural offset composition and explicit strict input policy. Isolated exhaustive 65,536 byte-pair and 10,000 randomized comparisons passed. It targets Kit issue #1150; permissive upstream input/error parity, supported native runtime tests and equivalent-workload benchmarks remain qualification gates. No complete codecs-strings replacement claim is made.

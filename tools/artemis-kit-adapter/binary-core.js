@@ -59,7 +59,15 @@ function compileArtemisLayout(schema, options = {}) {
         if (!descriptor || !own(descriptor, "value")) fail("Missing or accessor struct field: " + key);
         return descriptor.value;
     };
-    function node(s, depth) {
+    function countLink(s, prior) {
+        if(s.countFrom===undefined)return undefined;
+        if(typeof s.countFrom!=="string"||!prior?.has(s.countFrom)||
+            !["u8","u16","u32","shortU16"].includes(prior.get(s.countFrom)))
+            fail("Dependent length must reference a preceding unsigned count field");
+        if(s.length!==undefined)fail("Dependent length cannot also be fixed");
+        return s.countFrom;
+    }
+    function node(s, depth, prior) {
         if (++nodes > 4096 || depth > 32) fail("Binary schema complexity exceeded");
         if (typeof s === "string") {
             if (s === "bool") return { fixed:1, min:1,
@@ -83,41 +91,64 @@ function compileArtemisLayout(schema, options = {}) {
                 read(c){const at=take(c,width);if(bits===128){const n=c.view.getBigUint64(at,true)|(c.view.getBigUint64(at+8,true)<<64n);return signed?BigInt.asIntN(128,n):n;}return get.call(c.view,at,true);} };
         }
         if (!s || typeof s !== "object") fail("Invalid binary schema");
+        if(s.countFrom!==undefined&&s.kind!=="bytes"&&s.kind!=="array")fail("Unsupported dependent length field");
         if (s.kind === "bytes" || s.kind === "utf8") {
             const string=s.kind==="utf8", fixed=s.length!==undefined;
+            const countFrom=countLink(s,prior),dependent=countFrom!==undefined;
             if(string&&fixed)fail("UTF-8 requires a byte-length prefix");
             if(fixed&&s.maxLength!==undefined)fail("Choose fixed or prefixed bytes");
-            const limit=cap(fixed?s.length:s.maxLength), prefix=fixed?0:4;
+            const limit=cap(fixed?s.length:s.maxLength), prefix=fixed||dependent?0:4;
+            const expected=count=>dependent?integer(count,0,limit,"dependent byte count"):limit;
             const length=v=>string?utf8Size(v,limit):byteArray(v).length;
-            return {fixed:fixed?limit:undefined,min:fixed?limit:4,
-                size(v,b){const n=length(v);if(n>limit||(fixed&&n!==limit))fail("Binary byte length exceeded");if(!string&&b.target&&v.buffer===b.target)fail("Byte input aliases write destination");return sum(prefix,n,maxBytes);},
-                write(v,c){const n=length(v);if(!fixed)c.view.setUint32(take(c,4),n,true);const at=take(c,n);if(string){const r=encoderFor().encodeInto(v,c.bytes.subarray(at,at+n));if(r.read!==v.length||r.written!==n)fail("UTF-8 encoding size mismatch");}else c.bytes.set(v,at);},
-                read(c){const n=fixed?limit:c.view.getUint32(take(c,4),true);if(n>limit)fail("Binary byte length exceeded");const at=take(c,n),v=c.bytes.subarray(at,at+n);if(string)return decoderFor().decode(v);return c.borrow?v:Uint8Array.from(v);} };
+            return {countFrom,fixed:fixed?limit:undefined,min:fixed?limit:prefix,
+                size(v,b,count){const n=length(v);if(n>limit||((fixed||dependent)&&n!==expected(count)))fail("Binary byte length exceeded");if(!string&&b.target&&v.buffer===b.target)fail("Byte input aliases write destination");return sum(prefix,n,maxBytes);},
+                write(v,c,count){const n=length(v);if(dependent&&n!==expected(count))fail("Dependent byte count mismatch");if(prefix)c.view.setUint32(take(c,4),n,true);const at=take(c,n);if(string){const r=encoderFor().encodeInto(v,c.bytes.subarray(at,at+n));if(r.read!==v.length||r.written!==n)fail("UTF-8 encoding size mismatch");}else c.bytes.set(v,at);},
+                read(c,count){const n=fixed?limit:dependent?expected(count):c.view.getUint32(take(c,4),true);if(n>limit)fail("Binary byte length exceeded");const at=take(c,n),v=c.bytes.subarray(at,at+n);if(string)return decoderFor().decode(v);return c.borrow?v:Uint8Array.from(v);} };
         }
         if (s.kind === "option") {
             const item=node(s.item,depth+1);
             return {min:1,size(v,b){return v===null?1:sum(1,item.size(v,b),maxBytes);},write(v,c){c.bytes[take(c,1)]=v===null?0:1;if(v!==null)item.write(v,c);},read(c){const tag=c.bytes[take(c,1)];if(tag>1)fail("Invalid option tag");return tag?item.read(c):null;}};
         }
         if (s.kind === "array") {
-            const fixed=s.length!==undefined;
+            const fixed=s.length!==undefined,countFrom=countLink(s,prior),dependent=countFrom!==undefined;
             if(fixed&&s.maxLength!==undefined)fail("Choose fixed or prefixed array");
             const limit=integer(fixed?s.length:s.maxLength,0,HARD_ITEMS,"array count"),item=node(s.item,depth+1);
-            const width=fixed&&item.fixed!==undefined?cap(limit*item.fixed):undefined;
-            return {fixed:width,min:fixed?cap(limit*item.min):4,
-                size(v,b){if(!Array.isArray(v)||v.length>limit||(fixed&&v.length!==limit))fail("Invalid array count");charge(b,v.length);let n=fixed?0:4;for(let i=0;i<v.length;i++)n=sum(n,item.size(v[i],b),maxBytes);return n;},
-                write(v,c){if(!fixed)c.view.setUint32(take(c,4),v.length,true);for(let i=0;i<v.length;i++)item.write(v[i],c);},
-                read(c){const n=fixed?limit:c.view.getUint32(take(c,4),true);if(n>limit||n*item.min>c.end-c.at)fail("Invalid array count or truncated items");charge(c,n);const out=new Array(n);for(let i=0;i<n;i++)out[i]=item.read(c);return out;} };
+            const width=fixed&&item.fixed!==undefined?cap(limit*item.fixed):undefined,prefix=fixed||dependent?0:4;
+            const expected=count=>dependent?integer(count,0,limit,"dependent array count"):limit;
+            return {countFrom,fixed:width,min:fixed?cap(limit*item.min):prefix,
+                size(v,b,count){if(!Array.isArray(v)||v.length>limit||((fixed||dependent)&&v.length!==expected(count)))fail("Invalid array count");charge(b,v.length);let n=prefix;for(let i=0;i<v.length;i++)n=sum(n,item.size(v[i],b),maxBytes);return n;},
+                write(v,c,count){if(dependent&&v.length!==expected(count))fail("Dependent array count mismatch");if(prefix)c.view.setUint32(take(c,4),v.length,true);for(let i=0;i<v.length;i++)item.write(v[i],c);},
+                read(c,count){const n=fixed?limit:dependent?expected(count):c.view.getUint32(take(c,4),true);if(n>limit||n*item.min>c.end-c.at)fail("Invalid array count or truncated items");charge(c,n);const out=new Array(n);for(let i=0;i<n;i++)out[i]=item.read(c);return out;} };
+        }
+        if(s.kind==="union"){
+            if(!Array.isArray(s.variants)||s.variants.length<1||s.variants.length>256)fail("Invalid union variants");
+            const variants=new Map();let min=Infinity,fixed;
+            for(const pair of s.variants){
+                if(!Array.isArray(pair)||pair.length!==2)fail("Invalid union variant");
+                const tag=integer(pair[0],0,255,"union tag");
+                if(variants.has(tag))fail("Duplicate union tag");
+                const item=node(pair[1],depth+1);
+                fixed=variants.size===0?item.fixed:fixed===item.fixed?fixed:undefined;
+                min=Math.min(min,item.min);variants.set(tag,item);
+            }
+            if(fixed!==undefined)fixed=sum(1,fixed,maxBytes);
+            function select(tag){integer(tag,0,255,"union tag");const item=variants.get(tag);if(!item)fail("Unknown union tag");return item;}
+            return {fixed,min:sum(1,min,maxBytes),
+                size(v,b){const item=select(fieldValue(v,"tag"));return sum(1,item.size(fieldValue(v,"value"),b),maxBytes);},
+                write(v,c){const tag=fieldValue(v,"tag"),item=select(tag);c.bytes[take(c,1)]=tag;item.write(fieldValue(v,"value"),c);},
+                read(c){const tag=c.bytes[take(c,1)],item=select(tag);return {tag,value:item.read(c)};} };
         }
         if (s.kind === "struct") {
             if(!Array.isArray(s.fields)||s.fields.length>4096)fail("Invalid struct fields");
-            const names=new Set(),fields=[];let fixed=0,min=0;
-            for(const pair of s.fields){if(!Array.isArray(pair)||pair.length!==2||typeof pair[0]!=="string"||names.has(pair[0]))fail("Invalid or duplicate field name");const [key,shape]=pair;names.add(key);const item=node(shape,depth+1);fields.push({key,item,offset:fixed});fixed=fixed===undefined||item.fixed===undefined?undefined:sum(fixed,item.fixed,maxBytes);min=sum(min,item.min,maxBytes);}
+            const names=new Map(),fields=[];let fixed=0,min=0;
+            for(const pair of s.fields){if(!Array.isArray(pair)||pair.length!==2||typeof pair[0]!=="string"||names.has(pair[0]))fail("Invalid or duplicate field name");const [key,shape]=pair;const item=node(shape,depth+1,names);names.set(key,typeof shape==="string"?shape:null);fields.push({key,item,offset:fixed,countFrom:item.countFrom});fixed=fixed===undefined||item.fixed===undefined?undefined:sum(fixed,item.fixed,maxBytes);min=sum(min,item.min,maxBytes);}
+            const countFor=(v,f)=>f.countFrom===undefined?undefined:fieldValue(v,f.countFrom);
             const offsets=Object.create(null);
             for(const f of fields)if(f.offset!==undefined&&f.item.fixed!==undefined)offsets[f.key]=Object.freeze({offset:f.offset,size:f.item.fixed});
             return {fixed,min,fields,offsets:Object.freeze(offsets),
-                size(v,b){if(!v||typeof v!=="object"||Array.isArray(v))fail("Expected struct record");charge(b,fields.length);let n=0;for(const f of fields)n=sum(n,f.item.size(fieldValue(v,f.key),b),maxBytes);return n;},
-                write(v,c){for(const f of fields)f.item.write(fieldValue(v,f.key),c);},
-                read(c){charge(c,fields.length);const out={};for(const f of fields){const v=f.item.read(c);if(f.key in out)Object.defineProperty(out,f.key,{value:v,enumerable:true,writable:true,configurable:true});else out[f.key]=v;}return out;} };
+                size(v,b){if(!v||typeof v!=="object"||Array.isArray(v))fail("Expected struct record");charge(b,fields.length);let n=0;for(const f of fields)n=sum(n,f.item.size(fieldValue(v,f.key),b,countFor(v,f)),maxBytes);return n;},
+                write(v,c){for(const f of fields)f.item.write(fieldValue(v,f.key),c,countFor(v,f));},
+                read(c){charge(c,fields.length);const out={};for(const f of fields){const v=f.item.read(c,countFor(out,f));if(f.key in out)Object.defineProperty(out,f.key,{value:v,enumerable:true,writable:true,configurable:true});else out[f.key]=v;}return out;} };
         }
         fail("Unknown binary schema kind");
     }

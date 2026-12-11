@@ -1,11 +1,12 @@
 export type ArtemisWireScalar = "bool" | "shortU16" | "u8" | "i8" | "u16" | "i16" | "u32" | "i32" | "u64" | "i64" | "u128" | "i128";
 export type ArtemisWireSchema = ArtemisWireScalar
     | { readonly kind: "bytes"; readonly length: number; readonly maxLength?: never }
-    | { readonly kind: "bytes"; readonly maxLength: number; readonly length?: never }
+    | { readonly kind: "bytes"; readonly maxLength: number; readonly length?: never; readonly countFrom?: string }
     | { readonly kind: "utf8"; readonly maxLength: number; readonly length?: never }
     | { readonly kind: "option"; readonly item: ArtemisWireSchema }
     | { readonly kind: "array"; readonly item: ArtemisWireSchema; readonly length: number; readonly maxLength?: never }
-    | { readonly kind: "array"; readonly item: ArtemisWireSchema; readonly maxLength: number; readonly length?: never }
+    | { readonly kind: "array"; readonly item: ArtemisWireSchema; readonly maxLength: number; readonly length?: never; readonly countFrom?: string }
+    | { readonly kind: "union"; readonly variants: readonly (readonly [number, ArtemisWireSchema])[] }
     | { readonly kind: "struct"; readonly fields: readonly (readonly [string, ArtemisWireSchema])[] };
 export type ArtemisWireValue<S extends ArtemisWireSchema> =
     S extends "bool" ? boolean :
@@ -15,6 +16,8 @@ export type ArtemisWireValue<S extends ArtemisWireSchema> =
     S extends { kind: "utf8" } ? string :
     S extends { kind: "option"; item: infer I extends ArtemisWireSchema } ? ArtemisWireValue<I> | null :
     S extends { kind: "array"; item: infer I extends ArtemisWireSchema } ? readonly ArtemisWireValue<I>[] :
+    S extends { kind: "union"; variants: infer V extends readonly (readonly [number, ArtemisWireSchema])[] } ?
+        { [P in V[number] as P[0]]: { tag: P[0]; value: ArtemisWireValue<P[1]> } }[V[number][0]] :
     S extends { kind: "struct"; fields: infer F extends readonly (readonly [string, ArtemisWireSchema])[] } ?
         { [P in F[number] as P[0]]: ArtemisWireValue<P[1]> } : never;
 export interface ArtemisLayoutOptions {
