@@ -138,7 +138,7 @@ export interface ArtemisV1CapabilitySnapshot {
     readonly sourceId: string;
     readonly observedSlot: bigint;
     readonly activatedAt: Readonly<{v1:bigint|null;accounts96:bigint|null;accounts128:bigint|null}>;
-    /** Reject stale, superseded, earlier-bank or cross-route evidence. */
+    /** Reject stale, superseded, earlier-bank or cross-route evidence; a new refresh revokes this snapshot. */
     policyAt(target: ArtemisV1CapabilityTarget): ArtemisV1PolicyDecision;
 }
 export interface ArtemisV1CapabilityReader {

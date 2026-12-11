@@ -391,7 +391,7 @@ const { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1,
         const sourceId=scopeText(options.sourceId,"RPC source identity");
         const maxSlotAge=slot(options.maxSlotAge??512n,"maximum slot age");
         if(maxSlotAge>100000n)fail("Maximum slot age exceeds policy bound");
-        let sequence=0,latestSlot=-1n;
+        let sequence=0,latestSlot=-1n,revision=0;
         async function call(method,params,signal){
             if(signal?.aborted)throw signal.reason??new Error("Capability read aborted");
             if(sequence===Number.MAX_SAFE_INTEGER)fail("Capability request sequence exhausted");
@@ -409,11 +409,17 @@ const { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1,
                 // RPC integers must stay exact even when the consumer uses a
                 // number-only upstream request transformer.
                 if(floor>BigInt(Number.MAX_SAFE_INTEGER))fail("Minimum context slot exceeds exact RPC request range");
+                // Starting a valid refresh revokes previous evidence. A late
+                // response from an older request cannot restore authorization.
+                if(revision===Number.MAX_SAFE_INTEGER)fail("Capability revision exhausted");
+                const observedRevision=++revision;
                 if(await call("getGenesisHash",[],signal)!==genesisHash)fail("Unexpected RPC genesis hash");
+                if(observedRevision!==revision)fail("Capability refresh superseded");
                 const response=await call("getMultipleAccounts",[featureAddresses,{
                     commitment:"finalized",encoding:"base64",dataSlice:{offset:0,length:9},
                     minContextSlot:Number(floor)
                 }],signal);
+                if(observedRevision!==revision)fail("Capability refresh superseded");
                 if(!response||!response.context||!Array.isArray(response.value)||response.value.length!==featureAddresses.length)
                     fail("Invalid feature account batch");
                 const observedSlot=slot(response.context.slot,"feature context slot");
@@ -436,7 +442,7 @@ const { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1,
                             fail("Capability target does not match observed RPC route");
                         const targetSlot=slot(target.slot,"target slot");
                         if(targetSlot<observedSlot||targetSlot-observedSlot>maxSlotAge||
-                            observedSlot<latestSlot)fail("Capability snapshot is stale or ahead of target");
+                            observedRevision!==revision||observedSlot<latestSlot)fail("Capability snapshot is stale, superseded or ahead of target");
                         return Object.freeze({supported:base,limits,observedSlot,targetSlot});
                     }
                 });

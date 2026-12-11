@@ -11,6 +11,8 @@ async function capabilityContracts(api,textCodec,rpc,json){
     const check=(ok,m)=>{if(!ok)throw Error(m)};
     const same=(a,b,m)=>check(a===b,m);
     const rejects=async(fn,m)=>{let e;try{await fn()}catch(x){e=x}check(e instanceof RangeError,m)};
+    check(features.accounts96==="28mfE1G1NQXsPZCEFSUe2YdX35v3ZVSKvqZBKQfq7HFp","Final Agave gate, not RC");
+    check(features.accounts128==="u1288hz6VPRfZtyvENv3Y6vt9pZFVViPMkoouSB5Hkm","128-account gate identity");
     const owner="Feature111111111111111111111111111111111111";
     const genesis="test-genesis",sourceId="fixture-route";
     const scope={genesisHash:genesis,sourceId,maxSlotAge:5n};
@@ -55,8 +57,12 @@ async function capabilityContracts(api,textCodec,rpc,json){
     bank=103n;const expanded=await reader.refresh();
     same(expanded.policyAt(target(103n)).limits.maxAccounts,128,"Second gate active");
     same(expanded.policyAt(target(103n)).limits.maxTransactionSize,4096,"Packet limit independent");
+    const replacement=await reader.refresh();
+    await rejects(()=>expanded.policyAt(target(103n)),"Same-slot refresh revokes previous snapshot");
+    same(replacement.policyAt(target(103n)).limits.maxAccounts,128,"Replacement at same slot");
     bank=104n;accounts=[feature(10n),null,feature(103n)];
     await rejects(()=>reader.refresh(),"128 without 96");
+    await rejects(()=>replacement.policyAt(target(104n)),"Failed refresh revokes previous evidence");
     accounts=[feature(10n),feature(104n),feature(103n)];await rejects(()=>reader.refresh(),"Wrong activation order");
     accounts=[null,null,null];const inactive=await reader.refresh();same(inactive.policyAt(target(104n)).supported,false,"Missing base gate");same(inactive.policyAt(target(104n)).limits,null,"No limits on unsupported network");
     accounts=[feature(null),null,null];same((await reader.refresh()).policyAt(target(104n)).supported,false,"Pending gate");
@@ -93,8 +99,30 @@ async function capabilityContracts(api,textCodec,rpc,json){
             checked++;
         }
     }
+    // Force an older getMultipleAccounts result to arrive after a new one.
+    // The old observation must not publish a snapshot even at the same slot.
+    let unblock,enter;
+    const blocked=new Promise(resolve=>{unblock=resolve;});
+    const entered=new Promise(resolve=>{enter=resolve;});
+    let hold=true;
+    const race=create(async config=>{
+        const response=await transport(config);
+        if(config.payload.method==="getMultipleAccounts"&&hold){
+            hold=false;enter();await blocked;
+        }
+        return response;
+    },textCodec.encode,scope);
+    bank=5000n;accounts=[feature(10n),feature(100n),null];
+    const late=race.refresh();
+    const lateResult=late.then(()=>null,e=>e);
+    await entered;
+    accounts=[feature(10n),null,null];
+    const current=await race.refresh();
+    unblock();
+    check((await lateResult) instanceof RangeError,"Superseded response cannot publish");
+    same(current.policyAt(target(bank)).limits.maxAccounts,64,"Current observation retained");
     badEnvelope=true;let failure;try{await simple.refresh()}catch(e){failure=e}check(!!failure,"Response correlation");
-    return {randomized:checked+rejected,accepted:checked,rejected,exactSlot:true,compilerIntegration:true};
+    return {randomized:checked+rejected,accepted:checked,rejected,exactSlot:true,compilerIntegration:true,refreshRace:true};
 }
 
 test("finalized feature evidence, route binding, exact slots and policy negotiation",async()=>{
