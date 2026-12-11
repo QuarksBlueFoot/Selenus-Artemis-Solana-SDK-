@@ -75,11 +75,15 @@ function createArtemisSubscriptionSession(host,codec,options={}){
     let sequence=0,queuedChars=0,requestsSent=0,notifications=0,terminal=null,detach=()=>{};
     const done=Object.freeze({done:true,value:undefined});
     function gap(reason,message){return new ArtemisSubscriptionGapError(reason,message);}
+    // The payload is retained once regardless of the number of queued
+    // consumer references. Queue counts still bound reference storage.
+    function retain(entry){if(entry.refs++===0)queuedChars+=entry.chars;}
+    function release(entry){if(--entry.refs===0)queuedChars-=entry.chars;}
     function clearQueue(lease){
         if(lease.queue){
             while(lease.size){
                 const entry=lease.queue[lease.head];
-                queuedChars-=entry.chars;
+                release(entry);
                 lease.queue[lease.head]=undefined;
                 lease.head=(lease.head+1)%lease.capacity;lease.size--;
             }
@@ -92,18 +96,23 @@ function createArtemisSubscriptionSession(host,codec,options={}){
         if(group.id!==undefined&&byId.get(group.id)===group)byId.delete(group.id);
     }
     function settle(lease,state,error){
-        if(lease.state==="closed"||lease.state==="failed")return;
+        if(lease.state==="closed")return;
+        if(lease.state==="failed"){
+            if(state==="closed"){lease.state="closed";lease.error=undefined;}
+            return;
+        }
         lease.state=state;lease.error=error;
         clearQueue(lease);
         leases.delete(lease);
         if(lease.signal)lease.signal.removeEventListener("abort",lease.abort);
-        const group=lease.group;
-        group.members.delete(lease);
+        lease.signal=undefined;lease.abort=undefined;
+        const group=lease.group;lease.group=null;
+        if(group)group.members.delete(lease);
         if(lease.waiter){
             const waiter=lease.waiter;lease.waiter=null;
             if(state==="failed")waiter.reject(error);else waiter.resolve(done);
         }
-        if(!terminal&&group.members.size===0&&group.phase==="live")retire(group);
+        if(!terminal&&group&&group.members.size===0&&group.phase==="live")retire(group);
     }
     function terminate(reason,message){
         if(terminal)return;
@@ -112,7 +121,12 @@ function createArtemisSubscriptionSession(host,codec,options={}){
         pending.clear();
         for(const group of groups.values())group.phase="dead";
         groups.clear();byId.clear();seen.clear();
-        for(const lease of leases)settle(lease,"failed",terminal);
+        // A signature lease that has already received its terminal event
+        // needs no further network data. Preserve its bounded queued result.
+        for(const lease of leases){
+            if(lease.state==="draining"&&reason!=="closed")continue;
+            settle(lease,"failed",terminal);
+        }
         try{detach();}catch{}
         try{host.close();}catch{}
     }
@@ -147,7 +161,7 @@ function createArtemisSubscriptionSession(host,codec,options={}){
     function drain(lease){
         if(lease.state!=="active")return;
         lease.state="draining";
-        lease.group.members.delete(lease);
+        lease.group.members.delete(lease);lease.group=null;
         if(!lease.size)settle(lease,"closed");
     }
     function deliver(lease,entry){
@@ -156,20 +170,20 @@ function createArtemisSubscriptionSession(host,codec,options={}){
             const waiter=lease.waiter;lease.waiter=null;
             waiter.resolve({done:false,value:entry.value});return;
         }
-        if(lease.size>=lease.capacity||entry.chars>maxBufferedChars-queuedChars){
+        if(lease.size>=lease.capacity||(entry.refs===0&&entry.chars>maxBufferedChars-queuedChars)){
             settle(lease,"failed",gap("overflow","Subscription consumer exceeded its notification budget"));
             return;
         }
         if(!lease.queue)lease.queue=new Array(lease.capacity);
         lease.queue[(lease.head+lease.size)%lease.capacity]=entry;
-        lease.size++;queuedChars+=entry.chars;
+        lease.size++;retain(entry);
     }
     function next(lease){
         if(lease.state==="failed")return Promise.reject(lease.error);
         if(lease.size){
             const entry=lease.queue[lease.head];
             lease.queue[lease.head]=undefined;lease.head=(lease.head+1)%lease.capacity;lease.size--;
-            queuedChars-=entry.chars;
+            release(entry);
             if(!lease.size&&lease.state==="draining")settle(lease,"closed");
             return Promise.resolve({done:false,value:entry.value});
         }
@@ -241,7 +255,7 @@ function createArtemisSubscriptionSession(host,codec,options={}){
             }
         }
         if(final)forgetGroup(group);
-        const entry={value:freezeJson(result),chars};
+        const entry={value:freezeJson(result),chars,refs:0};
         notifications++;
         for(const lease of group.members)deliver(lease,entry);
         if(final)for(const lease of group.members)drain(lease);
@@ -250,7 +264,7 @@ function createArtemisSubscriptionSession(host,codec,options={}){
         if(terminal)return;
         try{
             if(typeof raw!=="string"||raw.length>maxFrameChars)throw new RangeError("Invalid notification frame size");
-            const envelope=codec.fromJson(raw);
+            const envelope=codec.fromJson(raw,undefined);
             if(!object(envelope)||envelope.jsonrpc!=="2.0")throw new RangeError("Invalid JSON-RPC notification envelope");
             if(own(envelope,"id"))reply(envelope);else notification(envelope,raw.length);
         }catch{
@@ -268,7 +282,7 @@ function createArtemisSubscriptionSession(host,codec,options={}){
         // object order is independent of the caller's insertion order.
         const raw=codec.toJson(params);
         if(typeof raw!=="string"||raw.length>maxRequestChars)throw new RangeError("Subscription parameters exceed bound");
-        const captured=canonical(codec.fromJson(raw));
+        const captured=canonical(codec.fromJson(raw,undefined));
         if(!Array.isArray(captured))throw new RangeError("Expected subscription parameter array");
         if(method==="blockSubscribe"){
             const version=captured[1]?.maxSupportedTransactionVersion;
@@ -302,7 +316,10 @@ function createArtemisSubscriptionSession(host,codec,options={}){
     }
     const session=Object.freeze({
         subscribe,
-        close(){terminate("closed","Subscription session closed");},
+        close(){
+            if(!terminal)terminate("closed","Subscription session closed");
+            else for(const lease of leases)settle(lease,"closed");
+        },
         stats(){return Object.freeze({closed:terminal!==null,groups:groups.size,remoteSubscriptions:byId.size,
             pendingRequests:pending.size,leases:leases.size,bufferedChars:queuedChars,requestsSent,notifications});}
     });

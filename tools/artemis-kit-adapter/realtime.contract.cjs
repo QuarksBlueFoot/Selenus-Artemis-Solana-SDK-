@@ -146,3 +146,70 @@ test("unacknowledged subscription requests fail instead of leaking a pending gro
     await assert.rejects(lease.next(),e=>e instanceof api.ArtemisSubscriptionGapError&&e.reason==="timeout");
     assert.equal(session.stats().pendingRequests,0);assert.equal(session.stats().leases,0);assert.equal(closed,1);
 });
+
+async function sharedFrameContracts(api,json){
+    const {createArtemisSubscriptionSession:create,ArtemisSubscriptionGapError:Gap}=api;
+    const check=(x,m)=>{if(!x)throw Error(m)};
+    const sessions=[];
+    function fixture(options={}){
+        let receiver;
+        const requests=[];
+        const session=create({send(raw){requests.push(json.fromJson(raw))},listen(r){receiver=r;return ()=>{}},close(){}},json,options);
+        sessions.push(session);
+        return {session,requests,ack(i,result){receiver.message(json.toJson({jsonrpc:"2.0",id:requests[i].id,result}));},
+            raw(value){receiver.message(value);},end(){receiver.end();}};
+    }
+    const event=(subscription,method,result)=>json.toJson({jsonrpc:"2.0",method,params:{subscription,result}});
+    async function reject(p,reason){let e;try{await p}catch(x){e=x}check(e instanceof Gap&&e.reason===reason,"Expected "+reason);}
+    try{
+        const raw=event(1n,"rootNotification",9007199254740993n);
+        const x=fixture({maxBufferedChars:raw.length,maxLeases:128,queueCapacity:2});
+        const leases=Array.from({length:128},()=>x.session.subscribe("rootSubscribe"));
+        x.ack(0,1n);x.raw(raw);
+        check(x.session.stats().bufferedChars===raw.length&&x.session.stats().leases===128,"One shared frame charged once");
+        for(let i=0;i<64;i++)check((await leases[i].next()).value===9007199254740993n,"Exact shared result");
+        check(x.session.stats().bufferedChars===raw.length,"Retained by remaining leases");
+        for(let i=64;i<127;i++)leases[i].close();
+        check(x.session.stats().bufferedChars===raw.length,"Last reference retained");
+        check((await leases[127].next()).value===9007199254740993n,"Final queue read");
+        check(x.session.stats().bufferedChars===0,"Shared frame released");
+        for(const l of leases)l.close();
+        check(x.requests.length===2,"One remote unsubscribe");
+        x.ack(1,true);check(x.session.stats().groups===0,"Retirement complete");
+        const y=fixture({maxBufferedChars:raw.length,queueCapacity:2});
+        const active=y.session.subscribe("rootSubscribe"),slow=y.session.subscribe("rootSubscribe");
+        y.ack(0,1n);y.raw(raw);await active.next();
+        const waiting=active.next();
+        y.raw(raw);
+        check((await waiting).value===9007199254740993n,"Pending healthy read unaffected");
+        await reject(slow.next(),"overflow");
+        check(y.session.stats().bufferedChars===0,"Overflow releases old frame");
+        await slow.return();check((await slow.next()).done,"Failed lease can be explicitly closed");
+        const z=fixture();
+        const sig=z.session.subscribe("signatureSubscribe",["sig",{enableReceivedNotification:true}]);
+        z.ack(0,5n);z.raw(event(5n,"signatureNotification",{context:{slot:1n},value:"receivedSignature"}));
+        z.raw(event(5n,"signatureNotification",{context:{slot:2n},value:{err:null}}));
+        z.end();
+        check(z.session.stats().closed&&z.session.stats().leases===1,"Completed lease survives socket end");
+        check((await sig.next()).value.value==="receivedSignature","Buffered interim event");
+        check((await sig.next()).value.value.err===null,"Buffered terminal event");
+        check((await sig.next()).done&&z.session.stats().leases===0&&z.session.stats().bufferedChars===0,"Terminal queue drained");
+        const w=fixture();
+        const complete=w.session.subscribe("signatureSubscribe",["sig"]);w.ack(0,6n);
+        w.raw(event(6n,"signatureNotification",{context:{slot:2n},value:{err:null}}));
+        w.end();w.session.close();
+        check((await complete.next()).done&&w.session.stats().bufferedChars===0,"Explicit close discards completed queue");
+        // The remaining references in a shared frame are released on fatal
+        // session teardown even when no local consumer has read the frame.
+        const q=fixture();
+        const one=q.session.subscribe("slotSubscribe"),two=q.session.subscribe("slotSubscribe");
+        q.ack(0,8n);q.raw(event(8n,"slotNotification",{slot:3n,parent:2n,root:1n}));q.end();
+        await reject(one.next(),"disconnected");await reject(two.next(),"disconnected");
+        check(q.session.stats().bufferedChars===0&&q.session.stats().leases===0,"Fatal cleanup releases shared payload");
+        return {sharedConsumers:128,chargedCopies:1,completedSignatureDrain:true,failedReturn:true,globalCapIsolation:true};
+    }finally{for(const session of sessions)session.close();}
+}
+
+test("shared frame accounting and completed signature drain after disconnect",async()=>{
+    assert.deepEqual(await sharedFrameContracts(api,json),{sharedConsumers:128,chargedCopies:1,completedSignatureDrain:true,failedReturn:true,globalCapIsolation:true});
+});

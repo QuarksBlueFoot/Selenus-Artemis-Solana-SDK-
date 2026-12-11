@@ -44,6 +44,7 @@ export interface ArtemisSubscriptionStats {
     readonly remoteSubscriptions: number;
     readonly pendingRequests: number;
     readonly leases: number;
+    /** Source frame characters retained by queues, charged once per shared frame. Not heap size. */
     readonly bufferedChars: number;
     readonly requestsSent: number;
     readonly notifications: number;
@@ -53,7 +54,7 @@ export interface ArtemisSubscriptionSession {
     subscribe(method: ArtemisSubscriptionMethod, params?: readonly unknown[],
         options?: {readonly queueCapacity?: number;readonly signal?: AbortSignal}): ArtemisSubscriptionLease;
     stats(): ArtemisSubscriptionStats;
-    /** Terminate every lease; no implicit reconnect or replay. */
+    /** Explicitly terminate every lease and discard queued results; no implicit reconnect or replay. */
     close(): void;
 }
 export function createArtemisSubscriptionSession(
