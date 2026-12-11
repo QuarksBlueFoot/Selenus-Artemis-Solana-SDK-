@@ -32,3 +32,5 @@ The example expects raw normalized instruction account/program keys and appropri
 This is an unpublished component set, not a drop-in replacement for all Kit exports, the complete generic codec API, wallet APIs or subscriptions. Pinned fixture, isolated oracle, and package-isolation evidence does not substitute for upstream API, validator and device qualification. See the repository's adapter guide and parity matrix.
 
 The binary surface also exposes asArtemisCodec for fixed/variable offset-based composition. The facade decodes a value at an offset; use the original compiled layout for exact-consumption validation and projected fields. Actual Kit composition remains a qualification gate.
+
+For a local repository checkout with Node, npm and TypeScript installed, run bash tools/artemis-kit-adapter/verify.sh --offline for the offline package and core declaration gate. Upstream Kit qualification remains a separate full gate.

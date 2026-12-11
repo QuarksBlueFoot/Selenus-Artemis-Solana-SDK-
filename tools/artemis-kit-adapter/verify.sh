@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+mode="${1:-full}"
+if [[ "$mode" != full && "$mode" != --offline ]]; then
+  echo "Usage: $0 [--offline]" >&2
+  exit 2
+fi
 node --test advanced/artemis-react-native/tests/kit.contract.cjs \
   advanced/artemis-react-native/tests/sending.contract.cjs \
   advanced/artemis-react-native/tests/kit-isolation.contract.cjs \
@@ -52,6 +57,19 @@ cp tools/artemis-kit-adapter/core-consumer.ts "$work/core-consumer/consumer.cts"
   node -e 'const fs=require("node:fs");const assert=require("node:assert/strict");assert.deepEqual(fs.readdirSync("node_modules").filter(x=>!x.startsWith(".")),["@selenus"]);assert.deepEqual(fs.readdirSync("node_modules/@selenus"),["artemis-core"]);const core=require("@selenus/artemis-core");assert.equal(core.encodeArtemisAddress(new Uint8Array(32)),"1".repeat(32))'
   node --input-type=module -e 'import { prepareArtemisLegacy } from "@selenus/artemis-core/legacy";import { createArtemisRpcTransport } from "@selenus/artemis-core/rpc";if(typeof prepareArtemisLegacy!=="function"||typeof createArtemisRpcTransport!=="function")process.exit(1)'
 )
+# The offline gate never contacts a registry or needs Kit declarations.
+if [[ "$mode" == --offline ]]; then
+  tsc_bin="$(command -v tsc || true)"
+  if [[ -z "$tsc_bin" ]]; then
+    echo "Offline package/runtime checks completed; a local tsc is required for the declaration gate." >&2
+    exit 1
+  fi
+  (
+    cd "$work/core-consumer"
+    "$tsc_bin" --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext --lib ES2022,DOM,DOM.Iterable consumer.mts consumer.cts
+  )
+  exit 0
+fi
 # Upstream packages are used only in this disposable type-checking fixture.
 npm install --prefix "$work/adapter" --no-save --package-lock=false --ignore-scripts --no-audit --no-fund \
   @solana/kit@8.6.0 @solana/rpc-spec-types@8.6.0 typescript@5.9.3 @types/node@22.15.3

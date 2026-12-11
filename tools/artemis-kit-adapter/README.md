@@ -246,3 +246,17 @@ Node 22.16.0 passed four local contract groups, including all 65,536 compact-u16
 The asArtemisCodec facade adapts a trusted compiled layout to the offset-based shape used by Kit codecs: encode, write, read, decode, and either fixedSize or getSizeFromValue/maxSize. Variable codecs omit fixedSize entirely, including when a schema has a fixed prefix. The facade decodes one value at an offset and allows following bytes, while the original layout.decode continues to require exact consumption. It intentionally retains Artemis's strict scalar, size, and tag validation and does not emulate Kit error codes or all permissive numeric/collection semantics.
 
 Five local Node contract groups and the isolated TypeScript structural consumer passed. The upstream type fixture composes Artemis u64 and UTF-8 codecs with Kit's getStructCodec and getU8Codec. Actual pinned Kit type and runtime integration are still pending. This is a consumer-facing structural seam, not a replacement of every Kit codec export.
+
+### Recorded projected-read benchmark
+
+The pinned binary implementation at commit edd0e52cd4f745f989f4897045c82f77f034147d was tested on Node 22.16.0 / AMD EPYC 9V74 (Linux x64). Two warmed runs used seven alternating-order rounds of 50,000 operations per case, checking equal selected u64 values before timing. First-run median:
+
+| Operation on a synthetic 1,032-byte layout | µs |
+| --- | ---: |
+| Full decode and select field | 5.589 |
+| Projected field read | 0.089 |
+| Preconstructed DataView direct read | 0.016 |
+
+Across both runs projected access was 62.6–67.5x faster than fully decoding this specific record to select one field. The full path copies 32 byte-array fields and validates all fields; projection intentionally skips unrelated fields, and is not an equivalent validation workload. Direct DataView is faster still. No Kit comparison, account-owner validation, live workload or general codec speedup is claimed. The [raw rounded samples and source hashes](bench-binary-results.json) are retained. Reproduce with node tools/artemis-kit-adapter/bench-binary.cjs.
+
+For qualification without registry access, bash tools/artemis-kit-adapter/verify.sh --offline runs the local contracts, stages and installs both local tarballs offline, checks CJS/ESM imports and uses an existing local TypeScript compiler for the independent core declaration fixture. It fails if that compiler is unavailable. The full verify.sh remains the upstream package/type/runtime gate. The new offline entry point is checked in but the complete repository run is pending; the isolated binary tests and type fixture passed separately.

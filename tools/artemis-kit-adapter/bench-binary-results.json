@@ -1,0 +1,75 @@
+{
+  "sourceCommit": "edd0e52cd4f745f989f4897045c82f77f034147d",
+  "sourceBlob": "bb5378fd6a8868084d250b0f2b4594f081e15f60",
+  "benchmarkBlob": "7557cf35e48abed0ef6e594f32576d4479ca6d98",
+  "node": "v22.16.0",
+  "v8": "12.4.254.21-node.26",
+  "cpu": "AMD EPYC 9V74 80-Core Processor",
+  "platform": "linux",
+  "arch": "x64",
+  "fixtureBytes": 1032,
+  "iterations": 50000,
+  "rounds": 7,
+  "unit": "microseconds per operation",
+  "notes": "Equivalent selected u64 value, not equivalent validation: full decode constructs and validates all fields and copies 32 byte arrays; projection only reads the selected field; direct DataView baseline uses a preconstructed view. No Kit or live account benchmark.",
+  "runs": [
+    {
+      "full-decode-then-field": [
+        5.58913008,
+        5.3884142,
+        5.39212752,
+        5.54552042,
+        5.67868118,
+        6.3287897,
+        5.79439456
+      ],
+      "projected-field": [
+        0.09091366,
+        0.08901086,
+        0.08118902,
+        0.08928814,
+        0.09359446,
+        0.07972226,
+        0.08983976
+      ],
+      "direct-dataview": [
+        0.02177142,
+        0.01581686,
+        0.0159725,
+        0.02573766,
+        0.01416964,
+        0.01574536,
+        0.01446808
+      ]
+    },
+    {
+      "full-decode-then-field": [
+        5.81972924,
+        5.67871152,
+        5.95999686,
+        5.56962978,
+        6.07417052,
+        5.47226256,
+        5.9808274
+      ],
+      "projected-field": [
+        0.09166684,
+        0.08622564,
+        0.08617436,
+        0.08894804,
+        0.0841652,
+        0.08249934,
+        0.09105594
+      ],
+      "direct-dataview": [
+        0.01790594,
+        0.01687522,
+        0.01967514,
+        0.01512224,
+        0.01675524,
+        0.01538782,
+        0.01449732
+      ]
+    }
+  ]
+}
