@@ -142,13 +142,21 @@ function compileArtemisLayout(schema, options = {}) {
             if(!Array.isArray(s.fields)||s.fields.length>4096)fail("Invalid struct fields");
             const names=new Map(),fields=[];let fixed=0,min=0;
             for(const pair of s.fields){if(!Array.isArray(pair)||pair.length!==2||typeof pair[0]!=="string"||names.has(pair[0]))fail("Invalid or duplicate field name");const [key,shape]=pair;const item=node(shape,depth+1,names);names.set(key,typeof shape==="string"?shape:null);fields.push({key,item,offset:fixed,countFrom:item.countFrom});fixed=fixed===undefined||item.fixed===undefined?undefined:sum(fixed,item.fixed,maxBytes);min=sum(min,item.min,maxBytes);}
-            const countFor=(v,f)=>f.countFrom===undefined?undefined:fieldValue(v,f.countFrom);
             const offsets=Object.create(null);
             for(const f of fields)if(f.offset!==undefined&&f.item.fixed!==undefined)offsets[f.key]=Object.freeze({offset:f.offset,size:f.item.fixed});
-            return {fixed,min,fields,offsets:Object.freeze(offsets),
+            const metadata={fixed,min,fields,offsets:Object.freeze(offsets)};
+            function put(out,key,value){if(key in out)Object.defineProperty(out,key,{value,enumerable:true,writable:true,configurable:true});else out[key]=value;}
+            // Keep ordinary structs on a dependency-free traversal. Only layouts
+            // with an actual count link pay the extra record lookup.
+            if(!fields.some(f=>f.countFrom!==undefined))return {...metadata,
+                size(v,b){if(!v||typeof v!=="object"||Array.isArray(v))fail("Expected struct record");charge(b,fields.length);let n=0;for(const f of fields)n=sum(n,f.item.size(fieldValue(v,f.key),b),maxBytes);return n;},
+                write(v,c){for(const f of fields)f.item.write(fieldValue(v,f.key),c);},
+                read(c){charge(c,fields.length);const out={};for(const f of fields)put(out,f.key,f.item.read(c));return out;} };
+            const countFor=(v,f)=>f.countFrom===undefined?undefined:fieldValue(v,f.countFrom);
+            return {...metadata,
                 size(v,b){if(!v||typeof v!=="object"||Array.isArray(v))fail("Expected struct record");charge(b,fields.length);let n=0;for(const f of fields)n=sum(n,f.item.size(fieldValue(v,f.key),b,countFor(v,f)),maxBytes);return n;},
                 write(v,c){for(const f of fields)f.item.write(fieldValue(v,f.key),c,countFor(v,f));},
-                read(c){charge(c,fields.length);const out={};for(const f of fields){const v=f.item.read(c,countFor(out,f));if(f.key in out)Object.defineProperty(out,f.key,{value:v,enumerable:true,writable:true,configurable:true});else out[f.key]=v;}return out;} };
+                read(c){charge(c,fields.length);const out={};for(const f of fields)put(out,f.key,f.item.read(c,countFor(out,f)));return out;} };
         }
         fail("Unknown binary schema kind");
     }
