@@ -30,3 +30,5 @@ const unsigned = plan.materialize(decodeArtemisAddress(blockhash), measuredConfi
 The example expects raw normalized instruction account/program keys and appropriate measured resource limits. Wire preparation produces fresh unsigned bytes; it does not verify signatures, account state, table/lifetime validity or on-chain delivery. Use a trusted host and re-sign after changing a message. Fetch environments must support streaming Fetch and text encoders. The standalone runtime does not automatically replay requests.
 
 This is an unpublished component set, not a drop-in replacement for all Kit exports, the complete generic codec API, wallet APIs or subscriptions. Pinned fixture, isolated oracle, and package-isolation evidence does not substitute for upstream API, validator and device qualification. See the repository's adapter guide and parity matrix.
+
+The binary surface also exposes asArtemisCodec for fixed/variable offset-based composition. The facade decodes a value at an offset; use the original compiled layout for exact-consumption validation and projected fields. Actual Kit composition remains a qualification gate.

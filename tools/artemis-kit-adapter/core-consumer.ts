@@ -27,3 +27,9 @@ void [projected,decodedName];
 layout.encode({amount:4,name:"hello",keys:[]});
 // @ts-expect-error unknown field
 layout.readField(raw,"missing");
+
+import {asArtemisCodec, type ArtemisComposableCodec} from "@selenus/artemis-core/binary";
+const composable:ArtemisComposableCodec<bigint>=asArtemisCodec(compileArtemisLayout("u64"));
+const readonlyBytes:Omit<Uint8Array,"copyWithin"|"fill"|"reverse"|"set"|"sort">=new Uint8Array(8);
+const decodedAmount:bigint=composable.read(readonlyBytes,0)[0];
+void decodedAmount;

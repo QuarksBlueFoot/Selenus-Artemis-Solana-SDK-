@@ -33,7 +33,7 @@ export interface ArtemisBinaryLayout<T> {
     readonly maxSize: number;
     readonly fieldOffsets: Readonly<Record<string, ArtemisFieldRange | undefined>>;
     getSizeFromValue(value: T): number;
-    encode(value: T): Uint8Array;
+    encode(value: T): Uint8Array<ArrayBuffer>;
     /** Validate size before writing; byte fields must not share the destination backing store. */
     write(value: T, bytes: Uint8Array, offset?: number): number;
     read(bytes: Uint8Array, offset?: number, end?: number, options?: ArtemisLayoutReadOptions): [T, number];
@@ -44,3 +44,18 @@ export interface ArtemisBinaryLayout<T> {
 }
 /** Compile a trusted schema once. No runtime imports, code generation or user codec callbacks. */
 export function compileArtemisLayout<const S extends ArtemisWireSchema>(schema: S, options?: ArtemisLayoutOptions): ArtemisBinaryLayout<ArtemisWireValue<S>>;
+
+/** Readonly typed-array view accepted by structural offset codecs. */
+export type ArtemisReadonlyBytes = Omit<Uint8Array, "copyWithin" | "fill" | "reverse" | "set" | "sort"> & { readonly [n: number]: number };
+export interface ArtemisOffsetCodec<T> {
+    readonly encode: (value: T) => Uint8Array<ArrayBuffer>;
+    readonly write: (value: T, bytes: Uint8Array, offset: number) => number;
+    readonly read: (bytes: ArtemisReadonlyBytes | Uint8Array, offset: number) => [T, number];
+    /** Decode one value at offset; unlike layout.decode, permits following bytes. */
+    readonly decode: (bytes: ArtemisReadonlyBytes | Uint8Array, offset?: number) => T;
+}
+export type ArtemisComposableCodec<T> = ArtemisOffsetCodec<T> & (
+    { readonly fixedSize: number } | { readonly maxSize: number; readonly getSizeFromValue: (value: T) => number }
+);
+/** Adapt a trusted compiled layout to the structural fixed/variable codec contract. */
+export function asArtemisCodec<T>(layout: ArtemisBinaryLayout<T>): ArtemisComposableCodec<T>;

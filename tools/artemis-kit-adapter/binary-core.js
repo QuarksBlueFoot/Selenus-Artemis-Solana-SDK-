@@ -143,4 +143,20 @@ function compileArtemisLayout(schema, options = {}) {
         readField(bytes,name,offset=0,end=bytes.length,readOptions={}){const f=fieldsByName.get(name);if(!f)fail("Field has no static byte range");const c=cursor(bytes,offset,end,readOptions.borrowBytes===true);take(c,f.offset);const stop=c.at+f.item.fixed;if(stop>c.end)fail("Truncated field");c.end=stop;return f.item.read(c);} });
 }
 
-module.exports = { compileArtemisLayout };
+/** Structural codec for consumers that compose offset-based encoders/decoders.
+ * Keep exact-consumption decoding on the original layout; this facade reads
+ * one value at the supplied offset. Variable codecs must omit fixedSize.
+ */
+function asArtemisCodec(layout) {
+    const common = {
+        encode: value => layout.encode(value),
+        write: (value, bytes, offset) => layout.write(value, bytes, offset),
+        read: (bytes, offset) => layout.read(bytes, offset),
+        decode: (bytes, offset = 0) => layout.read(bytes, offset)[0]
+    };
+    return Object.freeze(layout.fixedSize === undefined
+        ? { ...common, maxSize: layout.maxSize, getSizeFromValue: value => layout.getSizeFromValue(value) }
+        : { ...common, fixedSize: layout.fixedSize });
+}
+
+module.exports = { compileArtemisLayout, asArtemisCodec };

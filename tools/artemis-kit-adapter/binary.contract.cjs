@@ -79,3 +79,24 @@ test("20,000 independent DataView golden layouts and projected reads",()=>{
         assert.deepEqual(c.encode(value),raw);assert.deepEqual(c.decode(raw),value);assert.equal(c.readField(raw,"delta"),delta);
     }
 });
+
+
+test("composable facade distinguishes fixed and variable offsets without weakening exact decode",()=>{
+    const {asArtemisCodec}=require("./binary-core.js");
+    const fixedLayout=compile("u64"),variableLayout=compile({kind:"utf8",maxLength:32});
+    const fixedCodec=asArtemisCodec(fixedLayout),variableCodec=asArtemisCodec(variableLayout);
+    assert.equal(fixedCodec.fixedSize,8);assert.equal("fixedSize" in variableCodec,false);
+    assert.equal(variableCodec.getSizeFromValue("é"),6);
+    const out=new Uint8Array(20).fill(99);
+    const at=fixedCodec.write(18446744073709551615n,out,2);
+    const end=variableCodec.write("é",out,at);
+    assert.equal(end,16);assert.equal(out[1],99);assert.equal(out[end],99);
+    assert.deepEqual(fixedCodec.read(out,2),[18446744073709551615n,10]);
+    assert.deepEqual(variableCodec.read(out,at),["é",16]);
+    assert.equal(fixedCodec.decode(out,2),18446744073709551615n);
+    assert.equal(variableCodec.decode(out,at),"é");
+    assert.throws(()=>fixedLayout.decode(out));assert.throws(()=>variableLayout.decode(out.subarray(at)));
+    assert.deepEqual(fixedCodec.read(out.subarray(1),1),[18446744073709551615n,9]);
+    assert.throws(()=>fixedCodec.read(out,13));
+    const empty=asArtemisCodec(compile({kind:"struct",fields:[]}));assert.equal(empty.fixedSize,0);
+});

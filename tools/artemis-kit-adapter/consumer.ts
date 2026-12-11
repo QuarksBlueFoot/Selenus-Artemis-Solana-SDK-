@@ -64,3 +64,12 @@ import { prepareArtemisLegacy, compileArtemisLegacy, type ArtemisLegacyInput } f
 declare const legacyInput: ArtemisLegacyInput;
 const legacyPrepared = prepareArtemisLegacy(legacyInput);
 void [legacyPrepared.measure(), compileArtemisLegacy(legacyInput), legacyPrepared.materialize(legacyInput.recentBlockhash)];
+
+import { type Codec, getStructCodec, getU8Codec } from "@solana/kit";
+import { compileArtemisLayout, asArtemisCodec } from "@selenus/artemis-kit-adapter/binary";
+const artemisU64: Codec<bigint> = asArtemisCodec(compileArtemisLayout("u64"));
+const artemisString: Codec<string> = asArtemisCodec(compileArtemisLayout({kind:"utf8",maxLength:64}));
+const mixedRecord = getStructCodec([["tag",getU8Codec()],["amount",artemisU64],["name",artemisString]]);
+const mixedBytes = mixedRecord.encode({tag:1,amount:18446744073709551615n,name:"Artemis"});
+const mixedDecoded:bigint = mixedRecord.decode(mixedBytes).amount;
+void mixedDecoded;
