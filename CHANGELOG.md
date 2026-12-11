@@ -6,6 +6,8 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Add compiled binary layouts to the peer-free core: bounded cursors, exact sizing, signed/unsigned integer widths through 128 bits, canonical compact-u16, strict tags and UTF-8, nested arrays/structs, and projected fixed-offset fields. Add aggregate work limits, copy/borrow ownership and independent golden tests.
+
 - Stage upstream-neutral Artemis Core as a separate private npm package with no dependency or peer declarations. Emit shared address, legacy/V0, V1, RPC and JSON source surfaces in CJS/ESM with local structural types; retain the optional Kit signer adapter separately. Add offline isolation, type and source-equality gates.
 
 - Add independent legacy/V0 prepared wire compilation with canonical compact lengths, explicit account ordering and cost-aware lookup selection. Optimize actual wire bytes with bounded exact subset selection or greedy fallback, retain only owned prepared bytes, and bind fresh lifetimes into unsigned outputs. Add legacy fixture and exhaustive lookup-cost regression coverage.

@@ -1,0 +1,46 @@
+export type ArtemisWireScalar = "bool" | "shortU16" | "u8" | "i8" | "u16" | "i16" | "u32" | "i32" | "u64" | "i64" | "u128" | "i128";
+export type ArtemisWireSchema = ArtemisWireScalar
+    | { readonly kind: "bytes"; readonly length: number; readonly maxLength?: never }
+    | { readonly kind: "bytes"; readonly maxLength: number; readonly length?: never }
+    | { readonly kind: "utf8"; readonly maxLength: number; readonly length?: never }
+    | { readonly kind: "option"; readonly item: ArtemisWireSchema }
+    | { readonly kind: "array"; readonly item: ArtemisWireSchema; readonly length: number; readonly maxLength?: never }
+    | { readonly kind: "array"; readonly item: ArtemisWireSchema; readonly maxLength: number; readonly length?: never }
+    | { readonly kind: "struct"; readonly fields: readonly (readonly [string, ArtemisWireSchema])[] };
+export type ArtemisWireValue<S extends ArtemisWireSchema> =
+    S extends "bool" ? boolean :
+    S extends "u64" | "i64" | "u128" | "i128" ? bigint :
+    S extends ArtemisWireScalar ? number :
+    S extends { kind: "bytes" } ? Uint8Array :
+    S extends { kind: "utf8" } ? string :
+    S extends { kind: "option"; item: infer I extends ArtemisWireSchema } ? ArtemisWireValue<I> | null :
+    S extends { kind: "array"; item: infer I extends ArtemisWireSchema } ? readonly ArtemisWireValue<I>[] :
+    S extends { kind: "struct"; fields: infer F extends readonly (readonly [string, ArtemisWireSchema])[] } ?
+        { [P in F[number] as P[0]]: ArtemisWireValue<P[1]> } : never;
+export interface ArtemisLayoutOptions {
+    /** Per-value byte limit, at most 16 MiB. */
+    readonly maxBytes?: number;
+    /** Aggregate array elements and struct fields, at most 1,000,000. */
+    readonly maxItems?: number;
+}
+export interface ArtemisLayoutReadOptions {
+    /** Opt in to byte views that alias the caller's storage. Default is owned copies. */
+    readonly borrowBytes?: boolean;
+}
+export interface ArtemisFieldRange { readonly offset: number; readonly size: number }
+export interface ArtemisBinaryLayout<T> {
+    readonly fixedSize: number | undefined;
+    readonly maxSize: number;
+    readonly fieldOffsets: Readonly<Record<string, ArtemisFieldRange | undefined>>;
+    getSizeFromValue(value: T): number;
+    encode(value: T): Uint8Array;
+    /** Validate size before writing; byte fields must not share the destination backing store. */
+    write(value: T, bytes: Uint8Array, offset?: number): number;
+    read(bytes: Uint8Array, offset?: number, end?: number, options?: ArtemisLayoutReadOptions): [T, number];
+    /** Require exact input consumption. */
+    decode(bytes: Uint8Array, options?: ArtemisLayoutReadOptions): T;
+    /** Project a statically positioned fixed-width field; does not validate unrelated fields. */
+    readField<K extends keyof T & string>(bytes: Uint8Array, name: K, offset?: number, end?: number, options?: ArtemisLayoutReadOptions): T[K];
+}
+/** Compile a trusted schema once. No runtime imports, code generation or user codec callbacks. */
+export function compileArtemisLayout<const S extends ArtemisWireSchema>(schema: S, options?: ArtemisLayoutOptions): ArtemisBinaryLayout<ArtemisWireValue<S>>;

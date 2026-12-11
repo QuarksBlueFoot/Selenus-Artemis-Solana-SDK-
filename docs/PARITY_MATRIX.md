@@ -186,3 +186,7 @@ Solana's [upgrade tracker](https://solana.com/upgrades) distinguishes active 409
 ## Declared upstream dependency reachability
 
 The [pinned graph audit](../tools/artemis-kit-adapter/dependency-audit.cjs) records the 43 reachable Solana source manifests at Kit 8.6.0 (including the umbrella package). It distinguishes declared source edges from installed and bundled dependencies. The peer-free staged Artemis Core currently covers address, legacy/V0 and V1 wire preparation, lossless JSON and a structural HTTP transport. Actual upstream graph reductions are not claimed; public compatibility and resolved graph measurements are still required.
+
+### Standalone binary codec family (development)
+
+The peer-free core /binary entry point implements a bounded schema compiler for integer, byte/string, array, option and struct layouts, including static field projection. Node local tests cover all compact-u16 values and 20,000 DataView reference layouts. This is a partial replacement surface for Kit's codecs-core, codecs-numbers and codecs-data-structures families; it is not a complete API-compatible substitute. Generic composable and dependent codecs, sentinel collections, enum/union, float, map/set, offset/resize, base16/base64 and actual Codama output qualification remain pending. Review Kit 8.6.0 public semantics and [sentinel strategy PR](https://github.com/anza-xyz/kit/pull/2061) before adapting public contracts; preserve strict Artemis defaults separately from compatibility behavior. No new runtime or peer dependency is declared.

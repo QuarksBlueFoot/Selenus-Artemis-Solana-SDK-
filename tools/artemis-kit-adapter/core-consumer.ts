@@ -16,3 +16,14 @@ void [address,legacy.materialize(key),plan.materialize(key),prepareArtemisV1(inp
 plan.measure({priorityFeeLamports:1});
 // @ts-expect-error unsupported version
 prepareArtemisLegacy({version:1,feePayer:key,instructions:[]});
+
+import {compileArtemisLayout} from "@selenus/artemis-core/binary";
+const layout=compileArtemisLayout({kind:"struct",fields:[["amount","u64"],["name",{kind:"utf8",maxLength:16}],["keys",{kind:"array",item:{kind:"bytes",length:32},maxLength:4}]]});
+const raw=layout.encode({amount:4n,name:"hello",keys:[new Uint8Array(32)]});
+const projected:bigint=layout.readField(raw,"amount");
+const decodedName:string=layout.decode(raw).name;
+void [projected,decodedName];
+// @ts-expect-error u64 requires bigint
+layout.encode({amount:4,name:"hello",keys:[]});
+// @ts-expect-error unknown field
+layout.readField(raw,"missing");

@@ -221,3 +221,22 @@ node tools/artemis-kit-adapter/dependency-audit.cjs --kit-root /path/to/kit-v8.6
 ```
 
 The second command checks the snapshot against every reachable local source manifest. A future upstream branch must pass that graph audit, public API/behavior conformance and actual lockfile, tree-shaken bundle and workload comparisons before claiming eliminated installed dependencies. Artemis Core has no dependency or peer declarations, but it does not yet implement the full generic codec, crypto, realtime, RPC API, program and plugin surfaces covered by the upstream graph.
+
+## Compiled binary layouts
+
+The new /binary surface compiles a trusted ordered schema once into bounded readers and writers. It supports little-endian signed/unsigned 8–128-bit integers, canonical compact-u16, strict bool/option tags, fixed and u32-prefixed bytes, UTF-8, fixed and count-prefixed arrays, and structs. 64- and 128-bit values use bigint. It exposes fixed widths where known, exact size measurement, caller-owned offset writes, cursor reads and exact-consumption decode. A single cursor enforces the selected read/write window, and one aggregate budget charges both array elements and struct fields before nested work. Schema depth/node limits and a 16 MiB hard byte cap bound malformed inputs even for zero-width children.
+
+```ts
+import { compileArtemisLayout } from '@selenus/artemis-core/binary';
+const record = compileArtemisLayout({
+    kind: 'struct',
+    fields: [['owner', { kind: 'bytes', length: 32 }], ['amount', 'u64']]
+});
+const amount = record.readField(accountData, 'amount');
+```
+
+Projected reads visit only the selected statically positioned fixed-width field. They do not validate unrelated fields or account owner/discriminator; validate the full account when those invariants matter. Bytes are copied by default; explicit borrowBytes returns views into caller storage. Write inputs must remain stable and must not share the destination backing store. UTF-8 requires standard TextEncoder.encodeInto and fatal TextDecoder. No runtime imports, generated code, or external codec callbacks.
+
+The first subset uses Borsh-shaped count and byte prefixes but does not claim complete Borsh or Kit API/error compatibility. Remaining contracts include floats, unions/enums, map/set ordering, sentinel strategies, offset transforms, dependent layouts and generic composition. Kit already has composable codecs and dependent decoding; Artemis's distinct design is a compiled bounded schema with direct field projection, not a claim of industry-first binary serialization.
+
+Node 22.16.0 passed four local contract groups, including all 65,536 compact-u16 values, 20,000 independent DataView byte comparisons, integer boundaries, UTF-8, bounded nested structures, prototype names and ownership. The isolated TypeScript 5.8.3 fixture passed. Run node tools/artemis-kit-adapter/bench-binary.cjs for the warmed projected-read comparison. The broader Kit differential, full package installation and Codama generator integration remain gates.

@@ -1,0 +1,146 @@
+"use strict";
+
+const HARD_BYTES = 16_777_216;
+const HARD_ITEMS = 1_000_000;
+const fail = message => { throw new RangeError(message); };
+const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+function integer(value, min, max, name) {
+    if (!Number.isSafeInteger(value) || value < min || value > max) fail("Invalid " + name);
+    return value;
+}
+function byteArray(value) {
+    if (!(value instanceof Uint8Array)) fail("Expected Uint8Array");
+    return value;
+}
+function take(cursor, size) {
+    if (size > cursor.end - cursor.at) fail("Binary layout exceeds read/write window");
+    const at = cursor.at;
+    cursor.at += size;
+    return at;
+}
+function charge(budget, count) {
+    if (count > budget.items) fail("Binary layout item budget exceeded");
+    budget.items -= count;
+}
+function sum(a, b, cap) {
+    if (b > cap - a) fail("Binary layout byte budget exceeded");
+    return a + b;
+}
+function utf8Size(value, limit) {
+    if (typeof value !== "string" || value.length > limit) fail("Invalid UTF-8 string size");
+    let size = 0;
+    for (let i = 0; i < value.length; i++) {
+        const c = value.charCodeAt(i);
+        if (c < 0x80) size++;
+        else if (c < 0x800) size += 2;
+        else if (c >= 0xd800 && c <= 0xdbff) {
+            const next = value.charCodeAt(++i);
+            if (!(next >= 0xdc00 && next <= 0xdfff)) fail("Unpaired UTF-16 surrogate");
+            size += 4;
+        } else if (c >= 0xdc00 && c <= 0xdfff) fail("Unpaired UTF-16 surrogate");
+        else size += 3;
+        if (size > limit) fail("UTF-8 byte bound exceeded");
+    }
+    return size;
+}
+
+// Nodes share one bounded cursor and item budget, including nested arrays.
+// A compiled node never retains the caller's schema or invokes user codecs.
+function compileArtemisLayout(schema, options = {}) {
+    const maxBytes = integer(options.maxBytes ?? HARD_BYTES, 0, HARD_BYTES, "maxBytes");
+    const maxItems = integer(options.maxItems ?? 65_536, 0, HARD_ITEMS, "maxItems");
+    let nodes = 0, encoder, decoder;
+    const encoderFor = () => encoder ??= new TextEncoder();
+    const decoderFor = () => decoder ??= new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    const cap = size => integer(size, 0, maxBytes, "layout size");
+    const fieldValue = (value, key) => {
+        if (!value || typeof value !== "object" || Array.isArray(value)) fail("Expected struct record");
+        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+        if (!descriptor || !own(descriptor, "value")) fail("Missing or accessor struct field: " + key);
+        return descriptor.value;
+    };
+    function node(s, depth) {
+        if (++nodes > 4096 || depth > 32) fail("Binary schema complexity exceeded");
+        if (typeof s === "string") {
+            if (s === "bool") return { fixed:1, min:1,
+                size(v){ if (typeof v !== "boolean") fail("Expected boolean"); return 1; },
+                write(v,c){ c.bytes[take(c,1)] = v ? 1 : 0; },
+                read(c){ const v=c.bytes[take(c,1)]; if(v>1)fail("Invalid boolean tag"); return v===1; } };
+            if (s === "shortU16") return { min:1,
+                size(v){ integer(v,0,65535,"compact-u16"); return v<128?1:v<16384?2:3; },
+                write(v,c){ while(v>=128){c.bytes[take(c,1)]=(v&127)|128;v>>>=7;}c.bytes[take(c,1)]=v; },
+                read(c){ let n=0;for(let i=0;i<3;i++){const v=c.bytes[take(c,1)];if(i===2&&v>3)fail("compact-u16 overflow");n|=(v&127)<<(7*i);if(!(v&128)){if(i&&v===0)fail("Noncanonical compact-u16");return n;}}fail("Overlong compact-u16"); } };
+            const match = /^([ui])(8|16|32|64|128)$/.exec(s);
+            if (!match) fail("Unknown binary scalar");
+            const signed=match[1]==="i", bits=Number(match[2]), width=bits/8, big=bits>=64;
+            const bound=1n<<BigInt(bits-(signed?1:0));
+            const min= signed ? -bound : 0n, max=bound-1n;
+            const method=(signed?"Int":"Uint")+bits;
+            const get=DataView.prototype[(big?"getBig":"get")+method],set=DataView.prototype[(big?"setBig":"set")+method];
+            return {fixed:width,min:width,
+                size(v){if(big){if(typeof v!=="bigint"||v<min||v>max)fail("Invalid "+s);}else integer(v,Number(min),Number(max),s);return width;},
+                write(v,c){const at=take(c,width);if(bits===128){const n=BigInt.asUintN(128,v);c.view.setBigUint64(at,n&0xffffffffffffffffn,true);c.view.setBigUint64(at+8,n>>64n,true);}else set.call(c.view,at,v,true);},
+                read(c){const at=take(c,width);if(bits===128){const n=c.view.getBigUint64(at,true)|(c.view.getBigUint64(at+8,true)<<64n);return signed?BigInt.asIntN(128,n):n;}return get.call(c.view,at,true);} };
+        }
+        if (!s || typeof s !== "object") fail("Invalid binary schema");
+        if (s.kind === "bytes" || s.kind === "utf8") {
+            const string=s.kind==="utf8", fixed=s.length!==undefined;
+            if(string&&fixed)fail("UTF-8 requires a byte-length prefix");
+            if(fixed&&s.maxLength!==undefined)fail("Choose fixed or prefixed bytes");
+            const limit=cap(fixed?s.length:s.maxLength), prefix=fixed?0:4;
+            const length=v=>string?utf8Size(v,limit):byteArray(v).length;
+            return {fixed:fixed?limit:undefined,min:fixed?limit:4,
+                size(v,b){const n=length(v);if(n>limit||(fixed&&n!==limit))fail("Binary byte length exceeded");if(!string&&b.target&&v.buffer===b.target)fail("Byte input aliases write destination");return sum(prefix,n,maxBytes);},
+                write(v,c){const n=length(v);if(!fixed)c.view.setUint32(take(c,4),n,true);const at=take(c,n);if(string){const r=encoderFor().encodeInto(v,c.bytes.subarray(at,at+n));if(r.read!==v.length||r.written!==n)fail("UTF-8 encoding size mismatch");}else c.bytes.set(v,at);},
+                read(c){const n=fixed?limit:c.view.getUint32(take(c,4),true);if(n>limit)fail("Binary byte length exceeded");const at=take(c,n),v=c.bytes.subarray(at,at+n);if(string)return decoderFor().decode(v);return c.borrow?v:Uint8Array.from(v);} };
+        }
+        if (s.kind === "option") {
+            const item=node(s.item,depth+1);
+            return {min:1,size(v,b){return v===null?1:sum(1,item.size(v,b),maxBytes);},write(v,c){c.bytes[take(c,1)]=v===null?0:1;if(v!==null)item.write(v,c);},read(c){const tag=c.bytes[take(c,1)];if(tag>1)fail("Invalid option tag");return tag?item.read(c):null;}};
+        }
+        if (s.kind === "array") {
+            const fixed=s.length!==undefined;
+            if(fixed&&s.maxLength!==undefined)fail("Choose fixed or prefixed array");
+            const limit=integer(fixed?s.length:s.maxLength,0,HARD_ITEMS,"array count"),item=node(s.item,depth+1);
+            const width=fixed&&item.fixed!==undefined?cap(limit*item.fixed):undefined;
+            return {fixed:width,min:fixed?cap(limit*item.min):4,
+                size(v,b){if(!Array.isArray(v)||v.length>limit||(fixed&&v.length!==limit))fail("Invalid array count");charge(b,v.length);let n=fixed?0:4;for(let i=0;i<v.length;i++)n=sum(n,item.size(v[i],b),maxBytes);return n;},
+                write(v,c){if(!fixed)c.view.setUint32(take(c,4),v.length,true);for(let i=0;i<v.length;i++)item.write(v[i],c);},
+                read(c){const n=fixed?limit:c.view.getUint32(take(c,4),true);if(n>limit||n*item.min>c.end-c.at)fail("Invalid array count or truncated items");charge(c,n);const out=new Array(n);for(let i=0;i<n;i++)out[i]=item.read(c);return out;} };
+        }
+        if (s.kind === "struct") {
+            if(!Array.isArray(s.fields)||s.fields.length>4096)fail("Invalid struct fields");
+            const names=new Set(),fields=[];let fixed=0,min=0;
+            for(const pair of s.fields){if(!Array.isArray(pair)||pair.length!==2||typeof pair[0]!=="string"||names.has(pair[0]))fail("Invalid or duplicate field name");const [key,shape]=pair;names.add(key);const item=node(shape,depth+1);fields.push({key,item,offset:fixed});fixed=fixed===undefined||item.fixed===undefined?undefined:sum(fixed,item.fixed,maxBytes);min=sum(min,item.min,maxBytes);}
+            const offsets=Object.create(null);
+            for(const f of fields)if(f.offset!==undefined&&f.item.fixed!==undefined)offsets[f.key]=Object.freeze({offset:f.offset,size:f.item.fixed});
+            return {fixed,min,fields,offsets:Object.freeze(offsets),
+                size(v,b){if(!v||typeof v!=="object"||Array.isArray(v))fail("Expected struct record");charge(b,fields.length);let n=0;for(const f of fields)n=sum(n,f.item.size(fieldValue(v,f.key),b),maxBytes);return n;},
+                write(v,c){for(const f of fields)f.item.write(fieldValue(v,f.key),c);},
+                read(c){charge(c,fields.length);const out={};for(const f of fields){const v=f.item.read(c);if(f.key in out)Object.defineProperty(out,f.key,{value:v,enumerable:true,writable:true,configurable:true});else out[f.key]=v;}return out;} };
+        }
+        fail("Unknown binary schema kind");
+    }
+    const root=node(schema,0);
+    if(root.min>maxBytes)fail("Minimum layout exceeds byte budget");
+    function cursor(bytes,offset,end,borrow) {
+        byteArray(bytes);integer(offset,0,bytes.length,"offset");integer(end,offset,bytes.length,"end");
+        return {bytes,view:new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),at:offset,end:Math.min(end,offset+maxBytes),items:maxItems,borrow};
+    }
+    function size(value){return cap(root.size(value,{items:maxItems}));}
+    function write(value,bytes,offset=0){
+        byteArray(bytes);integer(offset,0,bytes.length,"offset");const n=cap(root.size(value,{items:maxItems,target:bytes.buffer}));
+        if(n>bytes.length-offset)fail("Insufficient destination bytes");
+        const c=cursor(bytes,offset,offset+n,false);root.write(value,c);if(c.at!==offset+n)fail("Binary write size mismatch");return c.at;
+    }
+    function read(bytes,offset=0,end=bytes.length,readOptions={}){
+        const c=cursor(bytes,offset,end,readOptions.borrowBytes===true);const value=root.read(c);return [value,c.at];
+    }
+    const fieldsByName=new Map((root.fields||[]).filter(f=>own(root.offsets,f.key)).map(f=>[f.key,f]));
+    return Object.freeze({fixedSize:root.fixed,maxSize:root.fixed??maxBytes,fieldOffsets:root.offsets||Object.freeze(Object.create(null)),getSizeFromValue:size,write,read,
+        encode(value){const bytes=new Uint8Array(size(value));const c=cursor(bytes,0,bytes.length,false);root.write(value,c);if(c.at!==bytes.length)fail("Binary write size mismatch");return bytes;},
+        decode(bytes,readOptions={}){byteArray(bytes);if(bytes.length>maxBytes)fail("Binary layout byte budget exceeded");const [value,end]=read(bytes,0,bytes.length,readOptions);if(end!==bytes.length)fail("Trailing binary data");return value;},
+        readField(bytes,name,offset=0,end=bytes.length,readOptions={}){const f=fieldsByName.get(name);if(!f)fail("Field has no static byte range");const c=cursor(bytes,offset,end,readOptions.borrowBytes===true);take(c,f.offset);const stop=c.at+f.item.fixed;if(stop>c.end)fail("Truncated field");c.end=stop;return f.item.read(c);} });
+}
+
+module.exports = { compileArtemisLayout };

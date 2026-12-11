@@ -16,7 +16,7 @@ test("core has no peers or upstream declarations and shares the adapter's exact 
         assert.equal(manifest.name,"@selenus/artemis-core");
         assert.equal(manifest.private,true);
         for(const field of ["dependencies","optionalDependencies","peerDependencies","peerDependenciesMeta"]) assert.deepEqual(manifest[field]||{},{});
-        for(const name of ["address","legacy","v1","rpc","json"]){
+        for(const name of ["address","legacy","v1","rpc","json","binary"]){
             for(const ext of [".cjs",".mjs",".d.cts",".d.mts"]){
                 const core = fs.readFileSync(path.join(dest,name+ext),"utf8");
                 assert.equal(core,fs.readFileSync(path.join(adapter,name+ext),"utf8"));
@@ -28,6 +28,8 @@ test("core has no peers or upstream declarations and shares the adapter's exact 
         }
         for(const ext of [".cjs",".mjs"]){
             const core = ext===".cjs"?require(path.join(dest,"index"+ext)):await import(pathToFileURL(path.join(dest,"index"+ext)).href);
+            const field=core.compileArtemisLayout("u64");
+            assert.equal(field.decode(field.encode(18446744073709551615n)),18446744073709551615n);
             const key=core.decodeArtemisAddress("1".repeat(32));
             assert.equal(core.encodeArtemisAddress(key),"1".repeat(32));
             const payer=new Uint8Array(32).fill(1);

@@ -8,6 +8,7 @@ const native = path.join(root, "advanced/artemis-react-native");
 // One implementation for each surface. The pure core and compatibility
 // package are staged from the same sources, not separately maintained forks.
 const coreModules = [
+    ["binary", "binary-core", "module.exports = { compileArtemisLayout };"],
     ["address", "address-core", "module.exports = { decodeArtemisAddress, encodeArtemisAddress };"],
     ["legacy", "legacy-core", "module.exports = { LEGACY_WIRE_LIMITS, prepareArtemisLegacy, compileArtemisLegacy };"],
     ["v1", "v1-core", "module.exports = { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget };"],
