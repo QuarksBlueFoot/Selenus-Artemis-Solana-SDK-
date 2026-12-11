@@ -401,3 +401,24 @@ The bounded session rejects unknown subscription IDs, response correlation failu
 Modern block subscriptions require explicit version 1 support. A null block or non-null error is a terminal block-gap for that group, never an empty successful block. See the [Solana blockSubscribe contract](https://solana.com/developers/docs/rpc/websocket/blocksubscribe) and [signatureSubscribe contract](https://solana.com/developers/docs/rpc/websocket/signaturesubscribe). The new isolated JavaScript tests use the actual Artemis lossless JSON codec and deterministic text hosts: 500 complete coalesced-subscription lifecycle models, cancellation before acknowledgement, exact u64 IDs and values, bounded queues, block failure, signature completion, malformed response/notification, unknown/reused IDs and transport cleanup. The Node contract also includes an acknowledgement timeout fixture. Standard socket adapter tests use a simulated socket, not a real validator or mobile device. No matched throughput, heap or upstream replacement claim is made; full package and actual Kit subscription transport conformance remain gates.
 
 Shared-frame retention now charges the source text length once, regardless of fanout. An isolated 128-consumer fixture retains exactly one frame charge, releases it on the final queued reference, and checks bounded overflow isolation, explicit failed-lease closure and completed signature drain after disconnect. This is an accounting invariant, not a measured 128x heap reduction. The existing 500 lifecycle models and eleven edge cases passed again. Context-independent JSON parsing supplies an undefined request context to the injected lossless codec. No additional runtime dependencies are declared.
+
+### Kit subscriptions on an Artemis session
+
+createArtemisKitSubscriptionsTransport turns a session into the transport Kit's createSolanaRpcSubscriptionsFromTransport expects. It replaces Kit's WebSocket channel, JSON handling and subscription coalescing for that client; Kit's typed API, its request and notification transformers and its async iterator stay in use, so values have Kit's types.
+
+```ts
+import { createSolanaRpcSubscriptionsFromTransport } from '@solana/kit';
+import { createArtemisSubscriptionSession, createArtemisWebSocketHost, createArtemisKitSubscriptionsTransport } from '@selenus/artemis-kit-adapter/realtime';
+import { artemisRpcJsonCodec } from '@selenus/artemis-kit-adapter/json';
+
+const session = createArtemisSubscriptionSession(createArtemisWebSocketHost(openSocket), artemisRpcJsonCodec);
+const subscriptions = createSolanaRpcSubscriptionsFromTransport(createArtemisKitSubscriptionsTransport(session));
+for await (const event of await subscriptions.slotNotifications().subscribe({ abortSignal })) consume(event.slot);
+```
+
+Each Kit plan gets a private channel that speaks Kit's subscribe, acknowledge, notify and unsubscribe exchange and maps it onto one lease. Plans with equivalent parameters share one registration on the node whatever their key order. The node's subscription identifier never leaves the session, so an identifier above 2^53 cannot be rounded on the way through. A refused subscription rejects subscribe() with Kit's own SolanaError. A dropped connection, a queue overflow or a protocol fault is thrown from the iterator as ArtemisSubscriptionGapError; iteration never ends silently. Aborting before the node acknowledges releases the lease, and the registration is retired once the acknowledgement arrives.
+
+Until a consumer starts iterating, notifications wait in the lease's bounded queue and overflow is reported as a gap. Once a consumer iterates, Kit's iterator does its own queueing, and Kit drops notifications that arrive when no iterator is attached; neither is changed here. The lease also exposes ready(), which resolves when the node acknowledges the registration.
+
+Open: the session does not reconnect, ping or pool connections, so this is not a replacement for Kit's default subscriptions client on a long-lived connection. Reactive stores, browsers and React Native are not qualified. The opt-in live check compared eight slot notifications per connection against Kit's default client on public devnet once.
+

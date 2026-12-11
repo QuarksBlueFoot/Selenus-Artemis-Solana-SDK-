@@ -213,3 +213,88 @@ async function sharedFrameContracts(api,json){
 test("shared frame accounting and completed signature drain after disconnect",async()=>{
     assert.deepEqual(await sharedFrameContracts(api,json),{sharedConsumers:128,chargedCopies:1,completedSignatureDrain:true,failedReturn:true,globalCapIsolation:true});
 });
+
+// A Kit-shaped plan without Kit: send the subscribe message, and only then
+// listen for its acknowledgement, exactly as Kit's executor orders them.
+test("a Kit-shaped plan is served by one lease with held delivery, readiness and release",async()=>{
+    const {createArtemisSubscriptionSession:create,createArtemisKitSubscriptionsTransport:kit,ArtemisSubscriptionGapError:Gap,ArtemisSubscriptionRpcError:Rpc}=api;
+    const tick=()=>new Promise(resolve=>setTimeout(resolve,2));
+    function fixture(options){
+        let receiver;const requests=[];
+        const session=create({send(raw){requests.push(json.fromJson(raw));},listen(r){receiver=r;return ()=>{};},close(){}},json,options);
+        const raw=value=>receiver.message(json.toJson(value));
+        return {session,requests,raw,ack:(i,result)=>raw({jsonrpc:"2.0",id:requests[i].id,result}),
+            notify:(id,result)=>raw({jsonrpc:"2.0",method:"slotNotification",params:{subscription:id,result}}),end:()=>receiver.end()};
+    }
+    // Returns the channel after the acknowledgement, with nothing listening for notifications yet.
+    async function plan({channel,signal}){
+        const errors=[];channel.on("error",error=>errors.push(error),{signal});
+        await channel.send({jsonrpc:"2.0",id:"7",method:"slotSubscribe",params:[]});
+        const reply=await new Promise(resolve=>{const stop=channel.on("message",message=>{if(message.id==="7"){stop();resolve(message);}});});
+        return {channel,reply,errors};
+    }
+    const a=fixture();
+    const lease=a.session.subscribe("slotSubscribe");
+    let announced=false;const readiness=lease.ready().then(()=>{announced=true;});
+    await tick();assert.equal(announced,false);
+    const transport=kit(a.session),abort=new AbortController();
+    const pending=transport({execute:plan,signal:abort.signal});
+    await tick();assert.equal(a.requests.length,1);
+    a.ack(0,41n);await readiness;assert.equal(announced,true);await lease.ready();
+    const {channel,reply}=await pending;
+    assert.deepEqual(reply,{jsonrpc:"2.0",id:"7",result:1});
+    await assert.rejects(channel.send({jsonrpc:"2.0",id:"8",method:"slotSubscribe",params:[]}),RangeError);
+    // Nothing listens yet: values wait in order and the lease is not drained past one held message.
+    for(let slot=1n;slot<=3n;slot++)a.notify(41n,{slot,parent:slot-1n,root:0n});
+    await tick();
+    const seen=[];channel.on("message",message=>seen.push(message));
+    await tick();
+    assert.deepEqual(seen.map(m=>[m.method,m.params.subscription,m.params.result.slot]),
+        [["slotNotification",1,1n],["slotNotification",1,2n],["slotNotification",1,3n]]);
+    assert.equal(seen[0].params.result,(await lease.next()).value);
+    await channel.send({jsonrpc:"2.0",id:"9",method:"slotUnsubscribe",params:[1]});
+    lease.close();await tick();
+    assert.equal(a.requests[1].method,"slotUnsubscribe");assert.deepEqual(a.requests[1].params,[41n]);
+
+    // Unread values stay bounded by the lease; the gap reaches a listener that registers later.
+    const b=fixture({queueCapacity:2});
+    const slow=kit(b.session)({execute:plan,signal:new AbortController().signal});
+    await tick();b.ack(0,5n);const held=await slow;
+    for(let slot=1n;slot<=6n;slot++)b.notify(5n,{slot,parent:0n,root:0n});
+    await tick();
+    // The value read before the overflow is delivered first, then the gap.
+    const late=[],order=[];
+    held.channel.on("error",error=>{late.push(error);order.push("gap");});
+    held.channel.on("message",message=>order.push(message.params.result.slot));await tick();
+    assert.ok(late[0] instanceof Gap&&late[0].reason==="overflow");
+    assert.deepEqual(order,[1n,"gap"]);
+    assert.equal(b.session.stats().leases,0);
+
+    const c=fixture();
+    const refused=kit(c.session)({execute:plan,signal:new AbortController().signal});
+    await tick();c.raw({jsonrpc:"2.0",id:c.requests[0].id,error:{code:-32602,message:"Invalid params"}});
+    assert.deepEqual((await refused).reply,{jsonrpc:"2.0",id:"7",error:{code:-32602,message:"Invalid params"}});
+    const direct=c.session.subscribe("rootSubscribe");const failed=direct.ready();
+    await tick();c.raw({jsonrpc:"2.0",id:c.requests[1].id,error:{code:-32601,message:"Method not found"}});
+    await assert.rejects(failed,error=>error instanceof Rpc&&error.code===-32601);
+
+    // Aborted before the acknowledgement: no plan-level unsubscribe exists, so the transport releases the lease.
+    const d=fixture(),early=new AbortController();
+    const abandoned=kit(d.session)({signal:early.signal,execute:async({channel,signal})=>{
+        await channel.send({jsonrpc:"2.0",id:"1",method:"slotSubscribe",params:[]});
+        await new Promise((_,reject)=>signal.addEventListener("abort",()=>reject(signal.reason)));
+    }});
+    await tick();early.abort(new Error("stop"));
+    await assert.rejects(abandoned,/stop/);
+    assert.equal(d.session.stats().leases,0);
+    d.ack(0,9n);await tick();
+    assert.deepEqual(d.requests.map(r=>r.method),["slotSubscribe","slotUnsubscribe"]);
+
+    const e=fixture();
+    const live=kit(e.session)({execute:plan,signal:new AbortController().signal});
+    await tick();e.ack(0,2n);const open=await live;e.end();await tick();
+    assert.ok(open.errors[0] instanceof Gap&&open.errors[0].reason==="disconnected");
+    assert.throws(()=>kit(null),TypeError);
+    await assert.rejects(kit(e.session)({}),TypeError);
+    for(const f of [a,b,c,d,e])f.session.close();
+});

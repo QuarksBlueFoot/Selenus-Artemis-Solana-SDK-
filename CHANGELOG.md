@@ -6,6 +6,8 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Add a Kit subscriptions transport served by one Artemis realtime session. Kit keeps its request and notification transformers and its iterator; the socket, lossless JSON, coalescing and retirement come from the session. Add lease readiness, and compare slot notifications with Kit's default subscriptions on a live cluster in the opt-in check.
+
 - Fix V1 limit resolution on live clusters: a gate address that is funded but not yet owned by the Feature program now reads as inactive instead of failing the whole refresh. Add opt-in live checks for limit resolution and for the realtime subscription session over a real WebSocket.
 
 - Add an independent lossless realtime subscription session with canonical request coalescing, per-consumer bounded leases, exact identifiers, reference-owned retirement and explicit notification-gap failures. Include a standard connected WebSocket host and deterministic lifecycle contracts without new runtime dependencies.

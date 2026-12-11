@@ -8,7 +8,7 @@ const native = path.join(root, "advanced/artemis-react-native");
 // One implementation for each surface. The pure core and compatibility
 // package are staged from the same sources, not separately maintained forks.
 const coreModules = [
-    ["realtime", "realtime-core", "module.exports = { createArtemisSubscriptionSession, createArtemisWebSocketHost, ArtemisSubscriptionGapError, ArtemisSubscriptionRpcError };"],
+    ["realtime", "realtime-core", "module.exports = { createArtemisSubscriptionSession, createArtemisWebSocketHost, createArtemisKitSubscriptionsTransport, ArtemisSubscriptionGapError, ArtemisSubscriptionRpcError };"],
     ["text", "text-core", "module.exports = { createArtemisTextCodec };"],
     ["binary", "binary-core", "module.exports = { compileArtemisLayout, asArtemisCodec };"],
     ["address", "address-core", "module.exports = { decodeArtemisAddress, encodeArtemisAddress };"],

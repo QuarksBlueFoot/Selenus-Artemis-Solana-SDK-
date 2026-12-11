@@ -13,7 +13,7 @@ This private development package is the upstream-neutral boundary. It has no dec
 | /v1 | Prepared V1 wire compiler, strict resource migration, indexed inspection and feature-evidence policy |
 | /json | Lossless, bounded JSON codec |
 | /rpc | Structural single-request RPC transport and optional streaming Fetch host |
-| /realtime | Shared lossless subscription sessions, bounded consumer leases and explicit gap errors |
+| /realtime | Shared lossless subscription sessions, bounded consumer leases, explicit gap errors and a structural Kit subscriptions transport |
 
 Use individual subpaths to avoid loading unrelated components. Both CommonJS and ESM have matching declarations. The root exports the same primitives. The optional Kit adapter retains its own signer type peer; this core never imports it.
 

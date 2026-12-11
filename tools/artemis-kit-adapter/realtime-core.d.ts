@@ -35,6 +35,8 @@ export interface ArtemisSubscriptionOptions {
 export interface ArtemisSubscriptionLease extends AsyncIterableIterator<ArtemisSubscriptionValue, undefined> {
     next(): Promise<IteratorResult<ArtemisSubscriptionValue, undefined>>;
     return(): Promise<IteratorResult<ArtemisSubscriptionValue, undefined>>;
+    /** Resolves once the node acknowledges the registration; rejects if the lease fails first. */
+    ready(): Promise<void>;
     /** Cancel only this local consumer. Buffered values are discarded. */
     close(): void;
 }
@@ -63,3 +65,23 @@ export function createArtemisSubscriptionSession(
 /** Takes exclusive ownership of a standard, already-open text WebSocket. */
 export function createArtemisWebSocketHost(socket: WebSocket,
     options?: {readonly maxBufferedBytes?: number}): ArtemisSubscriptionHost;
+
+/**
+ * The private per-plan channel handed to Kit's plan executor. Structural; no Kit import.
+ * The error channel carries ArtemisSubscriptionGapError values, not Kit's own channel errors.
+ */
+export interface ArtemisKitSubscriptionsChannel {
+    on(type: "message" | "error", subscriber: (value: never) => void, options?: {readonly signal?: AbortSignal}): () => void;
+    send(message: unknown): Promise<void>;
+}
+/**
+ * A Kit RpcSubscriptionsTransport served by one Artemis session. Pass it to
+ * createSolanaRpcSubscriptionsFromTransport. Kit's own iterator queues
+ * notifications once a consumer is attached.
+ */
+export function createArtemisKitSubscriptionsTransport(
+    session: ArtemisSubscriptionSession, options?: {readonly queueCapacity?: number}
+): <T>(config: {
+    readonly execute: (config: {readonly channel: ArtemisKitSubscriptionsChannel; readonly signal: AbortSignal}) => Promise<T>;
+    readonly signal: AbortSignal;
+}) => Promise<T>;

@@ -80,3 +80,17 @@ const textPrimitive: VariableSizeCodec<string> = createArtemisTextCodec("base64"
 const prefixedText = addCodecSizePrefix(textPrimitive, getU32Codec());
 const prefixedTextValue: string = prefixedText.decode(prefixedText.encode("Zm9v"));
 void prefixedTextValue;
+
+import { createSolanaRpcSubscriptionsFromTransport, type RpcSubscriptionsTransport } from "@solana/kit";
+import { createArtemisKitSubscriptionsTransport, type ArtemisSubscriptionSession } from "@selenus/artemis-kit-adapter/realtime";
+declare const subscriptionSession: ArtemisSubscriptionSession;
+const subscriptionsTransport: RpcSubscriptionsTransport = createArtemisKitSubscriptionsTransport(subscriptionSession, { queueCapacity: 64 });
+const kitSubscriptions = createSolanaRpcSubscriptionsFromTransport(subscriptionsTransport);
+async function subscriptionConsumerFixture(abortSignal: AbortSignal) {
+    for await (const event of await kitSubscriptions.slotNotifications().subscribe({ abortSignal })) {
+        const slot: bigint = event.slot;
+        void slot;
+        break;
+    }
+}
+void subscriptionConsumerFixture;

@@ -209,3 +209,104 @@ test('a live cluster streams lossless notifications through one coalesced subscr
         session.close();
     }
 });
+
+import { createSolanaRpcSubscriptions, createSolanaRpcSubscriptionsFromTransport } from '@solana/kit';
+import { createArtemisKitSubscriptionsTransport, ArtemisSubscriptionGapError } from '@selenus/artemis-kit-adapter/realtime';
+
+function scriptedSession() {
+    let receiver; const sent = [];
+    const session = createArtemisSubscriptionSession(
+        { send(text) { sent.push(codec.fromJson(text)); }, listen(r) { receiver = r; return () => {}; }, close() {} }, codec);
+    return { sent, session, raw: value => receiver.message(codec.toJson(value)), end: () => receiver.end() };
+}
+const settle = () => new Promise(resolve => setTimeout(resolve, 5));
+
+test('actual Kit subscriptions run on one Artemis session with its own transformers intact', async () => {
+    const clock = address('SysvarC1ock11111111111111111111111111111111');
+    const a = scriptedSession();
+    const subscriptions = createSolanaRpcSubscriptionsFromTransport(createArtemisKitSubscriptionsTransport(a.session));
+    const [one, two] = [new AbortController(), new AbortController()];
+    // Kit builds two plans with different key orders; the node sees one registration.
+    const first = subscriptions.accountNotifications(clock, { commitment: 'confirmed', encoding: 'base64' }).subscribe({ abortSignal: one.signal });
+    const second = subscriptions.accountNotifications(clock, { encoding: 'base64', commitment: 'confirmed' }).subscribe({ abortSignal: two.signal });
+    await settle();
+    assert.equal(a.sent.length, 1);
+    assert.deepEqual([a.sent[0].method, a.sent[0].params], ['accountSubscribe', [clock, { commitment: 'confirmed', encoding: 'base64' }]]);
+    a.raw({ jsonrpc: '2.0', id: a.sent[0].id, result: unsafe });
+    const iterators = [(await first)[Symbol.asyncIterator](), (await second)[Symbol.asyncIterator]()];
+    const reads = iterators.map(iterator => iterator.next());
+    const value = { lamports: maximum, data: ['AQ==', 'base64'], owner: account, executable: false, rentEpoch: maximum, space: 1n };
+    a.raw({ jsonrpc: '2.0', method: 'accountNotification', params: { subscription: unsafe, result: { context: { slot: unsafe }, value } } });
+    for (const read of reads) assert.deepEqual((await read).value, { context: { slot: unsafe }, value });
+    one.abort(); await settle();
+    assert.equal(a.sent.length, 1);
+    two.abort(); await settle();
+    assert.deepEqual([a.sent[1].method, a.sent[1].params], ['accountUnsubscribe', [unsafe]]);
+
+    const b = scriptedSession();
+    const refused = createSolanaRpcSubscriptionsFromTransport(createArtemisKitSubscriptionsTransport(b.session))
+        .slotNotifications().subscribe({ abortSignal: new AbortController().signal });
+    await settle();
+    b.raw({ jsonrpc: '2.0', id: b.sent[0].id, error: { code: -32602, message: 'Invalid params' } });
+    await assert.rejects(refused, err => isSolanaError(err) && err.context.__code === -32602);
+
+    const c = scriptedSession();
+    const stream = createSolanaRpcSubscriptionsFromTransport(createArtemisKitSubscriptionsTransport(c.session))
+        .slotNotifications().subscribe({ abortSignal: new AbortController().signal });
+    await settle();
+    c.raw({ jsonrpc: '2.0', id: c.sent[0].id, result: 3 });
+    const slots = (await stream)[Symbol.asyncIterator]();
+    const next = slots.next();
+    c.raw({ jsonrpc: '2.0', method: 'slotNotification', params: { subscription: 3, result: { slot: 5, parent: 4, root: 1 } } });
+    assert.deepEqual((await next).value, { slot: 5n, parent: 4n, root: 1n });
+    // A dropped connection is a thrown gap, never a silent end of iteration.
+    const afterDrop = slots.next();
+    c.end();
+    await assert.rejects(afterDrop, err => err instanceof ArtemisSubscriptionGapError && err.reason === 'disconnected');
+
+    const d = scriptedSession(), early = new AbortController();
+    const abandoned = createSolanaRpcSubscriptionsFromTransport(createArtemisKitSubscriptionsTransport(d.session))
+        .slotNotifications().subscribe({ abortSignal: early.signal });
+    await settle();
+    early.abort(new Error('stop'));
+    await assert.rejects(abandoned, /stop/);
+    d.raw({ jsonrpc: '2.0', id: d.sent[0].id, result: 4 });
+    await settle();
+    assert.deepEqual(d.sent.map(request => request.method), ['slotSubscribe', 'slotUnsubscribe']);
+    assert.equal(d.session.stats().leases, 0);
+    for (const { session } of [a, b, c, d]) session.close();
+});
+
+test('a live cluster gives Kit the same slot notifications through the Artemis session', { skip: !live }, async () => {
+    const endpoint = process.env.ARTEMIS_DEVNET_WS ||
+        (process.env.ARTEMIS_DEVNET_RPC || 'https://api.devnet.solana.com').replace(/^http/, 'ws');
+    const socket = new WebSocket(endpoint);
+    await new Promise((resolve, reject) => {
+        socket.addEventListener('open', resolve, { once: true });
+        socket.addEventListener('error', () => reject(new Error('WebSocket connection failed')), { once: true });
+    });
+    const session = createArtemisSubscriptionSession(createArtemisWebSocketHost(socket), codec);
+    const stop = new AbortController();
+    try {
+        const ours = createSolanaRpcSubscriptionsFromTransport(createArtemisKitSubscriptionsTransport(session));
+        const theirs = createSolanaRpcSubscriptions(endpoint);
+        const collect = async rpc => {
+            const seen = new Map();
+            for await (const event of await rpc.slotNotifications().subscribe({ abortSignal: stop.signal })) {
+                seen.set(event.slot, event);
+                if (seen.size === 8) break;
+            }
+            return seen;
+        };
+        const [a, b] = await Promise.all([collect(ours), collect(theirs)]);
+        const common = [...a.keys()].filter(slot => b.has(slot));
+        assert.ok(common.length >= 3, 'both connections observed overlapping slots');
+        for (const slot of common) {
+            assert.equal(typeof slot, 'bigint');
+            assert.deepEqual(a.get(slot), b.get(slot));
+        }
+    } finally {
+        stop.abort();
+        session.close();
+    }
+});

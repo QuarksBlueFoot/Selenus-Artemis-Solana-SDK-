@@ -108,11 +108,27 @@ function createArtemisSubscriptionSession(host,codec,options={}){
         lease.signal=undefined;lease.abort=undefined;
         const group=lease.group;lease.group=null;
         if(group)group.members.delete(lease);
+        announce(lease);
         if(lease.waiter){
             const waiter=lease.waiter;lease.waiter=null;
             if(state==="failed")waiter.reject(error);else waiter.resolve(done);
         }
         if(!terminal&&group&&group.members.size===0&&group.phase==="live")retire(group);
+    }
+    // Resolve readiness once the node acknowledges the registration, or
+    // settle it with the lease. Promises exist only for callers that ask.
+    function announce(lease){
+        const waiters=lease.ready;
+        if(!waiters)return;
+        lease.ready=null;
+        for(const waiter of waiters){
+            if(lease.state==="failed")waiter.reject(lease.error);else waiter.resolve();
+        }
+    }
+    function ready(lease){
+        if(lease.state==="failed")return Promise.reject(lease.error);
+        if(lease.state!=="active"||lease.group.phase==="live")return Promise.resolve();
+        return new Promise((resolve,reject)=>{(lease.ready??=[]).push({resolve,reject});});
     }
     function terminate(reason,message){
         if(terminal)return;
@@ -219,6 +235,7 @@ function createArtemisSubscriptionSession(host,codec,options={}){
         if(seen.has(id))throw new RangeError("Remote subscription identifier reused");
         if(seen.size>=maxSeenIds){terminate("session-limit","Rotate subscription session before reusing identifiers");return;}
         seen.add(id);group.id=id;group.phase="live";byId.set(id,group);
+        for(const lease of group.members)announce(lease);
         if(!group.members.size)retire(group);
     }
     function notification(envelope,chars){
@@ -297,13 +314,14 @@ function createArtemisSubscriptionSession(host,codec,options={}){
             group={key,method,notification:methods[method][0],unsubscribe:methods[method][1],phase:"pending",members:new Set()};
             groups.set(key,group);fresh=true;
         }
-        const lease={group,capacity,signal,state:"active",queue:null,head:0,size:0,waiter:null};
+        const lease={group,capacity,signal,state:"active",queue:null,head:0,size:0,waiter:null,ready:null};
         lease.abort=()=>settle(lease,"failed",signal.reason??gap("aborted","Subscription lease aborted"));
         leases.add(lease);group.members.add(lease);
         if(signal)signal.addEventListener("abort",lease.abort,{once:true});
         if(signal?.aborted)lease.abort();
         const handle=Object.freeze({
             next:()=>next(lease),
+            ready:()=>ready(lease),
             return(){settle(lease,"closed");return Promise.resolve(done);},
             close(){settle(lease,"closed");},
             [Symbol.asyncIterator](){return this;}
@@ -369,4 +387,103 @@ function createArtemisWebSocketHost(socket,options={}){
     });
 }
 
-module.exports = { createArtemisSubscriptionSession, createArtemisWebSocketHost, ArtemisSubscriptionGapError, ArtemisSubscriptionRpcError };
+const suffix=(method,ending)=>typeof method==="string"&&method.endsWith(ending)&&method.length>ending.length;
+
+/**
+ * Serve Kit's subscription plans from one Artemis session. Kit keeps its
+ * own request and notification transformers, so values have Kit's types;
+ * the socket, lossless JSON, coalescing and retirement are the session's.
+ * Each plan sees a private channel that speaks Kit's JSON-RPC exchange and
+ * maps it onto one lease. Nothing here imports Kit.
+ */
+function createArtemisKitSubscriptionsTransport(session,options={}){
+    if(!session||typeof session.subscribe!=="function")throw new TypeError("An Artemis subscription session is required");
+    const queueCapacity=options.queueCapacity===undefined?undefined:bounded(options.queueCapacity,1,256,"queue capacity");
+    return async function artemisKitSubscriptionsTransport(config){
+        if(!config||typeof config.execute!=="function"||!config.signal||typeof config.signal.addEventListener!=="function")
+            throw new TypeError("Expected a Kit subscription plan and abort signal");
+        const signal=config.signal;
+        const listeners={message:new Set(),error:new Set()};
+        // Kit installs its listeners after the send it awaits, and its
+        // notification listener only once a consumer iterates. Messages wait
+        // here until then; while they wait the bounded lease is not read.
+        const held=[];
+        let lease=null,failure=null,ended=false,flushing=false,resume=null;
+        function flush(){
+            flushing=false;
+            while(held.length&&listeners.message.size){
+                const message=held.shift();
+                for(const subscriber of [...listeners.message])subscriber(message);
+            }
+            if(!held.length&&resume){const wake=resume;resume=null;wake();}
+        }
+        function schedule(){
+            if(!flushing&&held.length&&listeners.message.size){flushing=true;queueMicrotask(flush);}
+        }
+        function publish(message){held.push(message);schedule();}
+        function fail(error){
+            if(failure||ended)return;
+            failure={error};
+            if(lease)lease.close();
+            for(const subscriber of [...listeners.error])subscriber(error);
+        }
+        function end(){
+            ended=true;
+            if(lease)lease.close();
+            if(resume){const wake=resume;resume=null;wake();}
+        }
+        async function pump(method,id){
+            try{
+                while(!ended&&!failure){
+                    if(held.length){await new Promise(resolve=>{resume=resolve;});continue;}
+                    const step=await lease.next();
+                    if(step.done)return;
+                    publish({jsonrpc:"2.0",method,params:{subscription:id,result:step.value}});
+                }
+            }catch(error){fail(error);}
+        }
+        const channel=Object.freeze({
+            on(type,subscriber,settings){
+                const set=listeners[type];
+                if(!set||typeof subscriber!=="function"||settings?.signal?.aborted)return ()=>{};
+                // Kit may register one function more than once; each
+                // registration is delivered and removed on its own.
+                const entry=value=>subscriber(value);
+                set.add(entry);
+                const remove=()=>{set.delete(entry);};
+                settings?.signal?.addEventListener("abort",remove,{once:true});
+                if(type==="message")schedule();
+                // A failure that happened before this listener existed is
+                // still delivered, so a consumer never waits on a dead lease.
+                else if(failure)queueMicrotask(()=>{if(set.has(entry))entry(failure.error);});
+                return remove;
+            },
+            async send(message){
+                if(!message||typeof message!=="object")throw new TypeError("Expected a JSON-RPC subscription message");
+                const {id,method,params}=message;
+                if(suffix(method,"Unsubscribe")){end();return;}
+                if(!suffix(method,"Subscribe")||lease||ended||failure)throw new RangeError("One subscription per Kit plan");
+                lease=session.subscribe(method,params,queueCapacity===undefined?{}:{queueCapacity});
+                lease.ready().then(()=>{
+                    if(ended||failure)return;
+                    // The identifier is private to this channel; the node's
+                    // own identifier never leaves the session.
+                    publish({jsonrpc:"2.0",id,result:1});
+                    pump(method.slice(0,-"Subscribe".length)+"Notification",1);
+                },error=>{
+                    if(ended||failure)return;
+                    if(error instanceof ArtemisSubscriptionRpcError){
+                        failure={error};
+                        publish({jsonrpc:"2.0",id,error:{code:error.code,message:error.message}});
+                    }else fail(error);
+                });
+            }
+        });
+        // Kit sends no unsubscribe when a plan is aborted before its
+        // acknowledgement, so the lease is also released here.
+        if(signal.aborted)end();else signal.addEventListener("abort",end,{once:true});
+        return await config.execute({channel,signal});
+    };
+}
+
+module.exports = { createArtemisSubscriptionSession, createArtemisWebSocketHost, createArtemisKitSubscriptionsTransport, ArtemisSubscriptionGapError, ArtemisSubscriptionRpcError };
