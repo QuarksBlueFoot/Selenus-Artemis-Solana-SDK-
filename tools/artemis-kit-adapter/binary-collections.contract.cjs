@@ -113,3 +113,42 @@ test("Unicode map keys follow UTF-8 lexical order instead of UTF-16 code units",
     assert.deepEqual(c.encode(value),expected);
     assert.deepEqual([...c.decode(expected).keys()],sorted);
 });
+
+function allocationContract(make){
+    const allocations=[];
+    class TrackedBytes extends Uint8Array{
+        constructor(...args){super(...args);if(typeof args[0]==="number")allocations.push(args[0]);}
+    }
+    const {compileArtemisLayout:compile}=make(TrackedBytes);
+    const marker=TrackedBytes.of(255),schema={kind:"union",variants:[[0,"u64"],[1,{kind:"sentinelArray",item:"u8",sentinel:marker,maxLength:8}],[2,{kind:"map",key:"u8",value:"u8",maxLength:8}]]};
+    const layout=compile(schema),dest=new TrackedBytes(32).fill(99);
+    allocations.length=0;
+    const check=(ok,msg)=>{if(!ok)throw Error(msg)};
+    check(layout.write({tag:0,value:9n},dest,1)===10,"Direct scalar offset");
+    check(allocations.length===0,"Unselected sentinel variant allocated staging");
+    check(layout.write({tag:2,value:new Map([[2,3],[1,4]])},dest,1)===10,"Map offset");
+    check(allocations.length===0,"Map-only variant allocated staging");
+    check(layout.write({tag:1,value:[1,2]},dest,1)===5,"Sentinel offset");
+    check(allocations.length===1&&allocations[0]===4,"Exactly one staging region");
+    allocations.length=0;
+    const encoded=layout.encode({tag:1,value:[1,2]});
+    check(encoded.length===4&&allocations.length===1&&allocations[0]===4,"Owned encoding uses one output");
+    const optional=compile({kind:"option",item:{kind:"sentinelArray",item:"u8",sentinel:marker,maxLength:8}});
+    allocations.length=0;
+    optional.write(null,dest);
+    check(allocations.length===0,"Absent option allocated staging");
+    const before=dest.slice();
+    let failed=false;try{layout.write({tag:1,value:[255]},dest,1)}catch{failed=true;}
+    check(failed&&dest.every((v,i)=>v===before[i]),"Invalid selected variant left destination unchanged");
+    return {inactiveStagingAllocations:0,activeStagingAllocations:1,ownedEncodingAllocations:1};
+}
+
+test("staging is allocated only for visited sentinel layouts",()=>{
+    const vm=require("node:vm"),fs=require("node:fs");
+    const source=fs.readFileSync(require.resolve("./binary-core.js"),"utf8");
+    const result=allocationContract(Bytes=>{
+        const sandbox={module:{exports:{}},Uint8Array:Bytes,DataView,Map,Set,ArrayBuffer};
+        vm.runInNewContext(source,sandbox);return sandbox.module.exports;
+    });
+    assert.deepEqual(result,{inactiveStagingAllocations:0,activeStagingAllocations:1,ownedEncodingAllocations:1});
+});
