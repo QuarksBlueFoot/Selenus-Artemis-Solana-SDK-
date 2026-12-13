@@ -1323,3 +1323,250 @@ test('a devnet node accepts a transaction signed here and refuses it after one b
     assert.equal(status.err, null);
     t.diagnostic('landed ' + sent.result + ' at slot ' + status.slot);
 });
+
+import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { parseJsonWithBigInts, stringifyJsonWithBigInts } from '@solana/rpc-spec-types';
+import { fetchEncodedAccount, fetchEncodedAccounts, decodeAccount, SOLANA_ERROR__JSON_RPC__SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE } from '@solana/kit';
+import { createArtemisRpc, ArtemisRpcError, ARTEMIS_RPC_METHODS, ARTEMIS_RPC_NUMBER_PATHS } from '@selenus/artemis-kit-adapter/rpc-api';
+import { fetchArtemisAccount, fetchArtemisAccounts, fetchArtemisAccountFields, findArtemisProgramAccounts,
+    artemisAccountFilters } from '@selenus/artemis-kit-adapter/accounts';
+
+/** Kit keeps its table of numeric members private; this evaluates the installed source and reads it. */
+function kitNumberPaths() {
+    const require = createRequire(import.meta.url), module = { exports: {} };
+    const source = readFileSync(require.resolve('@solana/rpc-api'), 'utf8');
+    new Function('require', 'exports', 'module', source + '\nexports.paths = getAllowedNumericKeypaths();')(require, module.exports, module);
+    const wildcard = require('@solana/rpc-transformers').KEYPATH_WILDCARD;
+    return Object.fromEntries(Object.entries(module.exports.paths).map(([method, paths]) =>
+        [method, paths.map(path => path.map(part => part === wildcard ? '*' : part).join('.')).sort()]));
+}
+
+test("the result members kept as numbers are exactly Kit's, method by method", () => {
+    const kit = kitNumberPaths();
+    assert.ok(Object.keys(kit).length >= 20);
+    assert.deepEqual(Object.keys(ARTEMIS_RPC_NUMBER_PATHS).sort(), Object.keys(kit).sort());
+    for (const method of Object.keys(kit)) {
+        assert.deepEqual([...ARTEMIS_RPC_NUMBER_PATHS[method]].sort(), kit[method], method);
+        assert.ok(ARTEMIS_RPC_METHODS.includes(method), method);
+    }
+});
+
+test('every method sends the parameters Kit sends, default commitment included', async () => {
+    const kitSeen = [], artemisSeen = [], bodies = [];
+    const kit = createSolanaRpcFromTransport(async ({ payload }) => { kitSeen.push(payload); return { jsonrpc: '2.0', id: payload.id, result: null }; });
+    const artemis = createArtemisRpc(async ({ payload }) => { artemisSeen.push(payload); return { jsonrpc: '2.0', id: payload.id, result: null }; }, { coalesce: false });
+    const direct = createArtemisRpc({ request: async body => { bodies.push(body); return '{"jsonrpc":"2.0","id":' + JSON.stringify(JSON.parse(body).id) + ',"result":null}'; } }, { coalesce: false });
+    const shapes = [
+        [], ['x'], ['x', {}], ['x', 'y', {}], [{}], [{ commitment: 'finalized' }], ['x', { commitment: 'finalized' }], ['x', 'y', { commitment: 'finalized' }],
+        ['x', { commitment: 'processed', minContextSlot: 9n }], ['x', { commitment: 'finalized', encoding: 'base64' }], ['x', 'y', { commitment: 'confirmed', limit: 5 }],
+        ['x', { preflightCommitment: 'finalized' }], ['x', { preflightCommitment: 'processed', skipPreflight: true }], ['x', { commitment: undefined, a: 1 }],
+        ['x', undefined, { commitment: 'finalized' }], [['a', 'b'], { searchTransactionHistory: true }], [5n, 7n], ['x', 'text'], ['x', ['list']], [undefined, { a: 1 }]
+    ];
+    for (const method of ARTEMIS_RPC_METHODS) {
+        for (const params of shapes) {
+            await kit[method](...params).send();
+            await artemis[method](...params).send();
+            await direct[method](...params).send();
+            const expected = stringifyJsonWithBigInts(kitSeen.at(-1).params), label = method + ' ' + JSON.stringify(params, (_, v) => typeof v === 'bigint' ? Number(v) : v);
+            assert.equal(artemisSeen.at(-1).method, method);
+            assert.equal(stringifyJsonWithBigInts(artemisSeen.at(-1).params), expected, label);
+            // The text an endpoint receives carries the same parameters.
+            assert.equal(bodies.at(-1), '{"jsonrpc":"2.0","id":"' + (bodies.length - 1) + '","method":"' + method + '","params":' + expected + '}', label);
+        }
+    }
+    assert.equal(kitSeen.length, ARTEMIS_RPC_METHODS.length * shapes.length);
+    // Both refuse an integer a node cannot be trusted to read, before anything is sent.
+    assert.throws(() => kit.getBlock(2n ** 53n), error => isSolanaError(error, SOLANA_ERROR__RPC__INTEGER_OVERFLOW));
+    assert.throws(() => artemis.getBlock(2n ** 53n), RangeError);
+    assert.throws(() => direct.getBalance('x', { minContextSlot: 2n ** 64n }), RangeError);
+    assert.equal(kitSeen.length, artemisSeen.length);
+});
+
+/** A response for one method: members follow the method's numeric paths most of the time and wander otherwise. */
+function generatedResponse(source, paths) {
+    const tokens = ['0', '-0', '7', '-3', '255', '65536', '4294967296', '9007199254740993', '18446744073709551615', '1.5', '2.0', '-0.0', '0.25', '1e3', '5e-1', '20e-1', '1E2', '-0.5', '1e21'];
+    const words = ['amount', 'lamports', 'slot', 'value', 'other', 'data', 'info', 'decimals', 'commission', 'index', 'version'];
+    const leaf = () => source.int(4) === 0 ? ['"text"', 'null', 'true', '"7"'][source.int(4)] : tokens[source.int(tokens.length)];
+    const build = (active, depth) => {
+        const roll = source.int(10), ends = active.some(path => path.length === 0);
+        if (depth > 10 || (ends && roll < 8) || (active.length === 0 && roll < 6)) return leaf();
+        const each = active.filter(path => path[0] === '*').map(path => path.slice(1));
+        const names = [...new Set(active.filter(path => path.length > 0 && path[0] !== '*').map(path => path[0]))];
+        if ((each.length > 0 && roll < 8) || (names.length === 0 && roll < 3)) {
+            return '[' + Array.from({ length: source.int(3) + (each.length ? 1 : 0) }, () => build(each, depth + 1)).join(',') + ']';
+        }
+        const picked = new Set();
+        for (const name of names) if (source.int(5) > 0) picked.add(name);
+        for (let n = source.int(3); n > 0; n--) picked.add(words[source.int(words.length)]);
+        // A member named like an index is not an index.
+        if (each.length > 0) picked.add(String(source.int(2)));
+        return '{' + [...picked].map(name => JSON.stringify(name) + ':' + build(active.filter(path => path[0] === name).map(path => path.slice(1)), depth + 1)).join(',') + '}';
+    };
+    return build(paths.map(path => path.split('.')), 0);
+}
+
+test('results equal Kit\'s on generated responses, read from text or rewritten from a parsed tree', async () => {
+    const source = keyStream(8603);
+    let current = 'null';
+    const reply = id => '{"jsonrpc":"2.0","result":' + current + ',"id":' + JSON.stringify(id) + '}';
+    // Kit's default HTTP transport parses with parseJsonWithBigInts; this is that transport without the socket.
+    const parsed = async ({ payload }) => parseJsonWithBigInts(reply(payload.id));
+    const kit = createSolanaRpcFromTransport(parsed);
+    const direct = createArtemisRpc({ request: async body => reply(JSON.parse(body).id) }, { coalesce: false });
+    const rewritten = createArtemisRpc(parsed, { coalesce: false });
+    const lossless = createArtemisRpc(createArtemisKitRpcTransport({ request: async body => reply(JSON.parse(body).id) }, codec), { coalesce: false });
+    const methods = [...Object.keys(ARTEMIS_RPC_NUMBER_PATHS), 'getSlot', 'getBalance', 'getLatestBlockhash', 'getSignatureStatuses'];
+    let numbers = 0, bigints = 0;
+    const count = value => {
+        if (typeof value === 'number') numbers++;
+        else if (typeof value === 'bigint') bigints++;
+        else if (value && typeof value === 'object') Object.values(value).forEach(count);
+    };
+    for (const method of methods) {
+        const paths = ARTEMIS_RPC_NUMBER_PATHS[method] ?? [];
+        for (let round = 0; round < 120; round++) {
+            current = generatedResponse(source, paths);
+            const expected = await kit[method]().send();
+            assert.deepStrictEqual(await direct[method]().send(), expected, method + ' ' + current);
+            assert.deepStrictEqual(await rewritten[method]().send(), expected, method + ' ' + current);
+            assert.deepStrictEqual(await lossless[method]().send(), expected, method + ' ' + current);
+            count(expected);
+        }
+    }
+    // The generator reached both outcomes many times.
+    assert.ok(numbers > 2000 && bigints > 2000, numbers + ' numbers, ' + bigints + ' bigints');
+    // An unlisted method goes through request() with the same rule.
+    current = '{"total":3,"items":[{"id":"a","supply":18446744073709551615}]}';
+    assert.deepStrictEqual(await direct.request('getAssetsByOwner', { ownerAddress: 'x', page: 1 }).send(), await kit.getAssetsByOwner().send());
+
+    // A node's refusal keeps its code; a failed preflight carries the simulation, numbers placed as Kit places them.
+    const failure = '{"code":-32002,"message":"Transaction simulation failed: Error processing Instruction 0: custom program error: 0x1","data":{"accounts":[{"lamports":5,"data":{"parsed":{"info":{"decimals":6,"supply":"1"}}}}],' +
+        '"err":{"InstructionError":[0,{"Custom":1}]},"innerInstructions":[{"index":0,"instructions":[{"programIdIndex":3,"accounts":[1,2],"data":"x","stackHeight":2}]}],"loadedAccountsDataSize":4096,"logs":["a"],"replacementBlockhash":null,"returnData":null,"unitsConsumed":150}}';
+    const fail = id => '{"jsonrpc":"2.0","error":' + failure + ',"id":' + JSON.stringify(id) + '}';
+    const kitFailing = createSolanaRpcFromTransport(async ({ payload }) => parseJsonWithBigInts(fail(payload.id)));
+    const failing = [createArtemisRpc({ request: async body => fail(JSON.parse(body).id) }), createArtemisRpc(async ({ payload }) => parseJsonWithBigInts(fail(payload.id)))];
+    let context;
+    await assert.rejects(kitFailing.sendTransaction('AQ==').send(), error => {
+        context = error.context;
+        return isSolanaError(error, SOLANA_ERROR__JSON_RPC__SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE);
+    });
+    for (const rpc of failing) {
+        await assert.rejects(rpc.sendTransaction('AQ==').send(), error => {
+            assert.ok(error instanceof ArtemisRpcError);
+            assert.equal(error.code, -32002);
+            const { __code, ...simulation } = context, { err, ...data } = error.data;
+            assert.deepStrictEqual(data, simulation);
+            assert.deepStrictEqual(err, { InstructionError: [0n, { Custom: 1n }] });
+            return true;
+        });
+    }
+});
+
+test('account reads agree with Kit\'s, on either RPC object, and a layout selects and projects on the node', async () => {
+    const { account: layout, kitAccount } = tokenLayouts(), source = keyStream(8604);
+    const key = () => encodeArtemisAddress(source.bytes(32)), TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+    const mint = key(), owners = [key(), key()], store = new Map(), requests = [];
+    for (let i = 0; i < 230; i++) {
+        store.set(key(), layout.encode({ mint: i % 7 === 0 ? key() : mint, owner: owners[i % 2], amount: BigInt(i) << 40n, delegate: i % 5 === 0 ? key() : null,
+            state: i % 11 === 0 ? 'frozen' : 'initialized', isNative: null, delegatedAmount: 0n, closeAuthority: null }));
+    }
+    const answer = (bytes, slice) => ({ data: [Buffer.from(slice ? bytes.subarray(slice.offset, slice.offset + slice.length) : bytes).toString('base64'), 'base64'],
+        executable: false, lamports: 2039280n, owner: TOKEN, rentEpoch: 18446744073709551615n, space: BigInt(bytes.length) });
+    let slot = 400n;
+    const host = { async request(body) {
+        const { id, method, params } = codec.fromJson(body);
+        requests.push({ method, params });
+        const config = params[1] ?? {};
+        const slice = config.dataSlice && { offset: Number(config.dataSlice.offset), length: Number(config.dataSlice.length) };
+        let result;
+        if (method === 'getAccountInfo') result = { context: { slot: ++slot }, value: store.has(params[0]) ? answer(store.get(params[0]), slice) : null };
+        else if (method === 'getMultipleAccounts') result = { context: { slot: ++slot }, value: params[0].map(k => store.has(k) ? answer(store.get(k), slice) : null) };
+        else result = [...store].filter(([, bytes]) => config.filters.every(filter => 'dataSize' in filter ? BigInt(bytes.length) === filter.dataSize
+            : Buffer.from(filter.memcmp.bytes, 'base64').every((byte, i) => bytes[Number(filter.memcmp.offset) + i] === byte)))
+            .map(([pubkey, bytes]) => ({ pubkey, account: answer(bytes, slice) }));
+        return codec.toJson({ jsonrpc: '2.0', id, result });
+    } };
+    const kit = createSolanaRpcFromTransport(createArtemisKitRpcTransport(host, codec)), artemis = createArtemisRpc(host);
+    const held = [...store.keys()], missing = key();
+    for (const rpc of [artemis, kit]) {
+        assert.deepStrictEqual(await fetchArtemisAccount(rpc, held[3]), await fetchEncodedAccount(kit, address(held[3])));
+        assert.deepStrictEqual(await fetchArtemisAccount(rpc, missing), await fetchEncodedAccount(kit, address(missing)));
+        assert.deepStrictEqual(await fetchArtemisAccount(rpc, held[3], layout), decodeAccount(await fetchEncodedAccount(kit, address(held[3])), kitAccount));
+        const some = [held[0], missing, held[229]];
+        assert.deepStrictEqual(await fetchArtemisAccounts(rpc, some), await fetchEncodedAccounts(kit, some.map(k => address(k))));
+        // Kit sends one request and a node refuses more than 100 keys; here the list is read in parts, in order.
+        const all = await fetchArtemisAccounts(rpc, held, layout);
+        assert.deepStrictEqual(all.map(entry => entry.address), held);
+        all.forEach((entry, i) => assert.deepStrictEqual(entry.data, kitAccount.decode(store.get(held[i]))));
+        const amounts = await fetchArtemisAccountFields(rpc, held, layout, ['amount']);
+        assert.deepStrictEqual(amounts.map(entry => entry.data.amount), all.map(entry => entry.data.amount));
+        const frozen = await findArtemisProgramAccounts(rpc, TOKEN, layout, { where: { mint, owner: owners[0], state: 'frozen' } });
+        const expected = all.filter(entry => entry.data.mint === mint && entry.data.owner === owners[0] && entry.data.state === 'frozen');
+        assert.ok(expected.length > 3);
+        assert.deepStrictEqual(frozen, expected);
+        const delegates = await findArtemisProgramAccounts(rpc, TOKEN, layout, { where: { mint }, fields: ['delegate', 'state'] });
+        assert.deepStrictEqual(delegates.map(entry => [entry.address, entry.data]),
+            all.filter(entry => entry.data.mint === mint).map(entry => [entry.address, { delegate: entry.data.delegate, state: entry.data.state }]));
+    }
+    // The filters are plain values for Kit's own getProgramAccounts.
+    const filters = artemisAccountFilters(layout, { mint, owner: owners[1] });
+    assert.deepStrictEqual(filters.map(filter => filter.dataSize ?? filter.memcmp.offset), [165n, 0n]);
+    const viaKit = await kit.getProgramAccounts(address(TOKEN), { encoding: 'base64', filters }).send();
+    assert.equal(viaKit.length, [...store.values()].filter(bytes => { const item = layout.decode(bytes); return item.mint === mint && item.owner === owners[1]; }).length);
+    assert.deepStrictEqual(requests.filter(request => request.method === 'getMultipleAccounts' && request.params[0].length > 100), []);
+});
+
+test('a devnet node answers the same through Kit and through the Artemis RPC API', { skip: !live }, async t => {
+    const endpoint = process.env.ARTEMIS_DEVNET_RPC || 'https://api.devnet.solana.com';
+    const kit = createSolanaRpc(endpoint), artemis = createArtemisRpc(endpoint);
+    const TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', STABLE = '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU', SYSTEM = '11111111111111111111111111111111';
+    const absent = encodeArtemisAddress(new Uint8Array(32).fill(0xd7));
+    const value = answer => answer && typeof answer === 'object' && 'context' in answer ? answer.value : answer;
+    const questions = [
+        ['getGenesisHash', rpc => rpc.getGenesisHash()],
+        ['getEpochSchedule', rpc => rpc.getEpochSchedule()],
+        ['getVersion', rpc => rpc.getVersion()],
+        ['getMinimumBalanceForRentExemption', rpc => rpc.getMinimumBalanceForRentExemption(165n)],
+        ['getAccountInfo, parsed mint', rpc => rpc.getAccountInfo(address(STABLE), { encoding: 'jsonParsed', commitment: 'finalized' })],
+        ['getMultipleAccounts, base64', rpc => rpc.getMultipleAccounts([address(STABLE), address(SYSTEM), address(absent)], { encoding: 'base64', commitment: 'finalized' })],
+        ['getProgramAccounts, sliced', rpc => rpc.getProgramAccounts(address(TOKEN), { encoding: 'base64', commitment: 'finalized', dataSlice: { offset: 64, length: 8 },
+            filters: artemisAccountFilters(tokenLayouts().account, { mint: STABLE, state: 'frozen' }) })],
+        ['getTokenSupply', rpc => rpc.getTokenSupply(address(STABLE), { commitment: 'finalized' })],
+        ['getSignaturesForAddress', rpc => rpc.getSignaturesForAddress(address(STABLE), { limit: 3, commitment: 'finalized', until: undefined })]
+    ];
+    for (const [name, ask] of questions) {
+        // The chain moves between two requests, so a difference is asked again before it counts.
+        for (let attempt = 0; ; attempt++) {
+            const [ours, theirs] = [value(await ask(artemis).send()), value(await ask(kit).send())];
+            try {
+                assert.deepStrictEqual(ours, theirs, name);
+                break;
+            } catch (error) {
+                if (attempt === 2) throw error;
+            }
+        }
+    }
+    const version = await artemis.getVersion().send();
+    assert.equal(typeof version['feature-set'], 'number');
+    assert.equal(typeof (await artemis.getSlot().send()), 'bigint');
+    await assert.rejects(artemis.getBalance('not an address').send(), error => error instanceof ArtemisRpcError && error.code === -32602 && error.method === 'getBalance');
+
+    // Frozen accounts of a stable mint: selected by the layout's filters, one field fetched, then read whole and checked against the node's own parsing.
+    const { account: layout } = tokenLayouts();
+    const frozen = await findArtemisProgramAccounts(artemis, TOKEN, layout, { where: { mint: STABLE, state: 'frozen' }, fields: ['owner', 'amount'], commitment: 'finalized' });
+    assert.ok(frozen.length > 0, 'the cluster has no frozen account of the stable mint');
+    const keys = frozen.slice(0, 20).map(entry => entry.address);
+    const whole = await fetchArtemisAccounts(artemis, keys, layout, { commitment: 'finalized' });
+    const viaKit = await fetchArtemisAccounts(kit, keys, layout, { commitment: 'finalized' });
+    const parsed = await kit.getMultipleAccounts(keys.map(k => address(k)), { encoding: 'jsonParsed', commitment: 'finalized' }).send();
+    whole.forEach((entry, i) => {
+        assert.deepStrictEqual(entry, viaKit[i]);
+        const info = parsed.value[i].data.parsed.info;
+        assert.deepStrictEqual([entry.programAddress, entry.space, entry.data.mint, entry.data.state, entry.data.owner, String(entry.data.amount)],
+            [TOKEN, 165n, STABLE, 'frozen', info.owner, info.tokenAmount.amount]);
+        assert.deepStrictEqual(frozen[i].data, { owner: entry.data.owner, amount: entry.data.amount });
+        assert.equal(typeof info.tokenAmount.decimals, 'number');
+    });
+    t.diagnostic(frozen.length + ' frozen accounts selected on the node; ' + keys.length + ' read whole and compared with the parsed view');
+});

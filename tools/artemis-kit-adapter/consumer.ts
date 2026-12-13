@@ -185,3 +185,122 @@ findArtemisProgramAddress({ programAddress: account, seeds: [7] });
 ownKey.sign("message");
 // @ts-expect-error a signer comes from key bytes or a key pair
 createArtemisKeyPairSigner("seed");
+import { type Rpc, type SolanaRpcApi, type Base64EncodedWireTransaction, type TransactionMessageBytesBase64 } from "@solana/kit";
+import { createArtemisRpc, ArtemisRpcError, ARTEMIS_RPC_NUMBER_PATHS, type ArtemisRpc } from "@selenus/artemis-kit-adapter/rpc-api";
+import {
+    artemisAccountFilters, fetchArtemisAccount, fetchArtemisAccountFields, fetchArtemisAccounts, findArtemisProgramAccounts,
+    type ArtemisMaybeAccount
+} from "@selenus/artemis-kit-adapter/accounts";
+declare const kitRpc: Rpc<SolanaRpcApi>;
+const artemisMintLayout = compileArtemisLayout({ kind: "struct", fields: [["mintAuthority", { kind: "option", item: "address", tag: "u32", fixed: true }],
+    ["supply", "u64"], ["decimals", "u8"], ["isInitialized", "bool"], ["freezeAuthority", { kind: "option", item: "address", tag: "u32", fixed: true }]] });
+const ownRpc: ArtemisRpc = createArtemisRpc("https://rpc.invalid", { defaultCommitment: "confirmed", coalesce: true });
+// Kit's own transport and a raw-text host are both sources.
+void [createArtemisRpc(transport), createArtemisRpc(host, { maxResponseChars: 1024 }), ARTEMIS_RPC_NUMBER_PATHS.getVersion];
+// What Kit answers is assignable to what Artemis declares for the same call: these types describe Kit's values without its brands.
+async function rpcFixture(wire: Base64EncodedWireTransaction, messageBytes: TransactionMessageBytesBase64, signature: Signature) {
+    const balance = await ownRpc.getBalance(account).send();
+    const lamports: bigint = balance.value;
+    const kitBalance: typeof balance = await kitRpc.getBalance(account).send();
+    const blockhash = await ownRpc.getLatestBlockhash({ commitment: "finalized" }).send();
+    const kitBlockhash: typeof blockhash = await kitRpc.getLatestBlockhash().send();
+    const slot: bigint = await ownRpc.getSlot().send();
+    const kitSlot: bigint = await kitRpc.getSlot().send();
+    const epoch = await ownRpc.getEpochInfo().send();
+    const kitEpoch: typeof epoch = await kitRpc.getEpochInfo().send();
+    const schedule = await ownRpc.getEpochSchedule().send();
+    const kitSchedule: typeof schedule = await kitRpc.getEpochSchedule().send();
+    const rent: bigint = await ownRpc.getMinimumBalanceForRentExemption(165n).send();
+    const encoded = await ownRpc.getAccountInfo(account, { encoding: "base64" }).send();
+    const kitEncoded: typeof encoded = await kitRpc.getAccountInfo(account, { encoding: "base64" }).send();
+    const base64Text: string | undefined = encoded.value?.data[0];
+    const parsed = await ownRpc.getAccountInfo(account, { encoding: "jsonParsed" }).send();
+    const kitParsed: typeof parsed = await kitRpc.getAccountInfo(account, { encoding: "jsonParsed" }).send();
+    const plain = await ownRpc.getAccountInfo(account).send();
+    const kitPlain: typeof plain = await kitRpc.getAccountInfo(account).send();
+    const many = await ownRpc.getMultipleAccounts([account], { encoding: "base64", dataSlice: { offset: 0, length: 8 } }).send();
+    const kitMany: typeof many = await kitRpc.getMultipleAccounts([account], { encoding: "base64" }).send();
+    const program = await ownRpc.getProgramAccounts(account, { encoding: "base64", filters: artemisAccountFilters(artemisMintLayout, { decimals: 6 }) }).send();
+    const kitProgram: typeof program = await kitRpc.getProgramAccounts(account, { encoding: "base64", filters: artemisAccountFilters(artemisMintLayout, { decimals: 6 }) }).send();
+    const firstKey: string | undefined = program[0]?.pubkey;
+    const wrapped = await ownRpc.getProgramAccounts(account, { encoding: "base64", withContext: true }).send();
+    const kitWrapped: typeof wrapped = await kitRpc.getProgramAccounts(account, { encoding: "base64", withContext: true }).send();
+    const statuses = await ownRpc.getSignatureStatuses([signature]).send();
+    const kitStatuses: typeof statuses = await kitRpc.getSignatureStatuses([signature]).send();
+    const history = await ownRpc.getSignaturesForAddress(account, { limit: 5 }).send();
+    const kitHistory: typeof history = await kitRpc.getSignaturesForAddress(account, { limit: 5 }).send();
+    const landed = await ownRpc.getTransaction(signature, { encoding: "base64", maxSupportedTransactionVersion: 0 }).send();
+    const kitLanded: typeof landed = await kitRpc.getTransaction(signature, { encoding: "base64", maxSupportedTransactionVersion: 0 }).send();
+    const sentText: string = await ownRpc.sendTransaction(wire, { encoding: "base64", skipPreflight: true, maxRetries: 0n }).send();
+    const kitSent: string = await kitRpc.sendTransaction(wire, { encoding: "base64" }).send();
+    const simulated = await ownRpc.simulateTransaction(wire, { encoding: "base64", sigVerify: true }).send();
+    const kitSimulated: typeof simulated = await kitRpc.simulateTransaction(wire, { encoding: "base64", sigVerify: true }).send();
+    const units: bigint | undefined = simulated.value.unitsConsumed;
+    const tokenBalance = await ownRpc.getTokenAccountBalance(account).send();
+    const kitTokenBalance: typeof tokenBalance = await kitRpc.getTokenAccountBalance(account).send();
+    const decimals: number = tokenBalance.value.decimals;
+    const supply = await ownRpc.getTokenSupply(account).send();
+    const kitSupply: typeof supply = await kitRpc.getTokenSupply(account).send();
+    const largest = await ownRpc.getTokenLargestAccounts(account).send();
+    const kitLargest: typeof largest = await kitRpc.getTokenLargestAccounts(account).send();
+    const owned = await ownRpc.getTokenAccountsByOwner(account, { mint: account }, { encoding: "base64" }).send();
+    const kitOwned: typeof owned = await kitRpc.getTokenAccountsByOwner(account, { mint: account }, { encoding: "base64" }).send();
+    const fees = await ownRpc.getRecentPrioritizationFees([account]).send();
+    const kitFees: typeof fees = await kitRpc.getRecentPrioritizationFees([account]).send();
+    const fee = await ownRpc.getFeeForMessage(messageBytes).send();
+    const kitFee: typeof fee = await kitRpc.getFeeForMessage(messageBytes).send();
+    const valid = await ownRpc.isBlockhashValid(recentBlockhash).send();
+    const kitValid: typeof valid = await kitRpc.isBlockhashValid(recentBlockhash).send();
+    const version = await ownRpc.getVersion().send();
+    const kitVersion: typeof version = await kitRpc.getVersion().send();
+    const featureSet: number = version["feature-set"];
+    const health: "ok" = await kitRpc.getHealth().send();
+    const genesis: string = await kitRpc.getGenesisHash().send();
+    const identity = await ownRpc.getIdentity().send();
+    const kitIdentity: typeof identity = await kitRpc.getIdentity().send();
+    const circulating = await ownRpc.getSupply({ excludeNonCirculatingAccountsList: true }).send();
+    const kitCirculating: typeof circulating = await kitRpc.getSupply({ excludeNonCirculatingAccountsList: true }).send();
+    const inflation = await ownRpc.getInflationRate().send();
+    const kitInflation: typeof inflation = await kitRpc.getInflationRate().send();
+    const samples = await ownRpc.getRecentPerformanceSamples(2).send();
+    const kitSamples: typeof samples = await kitRpc.getRecentPerformanceSamples(2).send();
+    const blocks = await ownRpc.getBlocks(1n, 5n).send();
+    const kitBlocks: typeof blocks = await kitRpc.getBlocks(1n, 5n).send();
+    const leaders = await ownRpc.getSlotLeaders(1n, 4).send();
+    const kitLeaders: typeof leaders = await kitRpc.getSlotLeaders(1n, 4).send();
+    const richest = await ownRpc.getLargestAccounts().send();
+    const kitRichest: typeof richest = await kitRpc.getLargestAccounts().send();
+    const stake = await ownRpc.getStakeMinimumDelegation().send();
+    const kitStake: typeof stake = await kitRpc.getStakeMinimumDelegation().send();
+    const governor = await ownRpc.getInflationGovernor().send();
+    const kitGovernor: typeof governor = await kitRpc.getInflationGovernor().send();
+    const asset: { id: string } = await ownRpc.request<{ id: string }>("getAsset", { id: "asset" }).send({ abortSignal: new AbortController().signal });
+    // Account reads take either RPC object and keep the address type they were given.
+    const viaOwn: ArtemisMaybeAccount<{ mintAuthority: string | null; supply: bigint; decimals: number; isInitialized: boolean; freezeAuthority: string | null }, Address> =
+        await fetchArtemisAccount(ownRpc, account, artemisMintLayout);
+    const viaKit = await fetchArtemisAccount(kitRpc, account, artemisMintLayout, { commitment: "finalized" });
+    const rawBytes = await fetchArtemisAccounts(kitRpc, [account], null, { maxConcurrentRequests: 2 });
+    const rawData: Uint8Array | undefined = rawBytes[0]?.exists ? rawBytes[0].data : undefined;
+    const projected = await fetchArtemisAccountFields(kitRpc, [account], artemisMintLayout, ["supply", "decimals"]);
+    const projectedSupply: bigint | undefined = projected[0]?.exists ? projected[0].data.supply : undefined;
+    const found = await findArtemisProgramAccounts(kitRpc, account, artemisMintLayout, { where: { decimals: 9, isInitialized: true }, fields: ["supply"] });
+    const foundSupply: bigint | undefined = found[0]?.data.supply;
+    const foundWhole = await findArtemisProgramAccounts(ownRpc, account, artemisMintLayout, { where: { freezeAuthority: null } });
+    const wholeDecimals: number | undefined = foundWhole[0]?.data.decimals;
+    // @ts-expect-error a field that was not requested is not in the projected record
+    void projected[0]?.exists && projected[0].data.mintAuthority;
+    // @ts-expect-error a filter value has the field's type
+    artemisAccountFilters(artemisMintLayout, { decimals: "six" });
+    // @ts-expect-error a field name must belong to the layout
+    void fetchArtemisAccountFields(kitRpc, [account], artemisMintLayout, ["owner"]);
+    // @ts-expect-error a balance is a bigint
+    const wrong: number = balance.value;
+    // @ts-expect-error base64 data is a pair, not text
+    const wrongData: string | undefined = encoded.value?.data;
+    try { await ownRpc.getSlot().send(); } catch (error) { if (error instanceof ArtemisRpcError) void [error.code satisfies number, error.method, error.data]; }
+    void [lamports, kitBalance, kitBlockhash, slot, kitSlot, kitEpoch, kitSchedule, rent, kitEncoded, base64Text, kitParsed, kitPlain, kitMany, kitProgram, firstKey, kitWrapped, kitStatuses,
+        kitHistory, kitLanded, sentText, kitSent, kitSimulated, units, kitTokenBalance, decimals, kitSupply, kitLargest, kitOwned, kitFees, kitFee, kitValid, kitVersion, featureSet,
+        health, genesis, kitIdentity, kitCirculating, kitInflation, kitSamples, kitBlocks, kitLeaders, kitRichest, kitStake, kitGovernor, asset, viaOwn, viaKit, rawData,
+        projectedSupply, foundSupply, wholeDecimals, wrong, wrongData];
+}
+void rpcFixture;

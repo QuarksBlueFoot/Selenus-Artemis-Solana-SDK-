@@ -576,3 +576,39 @@ test("an address is Base58 text in the record and 32 bytes on the wire", () => {
         ...ordered[20 + i], ...ordered[30 + i], ...ordered[40 + i], ...ordered[10 + i]])]));
     assert.deepEqual(nested.decode(nested.encode(rows)), rows.map(r => ({ ...r, tags: new Set([...r.tags].sort((a, b) => names.indexOf(a) - names.indexOf(b))) })));
 });
+test("one field is encoded to the bytes it occupies, and constants are listed with their offsets", () => {
+    const names = [0, 1, 2, 3].map(n => base58(new Uint8Array(32).fill(n + 1)));
+    const slot = { kind: "option", item: "address", tag: "u32", fixed: true };
+    const layout = compile({ kind: "struct", fields: [
+        ["tag", { kind: "constant", bytes: Uint8Array.of(7, 8, 9) }], ["owner", "address"], ["amount", "u64"], ["delegate", slot],
+        ["state", { kind: "enum", variants: ["off", "on"], tag: "u16" }], ["gap", { kind: "padding", length: 2 }], ["name", { kind: "utf8", length: 6 }],
+        ["pair", { kind: "tuple", items: ["u8", "i32"] }], ["version", { kind: "constant", bytes: Uint8Array.of(1) }], ["rate", "f64"], ["flag", "bool"],
+        ["note", { kind: "utf8", maxLength: 8 }], ["after", "u8"]] });
+    const records = [
+        { owner: names[1], amount: 0xfedcba9876543210n, delegate: names[2], state: "on", name: "abc", pair: [200, -5], rate: 1.5, flag: true, note: "hi", after: 3 },
+        { owner: names[3], amount: 0n, delegate: null, state: "off", name: "sixsix", pair: [0, 2147483647], rate: -0.25, flag: false, note: "", after: 0 }
+    ];
+    for (const record of records) {
+        const whole = layout.encode(record);
+        for (const name of ["owner", "amount", "delegate", "state", "name", "pair", "rate", "flag"]) {
+            const { offset, size } = layout.fieldOffsets[name];
+            const part = layout.encodeField(name, record[name]);
+            assert.deepEqual(part, whole.subarray(offset, offset + size), name);
+            assert.deepEqual(layout.readField(whole, name), record[name]);
+        }
+    }
+    // Only a field at a fixed position can be compared on a node.
+    for (const name of ["note", "after", "missing", "__proto__"]) assert.throws(() => layout.encodeField(name, 1), /Field has no static byte range/);
+    assert.throws(() => layout.encodeField("amount", -1n), RangeError);
+    assert.throws(() => layout.encodeField("owner", "not an address"), RangeError);
+    assert.throws(() => layout.encodeField("state", "maybe"), RangeError);
+    assert.throws(() => layout.encodeField("name", "sevenxx"), RangeError);
+    const constants = layout.getConstants();
+    assert.deepEqual(constants, [{ offset: 0, bytes: Uint8Array.of(7, 8, 9) }, { offset: layout.fieldOffsets.version.offset, bytes: Uint8Array.of(1) }]);
+    // The list is a copy; changing it does not change what the layout checks.
+    constants[0].bytes[0] = 0;
+    assert.deepEqual(layout.getConstants()[0].bytes, Uint8Array.of(7, 8, 9));
+    assert.equal(layout.matchesConstants(layout.encode(records[0])), true);
+    assert.deepEqual(compile("u64").getConstants(), []);
+    assert.throws(() => compile("u64").encodeField("value", 1n), /Field has no static byte range/);
+});

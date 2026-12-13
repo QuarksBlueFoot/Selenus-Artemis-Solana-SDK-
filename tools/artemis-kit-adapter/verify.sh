@@ -17,6 +17,8 @@ node --test ${ARTEMIS_TEST_CONCURRENCY:+--test-concurrency="$ARTEMIS_TEST_CONCUR
   tools/artemis-kit-adapter/rpc-json.test.cjs \
   tools/artemis-kit-adapter/codec.test.cjs \
   tools/artemis-kit-adapter/rpc-http.test.cjs \
+  tools/artemis-kit-adapter/rpc-api.contract.cjs \
+  tools/artemis-kit-adapter/accounts.contract.cjs \
   tools/artemis-kit-adapter/v1.contract.cjs \
   tools/artemis-kit-adapter/v1-prepared.contract.cjs \
   tools/artemis-kit-adapter/v1-budget.contract.cjs \
@@ -60,6 +62,8 @@ printf '{"name":"artemis-local-consumer","version":"1.0.0","private":true}\n' > 
   node --input-type=module -e 'import { measureArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget } from "@selenus/artemis-kit-adapter/v1";if(typeof measureArtemisV1!=="function"||typeof prepareArtemisV1!=="function"||typeof prepareArtemisV1WithBudget!=="function")process.exit(1)'
   node -e 'const k=require("@selenus/artemis-kit-adapter/keys");if(k.createArtemisKeyPair(new Uint8Array(32)).address!=="4zvwRjXUKGfvwnParsHAS3HuSVzV5cA4McphgmoCtajS")process.exit(1)'
   node --input-type=module -e 'import { createArtemisKeyPairSigner, signArtemisKitTransactionMessage, verifyArtemisKitTransaction } from "@selenus/artemis-kit-adapter/signers";const payer=createArtemisKeyPairSigner(new Uint8Array(32));const signed=await signArtemisKitTransactionMessage({version:0,feePayer:payer,instructions:[]});if(!verifyArtemisKitTransaction(signed).valid)process.exit(1)'
+  node -e 'const { createArtemisRpc }=require("@selenus/artemis-kit-adapter/rpc-api");const rpc=createArtemisRpc({request:async body=>JSON.stringify({jsonrpc:"2.0",id:JSON.parse(body).id,result:{context:{slot:5},value:18446744073709551615n.toString()}}).replace(/"(\d{20})"/,"$1")});rpc.getBalance("1".repeat(32)).send().then(r=>{if(r.value!==18446744073709551615n||r.context.slot!==5n)process.exit(1)})'
+  node --input-type=module -e 'import { artemisAccountFilters } from "@selenus/artemis-kit-adapter/accounts";import { compileArtemisLayout } from "@selenus/artemis-kit-adapter/binary";const filters=artemisAccountFilters(compileArtemisLayout({kind:"struct",fields:[["owner","address"],["amount","u64"]]}),{amount:1n});if(filters.length!==2||filters[0].dataSize!==40n||filters[1].memcmp.offset!==32n||filters[1].memcmp.bytes!=="AQAAAAAAAAA=")process.exit(1)'
   node --input-type=module -e 'import { stringifyArtemisRpcJson } from "@selenus/artemis-kit-adapter/json";if(stringifyArtemisRpcJson(18446744073709551615n)!=="18446744073709551615")process.exit(1)'
 )
 # The upstream-neutral core is installed into a separate, empty consumer.
@@ -115,4 +119,5 @@ if [[ "${ARTEMIS_BENCHMARK:-0}" == 1 ]]; then
   node --expose-gc tools/artemis-kit-adapter/bench-transaction.cjs --kit "$work/adapter"
   node --expose-gc tools/artemis-kit-adapter/bench-layout.cjs --kit "$work/adapter"
   node tools/artemis-kit-adapter/bench-keys.cjs --kit "$work/adapter"
+  node tools/artemis-kit-adapter/bench-rpc-api.cjs --kit "$work/adapter"
 fi

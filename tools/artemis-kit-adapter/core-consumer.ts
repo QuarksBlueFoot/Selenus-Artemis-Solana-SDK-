@@ -222,3 +222,32 @@ findArtemisProgramAddress({ programAddress: "program", seeds: [1n] });
 verifyArtemisSignature("address", "signature", new Uint8Array(0));
 // @ts-expect-error an account's signer must be a signer
 signArtemisKitTransactionMessage({ ...structuralMessage, instructions: [{ programAddress: "program", accounts: [{ address: "a", role: 2, signer: { address: "a" } }] }] });
+import { createArtemisRpc, ArtemisRpcError, ARTEMIS_RPC_METHODS, type ArtemisRpc, type ArtemisRpcContext, type ArtemisTokenAmount } from "@selenus/artemis-core/rpc-api";
+import {
+    artemisAccountFilters, fetchArtemisAccount, fetchArtemisAccountFields, fetchArtemisAccounts, findArtemisProgramAccounts, parseArtemisAccount,
+    type ArtemisAccount, type ArtemisAccountFilterValue
+} from "@selenus/artemis-core/accounts";
+const structuralRpc: ArtemisRpc = createArtemisRpc({ request: async () => "{}" }, { defaultCommitment: "finalized", coalesce: false });
+const balanceLayout = compileArtemisLayout({ kind: "struct", fields: [["tag", { kind: "constant", bytes: Uint8Array.of(1) }], ["owner", "address"], ["amount", "u64"], ["memo", { kind: "utf8", maxLength: 32 }]] });
+const structuralFilters: readonly ArtemisAccountFilterValue[] = artemisAccountFilters(balanceLayout, { owner: "owner", amount: 5n });
+async function structuralRpcFixture(): Promise<bigint> {
+    const balance: ArtemisRpcContext<bigint> = await structuralRpc.getBalance("address", { commitment: "processed", minContextSlot: 5n }).send();
+    const amount: ArtemisTokenAmount = (await structuralRpc.getTokenAccountBalance("address").send()).value;
+    const whole = await fetchArtemisAccount(structuralRpc, "address", balanceLayout);
+    const memo: string | undefined = whole.exists ? whole.data.memo : undefined;
+    const raw = await fetchArtemisAccounts(structuralRpc, ["a", "b"]);
+    const partial = await fetchArtemisAccountFields(structuralRpc, ["a"], balanceLayout, ["amount"]);
+    const found: readonly ArtemisAccount<{ readonly owner: string }>[] = await findArtemisProgramAccounts(structuralRpc, "program", balanceLayout, { where: { amount: 0n }, fields: ["owner"] });
+    const parsed = parseArtemisAccount("address", null, balanceLayout);
+    const listed = await structuralRpc.getProgramAccounts("program", { encoding: "base64", filters: structuralFilters }).send();
+    const custom = await structuralRpc.request<{ items: readonly string[] }>("getAssetsByOwner", { ownerAddress: "address" }).send();
+    void [amount.decimals satisfies number, memo, raw.length, found.length, parsed.exists, listed[0]?.account.data[1] satisfies "base64" | undefined, custom.items, ARTEMIS_RPC_METHODS.length];
+    return partial[0]?.exists ? partial[0].data.amount + balance.value : 0n;
+}
+void [structuralRpcFixture, ArtemisRpcError];
+// @ts-expect-error a commitment is one of three names
+structuralRpc.getBalance("address", { commitment: "recent" });
+// @ts-expect-error a field without a fixed position cannot be filtered on
+artemisAccountFilters(balanceLayout, { missing: 1 });
+// @ts-expect-error a slot is a bigint
+structuralRpc.getBlockTime(5);

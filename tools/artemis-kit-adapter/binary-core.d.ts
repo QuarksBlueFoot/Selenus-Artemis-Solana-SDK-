@@ -85,6 +85,10 @@ export interface ArtemisBinaryLayout<T> {
     decode(bytes: Uint8Array, options?: ArtemisLayoutReadOptions): T;
     /** Project a statically positioned fixed-width field; does not validate unrelated fields. */
     readField<K extends keyof T & string>(bytes: Uint8Array, name: K, offset?: number, end?: number, options?: ArtemisLayoutReadOptions): T[K];
+    /** The bytes of one statically positioned fixed-width field holding `value`, as a filter on stored accounts compares them. */
+    encodeField<K extends keyof T & string>(name: K, value: T[K]): Uint8Array<ArrayBuffer>;
+    /** The statically positioned constant fields of a root struct, such as a discriminator, with their offsets. Fresh copies. */
+    getConstants(): { offset: number; bytes: Uint8Array<ArrayBuffer> }[];
     /**
      * Compare the statically positioned constant fields of a root struct, such as an
      * account discriminator, without decoding or throwing on a mismatch. True when

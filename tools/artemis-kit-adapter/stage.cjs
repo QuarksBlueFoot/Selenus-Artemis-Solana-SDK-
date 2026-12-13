@@ -18,7 +18,9 @@ const coreModules = [
     ["signers", "signers-core", "module.exports = { createArtemisKeyPairSigner, generateArtemisKeyPairSigner, createArtemisNoopSigner, partiallySignArtemisKitTransaction, signArtemisKitTransaction, isArtemisKitTransactionFullySigned, getArtemisKitTransactionSignature, verifyArtemisKitTransaction, partiallySignArtemisKitTransactionMessage, signArtemisKitTransactionMessage, signAndSendArtemisKitTransactionMessage };"],
     ["v1", "v1-core", "module.exports = { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget, inspectArtemisV1Transaction, ARTEMIS_V1_FEATURES, createArtemisV1CapabilityReader };"],
     ["rpc", "kit-rpc-core", "module.exports = { createArtemisRpcTransport, createArtemisKitRpcTransport, ArtemisKitRpcProtocolError, createArtemisFetchRpcHost, ArtemisRpcHttpError };"],
-    ["json", "rpc-json", "module.exports = { parseArtemisRpcJson, stringifyArtemisRpcJson, artemisRpcJsonCodec };"]
+    ["json", "rpc-json", "module.exports = { parseArtemisRpcJson, stringifyArtemisRpcJson, artemisRpcJsonCodec };"],
+    ["rpc-api", "rpc-api-core", "module.exports = { createArtemisRpc, ArtemisRpcError, ARTEMIS_RPC_METHODS, ARTEMIS_RPC_NUMBER_PATHS };"],
+    ["accounts", "accounts-core", "module.exports = { parseArtemisAccount, fetchArtemisAccount, fetchArtemisAccounts, fetchArtemisAccountFields, findArtemisProgramAccounts, artemisAccountFilters };"]
 ];
 const signerFooter = "module.exports = { createArtemisKitPartialSigner, createArtemisKitSendingSigner, ArtemisKitSubmissionError };";
 

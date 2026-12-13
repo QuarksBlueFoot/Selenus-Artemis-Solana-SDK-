@@ -567,6 +567,17 @@ function compileArtemisLayout(schema, options = {}) {
         encode(value){const budget={items:maxItems,retainPlans:true};const n=cap(root.size(value,budget));const bytes=new Uint8Array(n);emit(value,bytes,0,n,budget.plans);return bytes;},
         decode(bytes,readOptions={}){byteArray(bytes);if(bytes.length>maxBytes)fail("Binary layout byte budget exceeded");const [value,end]=read(bytes,0,bytes.length,readOptions);if(end!==bytes.length)fail("Trailing binary data");return value;},
         readField(bytes,name,offset=0,end=bytes.length,readOptions={}){const f=fieldsByName.get(name);if(!f)fail("Field has no static byte range");const c=cursor(bytes,offset,end,readOptions.borrowBytes===true);take(c,f.offset);const stop=c.at+f.item.fixed;if(stop>c.end)fail("Truncated field");c.end=stop;return f.item.read(c);},
+        encodeField(name,value){
+            const f=fieldsByName.get(name);if(!f)fail("Field has no static byte range");
+            const budget={items:maxItems,retainPlans:true};const n=cap(f.item.size(value,budget));
+            if(n!==f.item.fixed)fail("Binary write size mismatch");
+            const bytes=new Uint8Array(n);const c=cursor(bytes,0,n,false);
+            if(budget.plans){c.plans=budget.plans;c.planAt=0;}
+            f.item.write(value,c);
+            if(c.at!==n||(budget.plans&&c.planAt!==budget.plans.length))fail("Binary write size mismatch");
+            return bytes;
+        },
+        getConstants(){return constants.map(({offset,bytes})=>({offset,bytes:bytes.slice()}));},
         matchesConstants(bytes,offset=0,end=bytes.length){
             byteArray(bytes);integer(offset,0,bytes.length,"offset");integer(end,offset,bytes.length,"end");
             for(const {offset:at,bytes:marker} of constants){
