@@ -60,7 +60,28 @@ export interface ArtemisLegacyPrepared {
     /** Fresh unsigned bytes; never reuses signatures. */
     materialize(recentBlockhash: Uint8Array): ArtemisLegacyCompiled;
 }
+export interface ArtemisLookupCoverage {
+    /** Bit n set: the table can load the account with ordinal n (0 to 31). */
+    readonly lo: number;
+    /** Bit n set: the table can load the account with ordinal 32 + n. */
+    readonly hi: number;
+}
+export interface ArtemisLookupSelection<T> {
+    /** Members of the input array, each loading at least two accounts no other selected table loads. */
+    readonly tables: readonly T[];
+    readonly mode: "none" | "exact" | "greedy";
+    /** Signed wire bytes saved: 31 per loaded account less 34 per table. */
+    readonly saved: number;
+}
 export const LEGACY_WIRE_LIMITS: Readonly<ArtemisLegacyLimits>;
+/**
+ * Choose which candidate tables a V0 message should reference by wire cost.
+ * Auto is exact for up to 12 overlapping tables per component, greedy beyond.
+ */
+export function selectArtemisLookupCoverage<T extends ArtemisLookupCoverage>(
+    candidates: readonly T[],
+    strategy?: "auto" | "greedy" | "none"
+): ArtemisLookupSelection<T>;
 export function prepareArtemisLegacy(input: ArtemisLegacyTopology): ArtemisLegacyPrepared;
 export function compileArtemisLegacy(input: ArtemisLegacyInput): ArtemisLegacyCompiled;
 

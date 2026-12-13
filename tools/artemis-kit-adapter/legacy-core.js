@@ -109,7 +109,36 @@ function selectComponent(relevant, strategy) {
         if(!best)break;
         used.add(best);tables.push(best);lo|=best.lo;hi|=best.hi;
     }
+    // Later picks can cover what an earlier pick contributed. A table left
+    // with no key of its own would load nothing, and one left with a single
+    // key spends 34 bytes to save 31. Drop both. Removal only adds to what
+    // the remaining tables cover alone, so one pass is enough.
+    for(let i=0;i<tables.length;){
+        let otherLo=0,otherHi=0;
+        for(let j=0;j<tables.length;j++)if(j!==i){otherLo|=tables[j].lo;otherHi|=tables[j].hi;}
+        if(count(tables[i].lo&~otherLo,tables[i].hi&~otherHi)>=2)i++;
+        else tables.splice(i,1);
+    }
+    lo=0;hi=0;
+    for(const t of tables){lo|=t.lo;hi|=t.hi;}
     return {tables,mode:"greedy",saved:saving(count(lo,hi),tables.length)};
+}
+
+/**
+ * Choose which candidate tables to reference by signed wire bytes. Each
+ * candidate carries a 64-bit mask (lo, hi) of the account ordinals it can
+ * load. Returns members of the input array.
+ */
+function selectArtemisLookupCoverage(candidates, strategy = "auto") {
+    if (!Array.isArray(candidates) || candidates.length > 256) fail("Invalid lookup candidates");
+    if (!["auto", "greedy", "none"].includes(strategy)) fail("Invalid lookup strategy");
+    for (const candidate of candidates) {
+        if (!candidate || (candidate.lo | 0) !== candidate.lo || (candidate.hi | 0) !== candidate.hi) {
+            fail("Invalid lookup coverage mask");
+        }
+    }
+    const { tables, mode, saved } = selectTables(candidates, strategy);
+    return { tables, mode, saved };
 }
 
 function legacyLimits(limits) {
@@ -404,4 +433,4 @@ function inspectArtemisLegacyTransaction(input, limits = LEGACY_WIRE_LIMITS) {
     });
 }
 
-module.exports = { LEGACY_WIRE_LIMITS, prepareArtemisLegacy, compileArtemisLegacy, inspectArtemisLegacyTransaction };
+module.exports = { LEGACY_WIRE_LIMITS, prepareArtemisLegacy, compileArtemisLegacy, inspectArtemisLegacyTransaction, selectArtemisLookupCoverage };

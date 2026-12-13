@@ -47,8 +47,8 @@ function legacyContracts(api){
     same(multi.messageBytes,Uint8Array.from([128,1,0,1,2,...payer,...program,...life,1,1,5,2,4,3,5,0,1,33,2,...t1,1,0,1,1,...t2,1,0,1,1]),"Across tables writable indexes precede all readonly indexes");
     const one=compile({...input,version:0,lookupTables:[{accountKey:t1,addresses:[dest]}]});
     eq(one.footprint.lookupTables,0,"Single-key table costs three extra bytes and is skipped");
-    // A covering six keys looks attractive to greedy; B+C cover ten with one
-    // fewer table descriptor, saving 34 bytes over greedy.
+    // A covers six keys and greedy takes it first. B+C then cover it
+    // completely, so greedy drops it and reaches the optimum as well.
     const keys=Array.from({length:10},(_,i)=>key(i+20));
     const hard={version:0,feePayer:payer,instructions:[{programId:program,accounts:keys.map(k=>meta(k)),data:Uint8Array.of(1)}],lookupTables:[
         {accountKey:key(80),addresses:keys.slice(0,6)},
@@ -57,8 +57,19 @@ function legacyContracts(api){
     ]};
     const exact=prepare(hard).measure(),greedy=prepare({...hard,lookupStrategy:"greedy"}).measure();
     eq(exact.lookupBytesSaved,242,"Exact optimum");
-    eq(greedy.lookupBytesSaved,208,"Greedy counterexample");
-    eq(greedy.transactionBytes-exact.transactionBytes,34,"Exact improves wire size");
+    eq(greedy.lookupBytesSaved,242,"Covered first pick is dropped");
+    eq(greedy.lookupTables,2,"Two tables remain");
+    // Here A is never covered: after it, B and C each add one key, which is
+    // not worth a table. Greedy keeps A alone; B+C load two more keys.
+    const harder={...hard,lookupTables:[
+        {accountKey:key(80),addresses:keys.slice(0,6)},
+        {accountKey:key(81),addresses:[...keys.slice(0,3),keys[6]]},
+        {accountKey:key(82),addresses:[...keys.slice(3,6),keys[7]]}
+    ]};
+    const best=prepare(harder).measure(),near=prepare({...harder,lookupStrategy:"greedy"}).measure();
+    eq(best.lookupBytesSaved,180,"Exact optimum beyond greedy");
+    eq(near.lookupBytesSaved,152,"Greedy counterexample");
+    eq(near.transactionBytes-best.transactionBytes,28,"Exact improves wire size");
     const oldWire=r.transactionBytes.slice();r.messageBytes.fill(99);r.signatureBytes.fill(99);r.signerKeys[0].fill(99);
     topology.lookupTables[1].addresses[0].fill(98);topology.instructions[0].data.fill(97);
     same(plan.materialize(life).transactionBytes,oldWire,"Prepared snapshot isolation");
@@ -155,22 +166,23 @@ test("V0 optimizes independent lookup components across both mask words", () => 
     const lookupTables = [];
     for (let i = 0; i < keys.length; i += 10) {
         const part = keys.slice(i, i + 10);
-        for (const indexes of [[0,1,2,3,4,5], [0,1,2,6,7], [3,4,5,8,9]]) {
+        // Greedy takes the six-key table and stops: each smaller one adds a single key.
+        for (const indexes of [[0,1,2,3,4,5], [0,1,2,6], [3,4,5,7]]) {
             lookupTables.push({ accountKey: key(80 + lookupTables.length), addresses: indexes.map(j => part[j]) });
         }
     }
     const input = {
         version: 0, feePayer: key(0), recentBlockhash: key(9), lookupTables,
-        instructions: [{ programId: key(1), data: new Uint8Array(480),
+        instructions: [{ programId: key(1), data: new Uint8Array(300),
             accounts: keys.map(publicKey => ({ publicKey, isSigner: false, isWritable: true })) }]
     };
     const exact = api.compileArtemisLegacy(input);
     assert.equal(exact.footprint.lookupSelection, "exact");
-    assert.equal(exact.footprint.lookupBytesSaved, 5 * 242);
+    assert.equal(exact.footprint.lookupBytesSaved, 5 * 180);
     assert.equal(exact.footprint.lookupTables, 10);
     const small = { ...input, instructions: [{ ...input.instructions[0], data: new Uint8Array() }] };
     const greedy = api.prepareArtemisLegacy({ ...small, lookupStrategy: "greedy" }).measure();
-    assert.equal(greedy.transactionBytes - api.prepareArtemisLegacy(small).measure().transactionBytes, 170);
+    assert.equal(greedy.transactionBytes - api.prepareArtemisLegacy(small).measure().transactionBytes, 140);
     assert.throws(() => api.compileArtemisLegacy({ ...input, lookupStrategy: "greedy" }), /byte limit/);
     const connected = Array.from({ length: 13 }, (_, i) => ({
         accountKey: key(100 + i), addresses: [keys[i], keys[(i + 1) % 13]]
@@ -242,5 +254,63 @@ test("legacy and V0 inspection owns its packet and rejects invalid framing", () 
             copy[i] = value;
             assert.throws(() => inspect(copy), RangeError);
         }
+    }
+});
+
+test("greedy lookup selection keeps only tables that load two accounts of their own", () => {
+    const { selectArtemisLookupCoverage: select, prepareArtemisLegacy: prepare, inspectArtemisLegacyTransaction: inspect } = api;
+    const pop = n => { let c = 0; for (n >>>= 0; n; n &= n - 1) c++; return c; };
+    function audit(candidates, strategy) {
+        const result = select(candidates, strategy);
+        let lo = 0, hi = 0;
+        for (const table of result.tables) {
+            let otherLo = 0, otherHi = 0;
+            for (const other of result.tables) if (other !== table) { otherLo |= other.lo; otherHi |= other.hi; }
+            assert.ok(pop(table.lo & ~otherLo) + pop(table.hi & ~otherHi) >= 2);
+            assert.ok(candidates.includes(table));
+            lo |= table.lo; hi |= table.hi;
+        }
+        assert.equal(result.saved, 31 * (pop(lo) + pop(hi)) - 34 * result.tables.length);
+        return result;
+    }
+    // Twenty-one overlapping tables. Greedy first picks a table that later
+    // picks cover completely; it used to stay selected and load nothing.
+    const masks = [[0,160],[1342177280,34],[6,37748736],[0,328],[5,20971520],[-2021654528,0],[21757952,0],
+        [-1451229184,0],[0,31719424],[0,529408],[0,384],[25165824,0],[0,161024],[589824,0],[805306368,7],[0,65],
+        [0,16448],[0,72],[0,2368],[1207959552,24],[1811939328,6]].map(([lo, hi]) => ({ lo, hi }));
+    const pinned = audit(masks, "auto");
+    assert.equal(pinned.mode, "greedy");
+    assert.ok(pinned.saved >= 779);
+    assert.deepEqual(select(masks, "none"), { tables: [], mode: "none", saved: 0 });
+    assert.throws(() => select([{ lo: 1.5, hi: 0 }]), RangeError);
+    assert.throws(() => select(masks, "best"), RangeError);
+
+    let seed = 99;
+    const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+    const key = n => { const k = new Uint8Array(32); k[0] = n >> 8; k[1] = n & 255; k[31] = 9; return k; };
+    for (let round = 0; round < 400; round++) {
+        const accounts = 12 + Math.floor(random() * 50), candidates = [], lookupTables = [];
+        for (let t = 13 + Math.floor(random() * 12); t > 0; t--) {
+            const base = Math.floor(random() * accounts), addresses = [];
+            let lo = 0, hi = 0;
+            for (let j = 2 + Math.floor(random() * 7); j > 0; j--) {
+                const o = (base + Math.floor(random() * 10)) % accounts;
+                addresses.push(key(100 + o));
+                if (o < 32) lo |= 1 << o; else hi |= 1 << (o - 32);
+            }
+            candidates.push({ lo, hi });
+            lookupTables.push({ accountKey: key(5000 + t), addresses });
+        }
+        audit(candidates, "auto");
+        audit(candidates, "greedy");
+        // The compiler agrees with the selection it was given, or reports only a size limit.
+        const metas = Array.from({ length: accounts }, (_, i) => ({ publicKey: key(100 + i), isSigner: false, isWritable: i % 2 === 0 }));
+        const input = { version: 0, feePayer: key(1), lookupTables, instructions: [{ programId: key(2), accounts: metas, data: new Uint8Array(1) }] };
+        let plan;
+        try { plan = prepare(input); } catch (error) { assert.match(error.message, /byte limit/); continue; }
+        const packet = plan.materialize(key(3));
+        const view = inspect(packet.transactionBytes);
+        assert.equal(view.footprint.lookupTables, packet.footprint.lookupTables);
+        assert.equal(view.resolveAccounts(lookupTables).length, accounts + 2);
     }
 });
