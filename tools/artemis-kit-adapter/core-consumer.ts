@@ -180,3 +180,45 @@ const coverageName: string | undefined = coverage.tables[0]?.name;
 void [structuralSigner, structuralSize, structuralPacked, structuralVersion, coverageName];
 // @ts-expect-error a transaction message requires its fee payer
 compileArtemisKitTransaction({ version: 0, instructions: [] });
+
+import {
+    artemisSha256, artemisSha512, createArtemisAddressWithSeed, createArtemisKeyPair, createArtemisProgramAddress, decodeArtemisSignature,
+    encodeArtemisSignature, findArtemisProgramAddress, generateArtemisKeyPair, isArtemisOnCurve, verifyArtemisSignature,
+    type ArtemisKeyPair, type ArtemisProgramAddress
+} from "@selenus/artemis-core/keys";
+import {
+    createArtemisKeyPairSigner, createArtemisNoopSigner, generateArtemisKeyPairSigner, getArtemisKitTransactionSignature,
+    isArtemisKitTransactionFullySigned, partiallySignArtemisKitTransaction, partiallySignArtemisKitTransactionMessage,
+    signAndSendArtemisKitTransactionMessage, signArtemisKitTransaction, signArtemisKitTransactionMessage, verifyArtemisKitTransaction,
+    type ArtemisKeyPairSigner, type ArtemisSigningKey, type ArtemisTransactionVerification
+} from "@selenus/artemis-core/signers";
+const structuralKey: ArtemisKeyPair = createArtemisKeyPair(new Uint8Array(64), { extractable: false });
+const structuralSignature: Uint8Array = structuralKey.sign(new Uint8Array(0));
+const structuralDerived: ArtemisProgramAddress = findArtemisProgramAddress({ programAddress: "program", seeds: ["vault", new Uint8Array(32)] });
+const structuralBump: number = structuralDerived[1];
+const structuralDigest: Uint8Array = artemisSha512(artemisSha256(new Uint8Array(0)));
+const structuralText: string = encodeArtemisSignature(decodeArtemisSignature("text"));
+const structuralRandom: ArtemisKeyPair = generateArtemisKeyPair({ random: bytes => { bytes.fill(1); }, extractable: true });
+void [structuralSignature, structuralBump, structuralDigest, structuralText, structuralRandom.secretKey(), isArtemisOnCurve(structuralKey.publicKey),
+    verifyArtemisSignature("address", structuralSignature, new Uint8Array(0)), createArtemisProgramAddress({ programAddress: "program", seeds: [] }),
+    createArtemisAddressWithSeed({ baseAddress: "base", programAddress: "program", seed: new Uint8Array(4) })];
+// A key held elsewhere signs through the same functions.
+const heldKey: ArtemisSigningKey = { address: "held", sign: () => new Uint8Array(64) };
+const structuralPayer: ArtemisKeyPairSigner = createArtemisKeyPairSigner(heldKey);
+const structuralSigned = signArtemisKitTransaction([structuralKey, heldKey, new Uint8Array(32)], partiallySignArtemisKitTransaction([heldKey], structuralTransaction));
+const structuralVerdict: ArtemisTransactionVerification = verifyArtemisKitTransaction(structuralSigned);
+async function structuralSignerFixture(): Promise<Uint8Array> {
+    const message = { ...structuralMessage, feePayer: structuralPayer, instructions: [{ programAddress: "program",
+        accounts: [{ address: "held", role: 3, signer: structuralPayer }, { address: "other", role: 2, signer: createArtemisNoopSigner("other") }] }] };
+    const signed = await signArtemisKitTransactionMessage(message);
+    const partial = await partiallySignArtemisKitTransactionMessage(message, { abortSignal: new AbortController().signal });
+    void [getArtemisKitTransactionSignature(signed), isArtemisKitTransactionFullySigned(partial), generateArtemisKeyPairSigner().address];
+    return signAndSendArtemisKitTransactionMessage(message);
+}
+void [structuralVerdict.valid, structuralSignerFixture];
+// @ts-expect-error a seed is text or bytes
+findArtemisProgramAddress({ programAddress: "program", seeds: [1n] });
+// @ts-expect-error verification takes signature bytes
+verifyArtemisSignature("address", "signature", new Uint8Array(0));
+// @ts-expect-error an account's signer must be a signer
+signArtemisKitTransactionMessage({ ...structuralMessage, instructions: [{ programAddress: "program", accounts: [{ address: "a", role: 2, signer: { address: "a" } }] }] });

@@ -1122,3 +1122,204 @@ test('wire-cost lookup compression is never larger than Kit compression and keep
     }
     assert.ok(totals.rounds > 2500 && totals.smaller > 1000 && totals.artemis < totals.kit && totals.kit < totals.plain);
 });
+
+import { createKeyPairFromBytes, createKeyPairFromPrivateKeyBytes, createKeyPairSignerFromPrivateKeyBytes, getAddressFromPublicKey,
+    signBytes, verifySignature, getProgramDerivedAddress, createAddressWithSeed, isOffCurveAddress, getSignatureFromTransaction,
+    signTransaction, compileTransaction, signTransactionMessageWithSigners, partiallySignTransactionMessageWithSigners,
+    signAndSendTransactionMessageWithSigners } from '@solana/kit';
+import { createArtemisKeyPair, verifyArtemisSignature, isArtemisOnCurve, findArtemisProgramAddress, createArtemisAddressWithSeed,
+    encodeArtemisSignature, decodeArtemisSignature } from '@selenus/artemis-kit-adapter/keys';
+import { createArtemisKeyPairSigner, createArtemisNoopSigner, signArtemisKitTransaction, partiallySignArtemisKitTransaction,
+    getArtemisKitTransactionSignature, verifyArtemisKitTransaction, signArtemisKitTransactionMessage,
+    partiallySignArtemisKitTransactionMessage, signAndSendArtemisKitTransactionMessage } from '@selenus/artemis-kit-adapter/signers';
+import { decodeArtemisAddress } from '@selenus/artemis-kit-adapter/address';
+import { compileArtemisKitTransaction as compileWithoutKit, encodeArtemisKitTransaction as encodeWithoutKit } from '@selenus/artemis-kit-adapter/transaction';
+
+function keyStream(seed) {
+    let state = seed >>> 0;
+    const next = () => { state = (state + 0x6d2b79f5) >>> 0; let t = Math.imul(state ^ state >>> 15, 1 | state); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return (t ^ t >>> 14) >>> 0; };
+    return { int: n => next() % n, bytes: n => { const out = new Uint8Array(n); for (let i = 0; i < n; i++) out[i] = next(); return out; } };
+}
+
+test('keys, signatures and derived addresses equal what Kit obtains from WebCrypto', async () => {
+    const source = keyStream(8601), base58 = getBase58Codec();
+    for (let i = 0; i < 120; i++) {
+        const seed = source.bytes(32), message = source.bytes(source.int(900));
+        const kit = await createKeyPairFromPrivateKeyBytes(seed), pair = createArtemisKeyPair(seed, { extractable: true });
+        assert.equal(pair.address, await getAddressFromPublicKey(kit.publicKey));
+        const signature = pair.sign(message);
+        assert.deepEqual(signature, await signBytes(kit.privateKey, message));
+        assert.equal(await verifySignature(kit.publicKey, signature, message), true);
+        assert.equal(verifyArtemisSignature(pair.address, signature, message), true);
+        assert.equal(encodeArtemisSignature(signature), base58.decode(signature));
+        assert.deepEqual(decodeArtemisSignature(base58.decode(signature)), signature);
+        // Kit accepts the 64-byte secret key Artemis exports, and both refuse a mismatched public half.
+        const secret = pair.secretKey();
+        assert.equal(await getAddressFromPublicKey((await createKeyPairFromBytes(secret)).publicKey), pair.address);
+        if (i < 10) {
+            secret[40] ^= 1;
+            await assert.rejects(createKeyPairFromBytes(secret));
+            assert.throws(() => createArtemisKeyPair(secret), RangeError);
+        }
+    }
+    const words = ['vault', 'metadata', 'ü', '訂單', '😀', '', 'a'.repeat(32)];
+    for (let i = 0; i < 400; i++) {
+        const programAddress = encodeArtemisAddress(source.bytes(32));
+        const seeds = Array.from({ length: source.int(i % 40 === 0 ? 16 : 5) }, () =>
+            source.int(3) === 0 ? words[source.int(words.length)] : source.bytes(source.int(33)));
+        assert.deepEqual([...findArtemisProgramAddress({ programAddress, seeds })], await getProgramDerivedAddress({ programAddress, seeds }));
+        const baseAddress = encodeArtemisAddress(source.bytes(32)), seed = source.int(2) ? 'stake:' + i : source.bytes(source.int(33));
+        assert.equal(createArtemisAddressWithSeed({ baseAddress, programAddress, seed }), await createAddressWithSeed({ baseAddress, programAddress, seed }));
+        assert.equal(isArtemisOnCurve(baseAddress), !isOffCurveAddress(baseAddress));
+    }
+    // Kit calls a set sign bit on x = 0 off the curve; the validator's library, and Artemis, do not.
+    const negativeZero = encodeArtemisAddress(Uint8Array.of(1, ...new Uint8Array(30), 0x80));
+    assert.equal(isOffCurveAddress(negativeZero), true);
+    assert.equal(isArtemisOnCurve(negativeZero), true);
+});
+
+test('transactions signed with and without Kit are byte for byte the same, and signers cross over', async () => {
+    const source = keyStream(8602), encoder = getTransactionEncoder(), SYSTEM = '11111111111111111111111111111111';
+    for (let round = 0; round < 40; round++) {
+        const seeds = [source.bytes(32), source.bytes(32), source.bytes(32)];
+        const kitSigners = await Promise.all(seeds.map(seed => createKeyPairSignerFromPrivateKeyBytes(seed)));
+        const ownSigners = seeds.map(seed => createArtemisKeyPairSigner(seed));
+        assert.deepEqual(ownSigners.map(s => s.address), kitSigners.map(s => s.address));
+        const blockhash = encodeArtemisAddress(source.bytes(32)), recipient = encodeArtemisAddress(source.bytes(32)), memo = source.bytes(source.int(40));
+        const build = signers => ({
+            version: [0, 'legacy', 1][round % 3],
+            feePayer: signers[0],
+            lifetimeConstraint: { blockhash, lastValidBlockHeight: 1000n },
+            instructions: [
+                { programAddress: SYSTEM, accounts: [{ address: signers[0].address, role: 3, signer: signers[0] }, { address: signers[1].address, role: 3, signer: signers[1] }], data: Uint8Array.of(2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0) },
+                { programAddress: SYSTEM, accounts: [{ address: signers[2].address, role: 2, signer: signers[2] }, { address: recipient, role: 1 }], data: memo }
+            ]
+        });
+        const kitMessage = build(kitSigners), ownMessage = build(ownSigners);
+        const reference = encoder.encode(await signTransactionMessageWithSigners(kitMessage));
+        // Artemis signing a message that carries Artemis signers, then Kit signers; Kit signing one that carries Artemis signers.
+        const own = await signArtemisKitTransactionMessage(ownMessage);
+        assert.deepEqual(encodeWithoutKit(own), new Uint8Array(reference));
+        assert.deepEqual(encodeWithoutKit(await signArtemisKitTransactionMessage(kitMessage)), new Uint8Array(reference));
+        assert.deepEqual(new Uint8Array(encoder.encode(await signTransactionMessageWithSigners(ownMessage))), new Uint8Array(reference));
+        assert.equal(getArtemisKitTransactionSignature(own), getSignatureFromTransaction(own));
+        assert.deepEqual(verifyArtemisKitTransaction(own).signers.map(s => s.status), ['valid', 'valid', 'valid']);
+        // The synchronous path over a transaction either library compiled.
+        const pairs = ownSigners.map(s => s.keyPair);
+        assert.deepEqual(encodeWithoutKit(signArtemisKitTransaction(pairs, compileTransaction(kitMessage))), new Uint8Array(reference));
+        assert.deepEqual(encodeWithoutKit(signArtemisKitTransaction(pairs, compileWithoutKit(ownMessage))), new Uint8Array(reference));
+        // Partial signing leaves the same slots empty in both, and a changed byte is caught.
+        const partialMessage = { ...ownMessage, instructions: ownMessage.instructions.map((ix, i) => i === 0 ? ix : { ...ix, accounts: ix.accounts.map(({ signer, ...meta }) => meta) }) };
+        const partial = await partiallySignArtemisKitTransactionMessage(partialMessage);
+        assert.deepEqual(partial.signatures, (await partiallySignTransactionMessageWithSigners(partialMessage)).signatures);
+        assert.equal(partial.signatures[ownSigners[2].address], null);
+        assert.deepEqual(verifyArtemisKitTransaction(partial).signers.map(s => s.status), ['valid', 'valid', 'missing']);
+        await assert.rejects(signArtemisKitTransactionMessage(partialMessage), /missing signatures/);
+        await assert.rejects(signTransactionMessageWithSigners(partialMessage));
+        const forged = { ...own, signatures: { ...own.signatures } };
+        const second = Object.keys(forged.signatures)[1];
+        forged.signatures[second] = forged.signatures[second].slice();
+        forged.signatures[second][source.int(64)] ^= 1 << source.int(8);
+        const verdict = verifyArtemisKitTransaction(forged);
+        assert.equal(verdict.valid, false);
+        assert.deepEqual(verdict.signers.map(s => s.status), ['valid', 'invalid', 'valid']);
+    }
+    // A key that is not a signer is refused by both before anything is signed.
+    const outsider = createArtemisKeyPair(new Uint8Array(32).fill(9)), insider = createArtemisKeyPairSigner(new Uint8Array(32).fill(8));
+    const compiled = compileWithoutKit({ version: 0, feePayer: insider, lifetimeConstraint: { blockhash: SYSTEM, lastValidBlockHeight: 1n }, instructions: [] });
+    assert.throws(() => partiallySignArtemisKitTransaction([insider.keyPair, outsider], compiled), /cannot sign this transaction/);
+    await assert.rejects(signTransaction([await createKeyPairFromPrivateKeyBytes(new Uint8Array(32).fill(9))], compiled));
+    await assert.rejects(insider.signTransactions([{ messageBytes: compiled.messageBytes, signatures: { [outsider.address]: null } }]), /not a signer/);
+    // Signing again changes nothing and returns the same object, as Kit does.
+    const once = signArtemisKitTransaction([insider.keyPair], compiled);
+    assert.equal(partiallySignArtemisKitTransaction([insider.keyPair], once), once);
+});
+
+test('modifying, sending and conflicting signers are ordered as Kit orders them', async () => {
+    const payer = createArtemisKeyPairSigner(new Uint8Array(32).fill(21)), other = createArtemisKeyPair(new Uint8Array(32).fill(22));
+    const wallet = createArtemisKeyPair(new Uint8Array(32).fill(23));
+    const run = async (signAndSend, sign) => {
+        const log = [];
+        // A wallet that rewrites the transaction before signing, and one that signs and submits.
+        const modifying = { address: other.address, async modifyAndSignTransactions(transactions) {
+            log.push('modify:' + Object.values(transactions[0].signatures).filter(Boolean).length);
+            return transactions.map(t => ({ ...t, signatures: { ...t.signatures, [other.address]: other.sign(t.messageBytes) } }));
+        } };
+        const sending = { address: wallet.address, async signAndSendTransactions(transactions) {
+            log.push('send:' + Object.values(transactions[0].signatures).filter(Boolean).length);
+            return transactions.map(t => wallet.sign(t.messageBytes));
+        } };
+        const message = withSender => ({ version: 0, feePayer: payer, lifetimeConstraint: { blockhash: '1'.repeat(32), lastValidBlockHeight: 1n }, instructions: [{
+            programAddress: '11111111111111111111111111111111', data: Uint8Array.of(1),
+            accounts: [{ address: other.address, role: 2, signer: modifying }, ...(withSender ? [{ address: wallet.address, role: 2, signer: sending }] : [])]
+        }] });
+        const sent = await signAndSend(message(true));
+        const signed = await sign(message(false));
+        let conflict = null;
+        try {
+            await sign({ ...message(false), instructions: [...message(false).instructions, { programAddress: '11111111111111111111111111111111',
+                accounts: [{ address: payer.address, role: 2, signer: createArtemisNoopSigner(payer.address) }] }] });
+        } catch (error) { conflict = error; }
+        let noSender = null;
+        try { await signAndSend(message(false)); } catch (error) { noSender = error; }
+        return { log, sent: new Uint8Array(sent), signatures: signed.signatures, conflict: conflict !== null, noSender: noSender !== null };
+    };
+    const kit = await run(signAndSendTransactionMessageWithSigners, signTransactionMessageWithSigners);
+    const own = await run(signAndSendArtemisKitTransactionMessage, signArtemisKitTransactionMessage);
+    assert.deepEqual(own, kit);
+    // The modifying signer ran before the fee payer signed, and the sender saw both signatures.
+    assert.deepEqual(own.log, ['modify:0', 'send:2', 'modify:0']);
+    assert.equal(own.conflict, true);
+    assert.equal(own.noSender, true);
+    const aborted = AbortSignal.abort();
+    await assert.rejects(signArtemisKitTransactionMessage({ version: 0, feePayer: payer, lifetimeConstraint: { blockhash: '1'.repeat(32), lastValidBlockHeight: 1n }, instructions: [] }, { abortSignal: aborted }));
+});
+
+test('a devnet node accepts a transaction signed here and refuses it after one bit changes', { skip: !live }, async t => {
+    const endpoint = process.env.ARTEMIS_DEVNET_RPC || 'https://api.devnet.solana.com';
+    let id = 0;
+    const call = async (method, params) => {
+        const response = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }) });
+        return JSON.parse(await response.text());
+    };
+    // A fresh key that exists only for this run.
+    const payer = createArtemisKeyPairSigner(crypto.getRandomValues(new Uint8Array(32)));
+    const { result: { value: { blockhash, lastValidBlockHeight } } } = await call('getLatestBlockhash', [{ commitment: 'confirmed' }]);
+    const data = new Uint8Array(12);
+    data[0] = 2;
+    const message = { version: 0, feePayer: payer, lifetimeConstraint: { blockhash, lastValidBlockHeight: BigInt(lastValidBlockHeight) },
+        instructions: [{ programAddress: '11111111111111111111111111111111', data,
+            accounts: [{ address: payer.address, role: 3, signer: payer }, { address: payer.address, role: 1 }] }] };
+    const transaction = await signArtemisKitTransactionMessage(message);
+    const wire = encodeWithoutKit(transaction), base64 = bytes => Buffer.from(bytes).toString('base64');
+    const simulate = bytes => call('simulateTransaction', [base64(bytes), { encoding: 'base64', sigVerify: true, commitment: 'confirmed' }]);
+    // The node checks signatures before it looks at the fee payer: a payer without
+    // lamports is the error for a good signature, a signature failure for a changed one.
+    const good = await simulate(wire);
+    assert.equal(good.error, undefined, JSON.stringify(good.error));
+    assert.ok(['AccountNotFound', 'InvalidAccountForFee'].includes(good.result.value.err), JSON.stringify(good.result.value.err));
+    const tampered = wire.slice();
+    tampered[1 + 17] ^= 4;
+    const bad = await simulate(tampered);
+    assert.ok(bad.result?.value.err === 'SignatureFailure' || bad.error?.code === -32003, JSON.stringify(bad).slice(0, 300));
+    // With an airdrop the same transaction is landed and found by the signature computed here.
+    const airdrop = await call('requestAirdrop', [payer.address, 10000000]);
+    if (airdrop.error) { t.diagnostic('airdrop refused (' + airdrop.error.message + '); the transaction was simulated only'); return; }
+    const funded = async () => (await call('getBalance', [payer.address, { commitment: 'confirmed' }])).result?.value > 0;
+    for (let i = 0; i < 40 && !(await funded()); i++) await new Promise(resolve => setTimeout(resolve, 750));
+    if (!(await funded())) { t.diagnostic('airdrop did not confirm; the transaction was simulated only'); return; }
+    const fresh = (await call('getLatestBlockhash', [{ commitment: 'confirmed' }])).result.value;
+    const landed = await signArtemisKitTransactionMessage({ ...message, lifetimeConstraint: { blockhash: fresh.blockhash, lastValidBlockHeight: BigInt(fresh.lastValidBlockHeight) } });
+    const sent = await call('sendTransaction', [base64(encodeWithoutKit(landed)), { encoding: 'base64', preflightCommitment: 'confirmed' }]);
+    assert.equal(sent.error, undefined, JSON.stringify(sent.error));
+    assert.equal(sent.result, getArtemisKitTransactionSignature(landed));
+    let status = null;
+    for (let i = 0; i < 60 && !status; i++) {
+        await new Promise(resolve => setTimeout(resolve, 750));
+        status = (await call('getSignatureStatuses', [[sent.result]])).result?.value?.[0] ?? null;
+    }
+    assert.ok(status, 'the transaction was not seen by the node');
+    assert.equal(status.err, null);
+    t.diagnostic('landed ' + sent.result + ' at slot ' + status.slot);
+});

@@ -23,6 +23,8 @@ node --test ${ARTEMIS_TEST_CONCURRENCY:+--test-concurrency="$ARTEMIS_TEST_CONCUR
   tools/artemis-kit-adapter/v1-inspect.contract.cjs \
   tools/artemis-kit-adapter/v1-capability.contract.cjs \
   tools/artemis-kit-adapter/address.contract.cjs \
+  tools/artemis-kit-adapter/keys.contract.cjs \
+  tools/artemis-kit-adapter/signers.contract.cjs \
   tools/artemis-kit-adapter/legacy.contract.cjs \
   tools/artemis-kit-adapter/kit-transaction.contract.cjs \
   tools/artemis-kit-adapter/core-isolation.contract.cjs \
@@ -56,6 +58,8 @@ printf '{"name":"artemis-local-consumer","version":"1.0.0","private":true}\n' > 
   node --input-type=module -e 'import { compileArtemisKitTransaction, measureArtemisKitTransaction } from "@selenus/artemis-kit-adapter/transaction";const m={version:1,feePayer:{address:"1".repeat(32)},instructions:[]};if(compileArtemisKitTransaction(m).messageBytes.length!==measureArtemisKitTransaction(m).messageBytes)process.exit(1)'
   node -e 'const v=require("@selenus/artemis-kit-adapter/v1");if(typeof v.compileArtemisV1!=="function"||typeof v.prepareArtemisV1!=="function"||typeof v.prepareArtemisV1WithBudget!=="function")process.exit(1)'
   node --input-type=module -e 'import { measureArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget } from "@selenus/artemis-kit-adapter/v1";if(typeof measureArtemisV1!=="function"||typeof prepareArtemisV1!=="function"||typeof prepareArtemisV1WithBudget!=="function")process.exit(1)'
+  node -e 'const k=require("@selenus/artemis-kit-adapter/keys");if(k.createArtemisKeyPair(new Uint8Array(32)).address!=="4zvwRjXUKGfvwnParsHAS3HuSVzV5cA4McphgmoCtajS")process.exit(1)'
+  node --input-type=module -e 'import { createArtemisKeyPairSigner, signArtemisKitTransactionMessage, verifyArtemisKitTransaction } from "@selenus/artemis-kit-adapter/signers";const payer=createArtemisKeyPairSigner(new Uint8Array(32));const signed=await signArtemisKitTransactionMessage({version:0,feePayer:payer,instructions:[]});if(!verifyArtemisKitTransaction(signed).valid)process.exit(1)'
   node --input-type=module -e 'import { stringifyArtemisRpcJson } from "@selenus/artemis-kit-adapter/json";if(stringifyArtemisRpcJson(18446744073709551615n)!=="18446744073709551615")process.exit(1)'
 )
 # The upstream-neutral core is installed into a separate, empty consumer.
@@ -110,4 +114,5 @@ if [[ "${ARTEMIS_BENCHMARK:-0}" == 1 ]]; then
   node tools/artemis-kit-adapter/bench-realtime.cjs --kit "$work/adapter"
   node --expose-gc tools/artemis-kit-adapter/bench-transaction.cjs --kit "$work/adapter"
   node --expose-gc tools/artemis-kit-adapter/bench-layout.cjs --kit "$work/adapter"
+  node tools/artemis-kit-adapter/bench-keys.cjs --kit "$work/adapter"
 fi

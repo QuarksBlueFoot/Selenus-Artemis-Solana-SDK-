@@ -140,3 +140,48 @@ const kitRebuilt = decompileArtemisKitTransactionMessage(kitTransaction.messageB
 void [artemisEncoded, kitDecoded, kitMessageSize, compileTransaction(kitCompressed), kitRebuilt.feePayer.address];
 // @ts-expect-error a message needs a fee payer before it can be compiled
 compileArtemisKitTransaction(createTransactionMessage({ version: 0 }));
+
+import {
+    createKeyPairSignerFromPrivateKeyBytes, setTransactionMessageFeePayerSigner, signTransactionMessageWithSigners,
+    type Address, type MessagePartialSigner, type ProgramDerivedAddress, type Signature, type SignatureBytes
+} from "@solana/kit";
+import {
+    createArtemisAddressWithSeed, createArtemisKeyPair, createArtemisProgramAddress, decodeArtemisSignature, encodeArtemisSignature,
+    findArtemisProgramAddress, generateArtemisKeyPair, isArtemisOnCurve, verifyArtemisSignature, artemisSha256, type ArtemisKeyPair
+} from "@selenus/artemis-kit-adapter/keys";
+import {
+    createArtemisKeyPairSigner, createArtemisNoopSigner, getArtemisKitTransactionSignature, partiallySignArtemisKitTransaction,
+    signAndSendArtemisKitTransactionMessage, signArtemisKitTransaction, signArtemisKitTransactionMessage, verifyArtemisKitTransaction
+} from "@selenus/artemis-kit-adapter/signers";
+const ownKey: ArtemisKeyPair = createArtemisKeyPair(new Uint8Array(32), { extractable: true });
+const ownSignature: Uint8Array = ownKey.sign(new Uint8Array(1));
+const ownVerified: boolean = verifyArtemisSignature(ownKey.address, ownSignature, new Uint8Array(1));
+const [derivedAddress, derivedBump]: readonly [string, number] = findArtemisProgramAddress({ programAddress: account, seeds: ["vault", ownKey.publicKey] });
+const derivedForKit: ProgramDerivedAddress = [derivedAddress as Address, derivedBump as ProgramDerivedAddress[1]];
+const seeded: string = createArtemisAddressWithSeed({ baseAddress: account, programAddress: account, seed: "stake" });
+const created: string = createArtemisProgramAddress({ programAddress: account, seeds: [new Uint8Array(1)] });
+const signatureText: string = encodeArtemisSignature(decodeArtemisSignature(encodeArtemisSignature(ownSignature)));
+void [ownVerified, derivedForKit, seeded, created, signatureText, isArtemisOnCurve(account), artemisSha256(ownSignature), generateArtemisKeyPair().address];
+// An Artemis signer is a Kit partial signer once Kit's address and signature brands are named.
+const ownSigner = createArtemisKeyPairSigner<Address, SignatureBytes>(ownKey);
+const asKitSigner: MessagePartialSigner & TransactionPartialSigner = ownSigner;
+const withOwnSigner = setTransactionMessageFeePayerSigner(asKitSigner, kitMessage);
+const signedByKit: Promise<Transaction> = signTransactionMessageWithSigners(withOwnSigner);
+// A Kit message carrying Kit signers is signed here without a cast, and the result is Kit's transaction type.
+async function signerFixture(): Promise<Signature> {
+    const kitSigner = await createKeyPairSignerFromPrivateKeyBytes(new Uint8Array(32));
+    const withKitSigner = setTransactionMessageFeePayerSigner(kitSigner, kitMessage);
+    const signed = await signArtemisKitTransactionMessage<Transaction>(withKitSigner);
+    const resigned: Transaction = signArtemisKitTransaction([ownKey, new Uint8Array(32)], partiallySignArtemisKitTransaction([ownKey], signed));
+    const sent: Uint8Array = await signAndSendArtemisKitTransactionMessage(withKitSigner);
+    const verdict: "valid" | "invalid" | "missing" | undefined = verifyArtemisKitTransaction(resigned).signers[0]?.status;
+    void [sent, verdict, createArtemisNoopSigner<Address, SignatureBytes>(kitSigner.address)];
+    return getArtemisKitTransactionSignature<Signature>(signed);
+}
+void [signedByKit, signerFixture];
+// @ts-expect-error a seed is text or bytes
+findArtemisProgramAddress({ programAddress: account, seeds: [7] });
+// @ts-expect-error a key pair signs bytes, not text
+ownKey.sign("message");
+// @ts-expect-error a signer comes from key bytes or a key pair
+createArtemisKeyPairSigner("seed");

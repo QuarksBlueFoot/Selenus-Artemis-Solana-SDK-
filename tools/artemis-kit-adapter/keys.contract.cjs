@@ -1,0 +1,477 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const keys = require("./keys-core.js");
+const { decodeArtemisAddress, encodeArtemisAddress } = require("./address-core.js");
+
+// Node's own crypto and plain bigint arithmetic are the references. Neither is
+// used by the implementation under test.
+const P = (1n << 255n) - 19n, L = (1n << 252n) + 27742317777372353535851937790883648493n;
+const D = 37095705934669439343138083508754565189542113879843219016388785533085940283555n;
+const hex = text => new Uint8Array(Buffer.from(text, "hex"));
+const toHex = bytes => Buffer.from(bytes).toString("hex");
+const mod = (a, m = P) => ((a % m) + m) % m;
+function power(base, exponent, m = P) {
+    let result = 1n;
+    for (base = mod(base, m); exponent > 0n; exponent >>= 1n, base = base * base % m) if (exponent & 1n) result = result * base % m;
+    return result;
+}
+const little = bytes => { let v = 0n; for (let i = bytes.length - 1; i >= 0; i--) v = v << 8n | BigInt(bytes[i]); return v; };
+function random(seed) {
+    let state = seed >>> 0;
+    const next = () => { state = (state + 0x6d2b79f5) >>> 0; let t = Math.imul(state ^ state >>> 15, 1 | state); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return (t ^ t >>> 14) >>> 0; };
+    return { int: n => next() % n, bytes: n => { const out = new Uint8Array(n); for (let i = 0; i < n; i++) out[i] = next(); return out; } };
+}
+function nodeKey(seed) {
+    const priv = crypto.createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]), format: "der", type: "pkcs8" });
+    return { priv, pub: new Uint8Array(crypto.createPublicKey(priv).export({ format: "der", type: "spki" }).subarray(12)) };
+}
+/** The validator's rule in bigint: y modulo p, on the curve when (y^2 - 1) / (d y^2 + 1) is a square. */
+function referenceOnCurve(bytes) {
+    const y = mod(little(bytes) & ((1n << 255n) - 1n));
+    const ratio = mod((y * y - 1n) * power(D * y * y + 1n, P - 2n));
+    return ratio === 0n || power(ratio, (P - 1n) / 2n) === 1n;
+}
+const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+function referenceBase58(bytes) {
+    let zeros = 0;
+    while (zeros < bytes.length && bytes[zeros] === 0) zeros++;
+    let value = 0n, text = "";
+    for (const byte of bytes) value = value << 8n | BigInt(byte);
+    for (; value > 0n; value /= 58n) text = B58[Number(value % 58n)] + text;
+    return "1".repeat(zeros) + text;
+}
+
+test("SHA-256 and SHA-512 match the platform at every length around a block boundary", () => {
+    const source = random(1).bytes(70000);
+    const lengths = [...Array(300).keys(), 511, 512, 513, 1023, 1024, 1025, 4096, 65535, 65536, 70000];
+    for (const length of lengths) {
+        const message = source.subarray(0, length);
+        assert.equal(toHex(keys.artemisSha256(message)), crypto.createHash("sha256").update(message).digest("hex"), "sha256 " + length);
+        assert.equal(toHex(keys.artemisSha512(message)), crypto.createHash("sha512").update(message).digest("hex"), "sha512 " + length);
+    }
+    assert.equal(toHex(keys.artemisSha256(new Uint8Array(0))), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    // A view into a larger buffer is hashed over its own range only.
+    const view = new Uint8Array(source.buffer, 100, 200);
+    assert.equal(toHex(keys.artemisSha256(view)), crypto.createHash("sha256").update(view).digest("hex"));
+    assert.throws(() => keys.artemisSha256("abc"), RangeError);
+    assert.throws(() => keys.artemisSha512([1, 2, 3]), RangeError);
+});
+
+test("RFC 8032 section 7.1 vectors", () => {
+    const vectors = [
+        ["9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "",
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"],
+        ["4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb", "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c", "72",
+            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"],
+        ["c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7", "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025", "af82",
+            "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a"]
+    ];
+    for (const [seed, publicKey, message, signature] of vectors) {
+        const pair = keys.createArtemisKeyPair(hex(seed));
+        assert.equal(toHex(pair.publicKey), publicKey);
+        assert.equal(pair.address, encodeArtemisAddress(hex(publicKey)));
+        assert.equal(toHex(pair.sign(hex(message))), signature);
+        assert.equal(keys.verifyArtemisSignature(hex(publicKey), hex(signature), hex(message)), true);
+        assert.equal(keys.verifyArtemisSignature(pair.address, hex(signature), hex(message)), true);
+    }
+});
+
+test("keys and signatures equal the platform's for generated seeds and messages", () => {
+    for (const seed of [11, 12, 13]) {
+        const source = random(seed);
+        for (let i = 0; i < 400; i++) {
+            const secret = source.bytes(32);
+            // Lengths cross both hash block boundaries and reach a version 1 transaction.
+            const message = source.bytes(i % 7 === 0 ? source.int(4200) : source.int(280));
+            const { priv, pub } = nodeKey(secret);
+            const pair = keys.createArtemisKeyPair(secret);
+            assert.deepEqual(pair.publicKey, pub);
+            const signature = pair.sign(message);
+            assert.equal(toHex(signature), crypto.sign(null, message, priv).toString("hex"));
+            assert.equal(keys.verifyArtemisSignature(pub, signature, message), true);
+            const at = source.int(64 * 8);
+            signature[at >> 3] ^= 1 << (at & 7);
+            assert.equal(keys.verifyArtemisSignature(pub, signature, message), false);
+            signature[at >> 3] ^= 1 << (at & 7);
+            if (message.length > 0) {
+                const changed = message.slice();
+                changed[source.int(changed.length)] ^= 1 + source.int(255);
+                assert.equal(keys.verifyArtemisSignature(pub, signature, changed), false);
+            }
+            const stranger = keys.createArtemisKeyPair(source.bytes(32));
+            assert.equal(keys.verifyArtemisSignature(stranger.publicKey, signature, message), false);
+        }
+    }
+});
+
+// The twelve cases of "Taming the many EdDSAs" (Chalkias, Garillot, Nikolaenko;
+// github.com/novifinancial/ed25519-speccheck, Apache-2.0), as message, key, signature.
+// The expected column is the published row for strict verification in the
+// curve library validators use: only case 3 is accepted.
+const speccheck = [
+    ["8c93255d71dcab10e8f379c26200f3c7bd5f09d9bc3068d3ef4edeb4853022b6", "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa", "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a0000000000000000000000000000000000000000000000000000000000000000"],
+    ["9bd9f44f4dcc75bd531b56b2cd280b0bb38fc1cd6d1230e14861d861de092e79", "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa", "f7badec5b8abeaf699583992219b7b223f1df3fbbea919844e3f7c554a43dd43a5bb704786be79fc476f91d3f3f89b03984d8068dcf1bb7dfc6637b45450ac04"],
+    ["aebf3f2601a0c8c5d39cc7d8911642f740b78168218da8471772b35f9d35b9ab", "f7badec5b8abeaf699583992219b7b223f1df3fbbea919844e3f7c554a43dd43", "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa8c4bd45aecaca5b24fb97bc10ac27ac8751a7dfe1baff8b953ec9f5833ca260e"],
+    ["9bd9f44f4dcc75bd531b56b2cd280b0bb38fc1cd6d1230e14861d861de092e79", "cdb267ce40c5cd45306fa5d2f29731459387dbf9eb933b7bd5aed9a765b88d4d", "9046a64750444938de19f227bb80485e92b83fdb4b6506c160484c016cc1852f87909e14428a7a1d62e9f22f3d3ad7802db02eb2e688b6c52fcd6648a98bd009"],
+    ["e47d62c63f830dc7a6851a0b1f33ae4bb2f507fb6cffec4011eaccd55b53f56c", "cdb267ce40c5cd45306fa5d2f29731459387dbf9eb933b7bd5aed9a765b88d4d", "160a1cb0dc9c0258cd0a7d23e94d8fa878bcb1925f2c64246b2dee1796bed5125ec6bc982a269b723e0668e540911a9a6a58921d6925e434ab10aa7940551a09"],
+    ["e47d62c63f830dc7a6851a0b1f33ae4bb2f507fb6cffec4011eaccd55b53f56c", "cdb267ce40c5cd45306fa5d2f29731459387dbf9eb933b7bd5aed9a765b88d4d", "21122a84e0b5fca4052f5b1235c80a537878b38f3142356b2c2384ebad4668b7e40bc836dac0f71076f9abe3a53f9c03c1ceeeddb658d0030494ace586687405"],
+    ["85e241a07d148b41e47d62c63f830dc7a6851a0b1f33ae4bb2f507fb6cffec40", "442aad9f089ad9e14647b1ef9099a1ff4798d78589e66f28eca69c11f582a623", "e96f66be976d82e60150baecff9906684aebb1ef181f67a7189ac78ea23b6c0e547f7690a0e2ddcd04d87dbc3490dc19b3b3052f7ff0538cb68afb369ba3a514"],
+    ["85e241a07d148b41e47d62c63f830dc7a6851a0b1f33ae4bb2f507fb6cffec40", "442aad9f089ad9e14647b1ef9099a1ff4798d78589e66f28eca69c11f582a623", "8ce5b96c8f26d0ab6c47958c9e68b937104cd36e13c33566acd2fe8d38aa19427e71f98a473474f2f13f06f97c20d58cc3f54b8bd0d272f42b695dd7e89a8c22"],
+    ["9bedc267423725d473888631ebf45988bad3db83851ee85c85e241a07d148b41", "f7badec5b8abeaf699583992219b7b223f1df3fbbea919844e3f7c554a43dd43", "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff03be9678ac102edcd92b0210bb34d7428d12ffc5df5f37e359941266a4e35f0f"],
+    ["9bedc267423725d473888631ebf45988bad3db83851ee85c85e241a07d148b41", "f7badec5b8abeaf699583992219b7b223f1df3fbbea919844e3f7c554a43dd43", "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffca8c5b64cd208982aa38d4936621a4775aa233aa0505711d8fdcfdaa943d4908"],
+    ["e96b7021eb39c1a163b6da4e3093dcd3f21387da4cc4572be588fafae23c155b", "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "a9d55260f765261eb9b84e106f665e00b867287a761990d7135963ee0a7d59dca5bb704786be79fc476f91d3f3f89b03984d8068dcf1bb7dfc6637b45450ac04"],
+    ["39a591f5321bbe07fd5a23dc2f39d025d74526615746727ceefd6e82ae65c06f", "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "a9d55260f765261eb9b84e106f665e00b867287a761990d7135963ee0a7d59dca5bb704786be79fc476f91d3f3f89b03984d8068dcf1bb7dfc6637b45450ac04"]
+];
+
+test("verification follows the validator's strict rule on the published edge cases", () => {
+    const outcome = speccheck.map(([message, key, signature]) => keys.verifyArtemisSignature(hex(key), hex(signature), hex(message)) ? "V" : "X");
+    assert.equal(outcome.join(""), "XXXVXXXXXXXX");
+
+    const pair = keys.createArtemisKeyPair(new Uint8Array(32).fill(5));
+    const message = new Uint8Array([1, 2, 3]);
+    const signature = pair.sign(message);
+    // S + L names the same scalar and must be refused.
+    const malleable = signature.slice();
+    let s = little(signature.subarray(32)) + L;
+    for (let i = 32; i < 64; i++, s >>= 8n) malleable[i] = Number(s & 255n);
+    assert.equal(little(malleable.subarray(32)) < 1n << 256n, true);
+    assert.equal(keys.verifyArtemisSignature(pair.publicKey, malleable, message), false);
+    assert.equal(crypto.verify(null, message, nodeKey(new Uint8Array(32).fill(5)).priv, signature), true);
+    // Every small-order key, in every encoding, is refused whatever the signature.
+    for (const y of [0n, 1n, P - 1n, P, P + 1n,
+        2707385501144840649318225287225658788936804267575313519463743609750303402022n,
+        55188659117513257062467267217118295137698188065244968500265048394206261417927n]) {
+        for (const sign of [0, 0x80]) {
+            const key = new Uint8Array(32);
+            for (let i = 0, v = y; i < 32; i++, v >>= 8n) key[i] = Number(v & 255n);
+            key[31] |= sign;
+            assert.equal(keys.verifyArtemisSignature(key, signature, message), false);
+            const zero = new Uint8Array(64);
+            zero.set(key);
+            assert.equal(keys.verifyArtemisSignature(key, zero, message), false);
+        }
+    }
+    // A key that is not a point is false, not an exception.
+    let offCurve = new Uint8Array(32);
+    for (let i = 2; referenceOnCurve(offCurve); i++) offCurve = Uint8Array.of(i, ...new Uint8Array(31));
+    assert.equal(keys.verifyArtemisSignature(offCurve, signature, message), false);
+    assert.throws(() => keys.verifyArtemisSignature(pair.publicKey, signature.subarray(0, 63), message), RangeError);
+    assert.throws(() => keys.verifyArtemisSignature(pair.publicKey.subarray(1), signature, message), RangeError);
+    assert.throws(() => keys.verifyArtemisSignature(pair.publicKey, signature, "message"), RangeError);
+    assert.throws(() => keys.verifyArtemisSignature("not an address", signature, message), RangeError);
+});
+
+test("a key pair guards its secret and checks what it is given", () => {
+    const seed = random(21).bytes(32), copy = seed.slice();
+    const pair = keys.createArtemisKeyPair(seed);
+    assert.deepEqual(seed, copy);
+    assert.equal(Object.isFrozen(pair), true);
+    assert.equal(pair.extractable, false);
+    assert.throws(() => pair.secretKey(), /not extractable/);
+    // Each read is a copy: changing one changes nothing the pair uses.
+    const first = pair.publicKey;
+    first.fill(0);
+    assert.deepEqual(pair.publicKey, nodeKey(seed).pub);
+    const message = Uint8Array.of(9, 8, 7), before = message.slice();
+    const signature = pair.sign(message);
+    assert.deepEqual(message, before);
+    assert.notEqual(pair.sign(message), signature);
+    assert.deepEqual(pair.sign(message), signature);
+    assert.throws(() => pair.sign("text"), RangeError);
+
+    const open = keys.createArtemisKeyPair(seed, { extractable: true });
+    const secret = open.secretKey();
+    assert.deepEqual(secret.subarray(0, 32), seed);
+    assert.deepEqual(secret.subarray(32), pair.publicKey);
+    // The 64-byte form round-trips, and a public half from another key is refused.
+    assert.equal(keys.createArtemisKeyPair(secret).address, pair.address);
+    const wrong = secret.slice();
+    wrong[40] ^= 1;
+    assert.throws(() => keys.createArtemisKeyPair(wrong), /does not belong/);
+    for (const length of [0, 31, 33, 63, 65]) assert.throws(() => keys.createArtemisKeyPair(new Uint8Array(length)), RangeError);
+    assert.throws(() => keys.createArtemisKeyPair(Array.from(seed)), RangeError);
+    assert.throws(() => keys.createArtemisKeyPair(seed, null), TypeError);
+
+    open.destroy();
+    assert.throws(() => open.sign(message), /destroyed/);
+    assert.throws(() => open.secretKey(), /destroyed/);
+    assert.equal(open.address, pair.address);
+
+    const generated = keys.generateArtemisKeyPair();
+    assert.notEqual(generated.address, keys.generateArtemisKeyPair().address);
+    assert.equal(keys.verifyArtemisSignature(generated.address, generated.sign(message), message), true);
+    const fixed = keys.generateArtemisKeyPair({ random: bytes => bytes.set(seed), extractable: true });
+    assert.equal(fixed.address, pair.address);
+    assert.deepEqual(fixed.secretKey(), secret);
+    assert.throws(() => keys.generateArtemisKeyPair({ random: () => {} }), /no entropy/);
+    assert.throws(() => keys.generateArtemisKeyPair({ random: 7 }), TypeError);
+});
+
+test("the curve test is the validator's on generated and special encodings", () => {
+    const source = random(31);
+    let on = 0;
+    for (let i = 0; i < 4000; i++) {
+        const bytes = source.bytes(32);
+        const expected = referenceOnCurve(bytes);
+        on += expected;
+        assert.equal(keys.isArtemisOnCurve(bytes), expected, toHex(bytes));
+    }
+    assert.ok(on > 1800 && on < 2200);
+    // Coordinates at and above the prime, both sign bits, and the small-order points:
+    // y is reduced first and a set sign bit on x = 0 is still a point.
+    const special = [0n, 1n, 2n, 3n, 4n, P - 2n, P - 1n, P, P + 1n, P + 2n, P + 3n, P + 18n, (1n << 255n) - 1n,
+        2707385501144840649318225287225658788936804267575313519463743609750303402022n,
+        55188659117513257062467267217118295137698188065244968500265048394206261417927n];
+    for (const y of special) {
+        for (const sign of [0, 0x80]) {
+            const bytes = new Uint8Array(32);
+            for (let i = 0, v = y; i < 32; i++, v >>= 8n) bytes[i] = Number(v & 255n);
+            bytes[31] |= sign;
+            assert.equal(keys.isArtemisOnCurve(bytes), referenceOnCurve(bytes), y + " " + sign);
+        }
+    }
+    assert.equal(keys.isArtemisOnCurve(hex("0100000000000000000000000000000000000000000000000000000000000080")), true);
+    assert.equal(keys.isArtemisOnCurve(hex("eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")), true);
+    assert.equal(keys.isArtemisOnCurve("11111111111111111111111111111111"), true);
+    assert.equal(keys.isArtemisOnCurve(keys.createArtemisKeyPair(new Uint8Array(32)).address), true);
+    assert.throws(() => keys.isArtemisOnCurve(new Uint8Array(31)), RangeError);
+});
+
+const MARKER = Buffer.from("ProgramDerivedAddress");
+function referenceCreate(program, seeds) {
+    const hash = crypto.createHash("sha256");
+    for (const seed of seeds) hash.update(typeof seed === "string" ? Buffer.from(seed, "utf8") : seed);
+    const digest = new Uint8Array(hash.update(decodeArtemisAddress(program)).update(MARKER).digest());
+    return referenceOnCurve(digest) ? null : encodeArtemisAddress(digest);
+}
+function referenceFind(program, seeds) {
+    for (let bump = 255; bump > 0; bump--) {
+        const address = referenceCreate(program, [...seeds, Uint8Array.of(bump)]);
+        if (address !== null) return [address, bump];
+    }
+    throw new Error("no bump");
+}
+
+test("derived addresses equal an independent derivation", () => {
+    const source = random(41), words = ["vault", "metadata", "ü", "訂單", "😀", "", "a".repeat(32)];
+    const bumps = new Set();
+    for (let i = 0; i < 1500; i++) {
+        const program = encodeArtemisAddress(source.bytes(32));
+        const seeds = Array.from({ length: source.int(i % 50 === 0 ? 16 : 5) }, () =>
+            source.int(3) === 0 ? words[source.int(words.length)] : source.bytes(source.int(33)));
+        const expected = referenceFind(program, seeds);
+        const actual = keys.findArtemisProgramAddress({ programAddress: program, seeds });
+        assert.deepEqual([...actual], expected);
+        assert.equal(Object.isFrozen(actual), true);
+        bumps.add(actual[1]);
+        assert.equal(keys.isArtemisOnCurve(actual[0]), false);
+        // The bump found reproduces the address, and a bump whose hash is on the curve is refused.
+        assert.equal(keys.createArtemisProgramAddress({ programAddress: program, seeds: [...seeds, Uint8Array.of(actual[1])] }), actual[0]);
+        if (actual[1] < 255) {
+            assert.throws(() => keys.createArtemisProgramAddress({ programAddress: program, seeds: [...seeds, Uint8Array.of(255)] }), /on the curve/);
+        }
+        const plain = referenceCreate(program, seeds);
+        if (plain === null) assert.throws(() => keys.createArtemisProgramAddress({ programAddress: program, seeds }), /on the curve/);
+        else assert.equal(keys.createArtemisProgramAddress({ programAddress: program, seeds }), plain);
+    }
+    assert.ok(bumps.has(255) && bumps.has(254) && bumps.has(253));
+    // The associated token account of a published wallet and mint.
+    const token = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", associated = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+    const owner = keys.createArtemisKeyPair(new Uint8Array(32).fill(7)).address, mint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    assert.deepEqual([...keys.findArtemisProgramAddress({ programAddress: associated, seeds: [owner, token, mint].map(decodeArtemisAddress) })],
+        ["7woc3ajaGMMXczFYjxon4aQoHH3j126fMUR9c58eHRsK", 251]);
+});
+
+test("derivation limits and seed text", () => {
+    const programAddress = "11111111111111111111111111111111", seed = new Uint8Array(32);
+    assert.equal(typeof keys.findArtemisProgramAddress({ programAddress, seeds: Array(15).fill(seed) })[0], "string");
+    assert.throws(() => keys.findArtemisProgramAddress({ programAddress, seeds: Array(16).fill(seed) }), /At most 15 seeds/);
+    assert.throws(() => keys.createArtemisProgramAddress({ programAddress, seeds: Array(17).fill(seed) }), /At most 16 seeds/);
+    assert.throws(() => keys.findArtemisProgramAddress({ programAddress, seeds: [new Uint8Array(33)] }), /Seed 0 is longer than 32 bytes/);
+    assert.throws(() => keys.findArtemisProgramAddress({ programAddress, seeds: [seed, "a".repeat(33)] }), /Seed 1 is longer than 32 bytes/);
+    // Thirty-two bytes of text fit; one more code unit of a multi-byte character does not.
+    assert.equal(typeof keys.findArtemisProgramAddress({ programAddress, seeds: ["é".repeat(16)] })[0], "string");
+    assert.throws(() => keys.findArtemisProgramAddress({ programAddress, seeds: ["é".repeat(16) + "a"] }), /longer than 32/);
+    assert.throws(() => keys.findArtemisProgramAddress({ programAddress, seeds: ["a".repeat(30) + "😀"] }), /longer than 32/);
+    // A lone surrogate has no UTF-8 form; it is refused, not replaced.
+    assert.throws(() => keys.findArtemisProgramAddress({ programAddress, seeds: ["\ud83d"] }), /not well-formed/);
+    assert.throws(() => keys.findArtemisProgramAddress({ programAddress, seeds: ["\ude00x"] }), /not well-formed/);
+    assert.throws(() => keys.findArtemisProgramAddress({ programAddress, seeds: [42] }), TypeError);
+    assert.throws(() => keys.findArtemisProgramAddress({ programAddress, seeds: "vault" }), TypeError);
+    assert.throws(() => keys.findArtemisProgramAddress({ programAddress: "short", seeds: [] }), RangeError);
+    assert.throws(() => keys.findArtemisProgramAddress(null), TypeError);
+    // An address is a seed only as its 32 bytes; as text it is too long.
+    assert.throws(() => keys.findArtemisProgramAddress({ programAddress, seeds: ["EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"] }), /longer than 32/);
+
+    const source = random(51);
+    for (let i = 0; i < 300; i++) {
+        const base = encodeArtemisAddress(source.bytes(32)), program = encodeArtemisAddress(source.bytes(32));
+        const text = source.int(2) === 0 ? "stake:" + i : source.bytes(source.int(33));
+        const expected = encodeArtemisAddress(new Uint8Array(crypto.createHash("sha256").update(decodeArtemisAddress(base))
+            .update(typeof text === "string" ? Buffer.from(text) : text).update(decodeArtemisAddress(program)).digest()));
+        assert.equal(keys.createArtemisAddressWithSeed({ baseAddress: base, programAddress: program, seed: text }), expected);
+    }
+    const marked = new Uint8Array(32);
+    marked.set(MARKER, 11);
+    assert.throws(() => keys.createArtemisAddressWithSeed({ baseAddress: programAddress, programAddress: encodeArtemisAddress(marked), seed: "x" }), /marker/);
+    assert.throws(() => keys.createArtemisAddressWithSeed({ baseAddress: programAddress, programAddress, seed: new Uint8Array(33) }), /longer than 32/);
+});
+
+test("signature text is canonical Base58 in both directions", () => {
+    const source = random(61);
+    const cases = [new Uint8Array(64), new Uint8Array(64).fill(255), Uint8Array.of(...new Uint8Array(63), 1), Uint8Array.of(1, ...new Uint8Array(63))];
+    for (let i = 0; i < 3000; i++) {
+        const bytes = source.bytes(64);
+        // Leading zero bytes and short magnitudes.
+        if (i % 3 === 0) bytes.fill(0, 0, source.int(64));
+        cases.push(bytes);
+    }
+    for (const bytes of cases) {
+        const before = bytes.slice(), text = keys.encodeArtemisSignature(bytes);
+        assert.equal(text, referenceBase58(bytes));
+        assert.deepEqual(bytes, before);
+        assert.deepEqual(keys.decodeArtemisSignature(text), bytes);
+    }
+    assert.equal(keys.encodeArtemisSignature(new Uint8Array(64)), "1".repeat(64));
+    assert.equal(keys.encodeArtemisSignature(new Uint8Array(64).fill(255)).length, 88);
+    const text = keys.encodeArtemisSignature(source.bytes(64));
+    // One more leading "1" claims a zero byte the value has no room for, and a
+    // short magnitude without its leading "1" digits is not the canonical text.
+    assert.throws(() => keys.decodeArtemisSignature("1" + text), RangeError);
+    assert.throws(() => keys.decodeArtemisSignature("2".repeat(64)), /Noncanonical/);
+    assert.throws(() => keys.decodeArtemisSignature("1".repeat(10) + "2".repeat(60)), /Noncanonical/);
+    assert.throws(() => keys.decodeArtemisSignature(text.slice(0, -1) + "0"), /Invalid Base58/);
+    assert.throws(() => keys.decodeArtemisSignature(text.slice(0, -1) + "é"), /Invalid Base58/);
+    assert.throws(() => keys.decodeArtemisSignature("z".repeat(88)), /exceeds 64 bytes/);
+    assert.throws(() => keys.decodeArtemisSignature("1".repeat(63)), RangeError);
+    assert.throws(() => keys.decodeArtemisSignature("1".repeat(89)), RangeError);
+    assert.throws(() => keys.decodeArtemisSignature(new Uint8Array(64)), RangeError);
+    assert.throws(() => keys.encodeArtemisSignature(new Uint8Array(63)), RangeError);
+});
+
+// The arithmetic is checked at the edges of its stated bounds, where generated
+// keys never go, by loading the same source with its internals visible.
+function internals() {
+    const source = fs.readFileSync(path.join(__dirname, "keys-core.js"), "utf8");
+    const exposed = source.replace("module.exports = {", "module.exports = { fmul, fsq, fpack, funpack, finv, fe, wide, sreduce, sstore, scalarBelowOrder, hash, nonce, nonceLimbs, digits, chosen, W512, block512, state512, folded,");
+    assert.notEqual(exposed, source);
+    const module = { exports: {} };
+    new Function("module", "require", exposed)(module, name => { assert.equal(name, "./address-core.js"); return require(name); });
+    return module.exports;
+}
+
+test("field products are exact for limbs at the stated bound", () => {
+    const core = internals(), source = random(71);
+    const value = limbs => { let v = 0n; for (let i = 14; i >= 0; i--) v = (v << 17n) + BigInt(limbs[i]); return mod(v); };
+    const packedValue = limbs => { const out = new Uint8Array(32); core.fpack(out, 0, limbs); return little(out); };
+    const bound = 1 << 20;
+    const element = kind => {
+        const limbs = core.fe();
+        for (let i = 0; i < 15; i++) {
+            limbs[i] = kind === 0 ? bound : kind === 1 ? -bound : kind === 2 ? (i % 2 ? bound : -bound) : source.int(2 * bound + 1) - bound;
+        }
+        return limbs;
+    };
+    const out = core.fe();
+    for (let i = 0; i < 3000; i++) {
+        const a = element(i < 9 ? i % 3 : 3), b = element(i < 9 ? (i / 3 | 0) : 3);
+        const va = value(a), vb = value(b);
+        assert.equal(packedValue(a), va);
+        core.fmul(out, a, b);
+        assert.equal(packedValue(out), va * vb % P);
+        for (let k = 0; k < 15; k++) assert.ok(Number.isInteger(out[k]) && Math.abs(out[k]) <= 1 << 17, "product limb " + out[k]);
+        core.fsq(out, a);
+        assert.equal(packedValue(out), va * va % P);
+        for (let k = 0; k < 15; k++) assert.ok(Number.isInteger(out[k]) && Math.abs(out[k]) <= 1 << 17, "square limb " + out[k]);
+        // Outputs may alias inputs.
+        const alias = a.slice();
+        core.fmul(alias, alias, b);
+        assert.equal(packedValue(alias), va * vb % P);
+        if (i < 200 && va !== 0n) {
+            core.finv(out, a);
+            assert.equal(packedValue(out) * va % P, 1n);
+        }
+    }
+    // The canonical form of every value near zero and near the prime, from bytes and from limbs.
+    for (const v of [0n, 1n, 18n, 19n, P - 20n, P - 19n, P - 1n, P, P + 1n, P + 18n, (1n << 255n) - 1n]) {
+        const bytes = new Uint8Array(32), limbs = core.fe();
+        for (let i = 0, rest = v; i < 32; i++, rest >>= 8n) bytes[i] = Number(rest & 255n);
+        core.funpack(limbs, bytes, 0);
+        assert.equal(packedValue(limbs), v % P);
+        for (let k = 0; k < 15; k++) limbs[k] = -limbs[k];
+        assert.equal(packedValue(limbs), mod(-v));
+    }
+});
+
+test("scalar reduction is canonical at every boundary of the group order", () => {
+    const core = internals(), source = random(81), out = new Uint8Array(32);
+    const reduce = (value, limbs) => {
+        core.wide.fill(0);
+        for (let i = 0, rest = value; i < limbs; i++, rest >>= 21n) core.wide[i] = Number(rest & 0x1fffffn);
+        core.sreduce(limbs);
+        for (let i = 0; i < 12; i++) assert.ok(core.wide[i] >= 0 && core.wide[i] < 1 << 21);
+        core.sstore(out, 0, core.wide);
+        return little(out);
+    };
+    const top = (1n << 512n) - 1n, product = (L - 1n) * (L - 1n) + (L - 1n);
+    const edges = [0n, 1n, L - 1n, L, L + 1n, 2n * L - 1n, 2n * L, (1n << 252n) - 1n, 1n << 252n, (1n << 252n) + 1n,
+        (1n << 253n) - 1n, (1n << 255n) - 1n, (1n << 256n) - 1n, top, top - L, product, (top / L) * L, (top / L) * L - 1n, (top / L) * L + 1n];
+    for (let k = 1n; k < 40n; k++) edges.push(k * L - 1n, k * L, k * L + 1n, (k << 252n) - 1n, k << 252n);
+    for (const value of edges) {
+        if (value < 1n << 273n) assert.equal(reduce(value, 13), value % L, "13 limbs " + value);
+        assert.equal(reduce(value, 25), value % L, "25 limbs " + value);
+        assert.equal(reduce(value, 26), value % L, "26 limbs " + value);
+    }
+    for (let i = 0; i < 20000; i++) {
+        const value = little(source.bytes(64)) >> BigInt(source.int(300));
+        assert.equal(reduce(value, 25), value % L);
+    }
+    // S is accepted only strictly below the order.
+    const scalar = value => { const bytes = new Uint8Array(40); for (let i = 0; i < 32; i++, value >>= 8n) bytes[4 + i] = Number(value & 255n); return bytes; };
+    for (const [value, below] of [[0n, true], [L - 1n, true], [L, false], [L + 1n, false], [(1n << 256n) - 1n, false], [1n << 252n, true]]) {
+        assert.equal(core.scalarBelowOrder(scalar(value), 4), below, String(value));
+    }
+    // Signed limbs, as the fold itself produces them.
+    for (let i = 0; i < 5000; i++) {
+        core.wide.fill(0);
+        let value = 0n;
+        for (let k = 0; k < 26; k++) {
+            const limb = source.int(1 << 22) - (1 << 21);
+            core.wide[k] = limb;
+            value += BigInt(limb) << BigInt(21 * k);
+        }
+        core.sreduce(26);
+        core.sstore(out, 0, core.wide);
+        assert.equal(little(out), mod(value, L));
+    }
+    // A negative top limb over low limbs near 2^252 is the one input that needs L taken off at the end.
+    const delta = L - (1n << 252n), full = (1n << 252n) - 1n;
+    for (let top = -9; top <= 9; top++) {
+        for (const low of [full, full - 1n, full - delta, full - delta + 1n, full - 2n * delta, full - 2n * delta + 1n, delta, delta - 1n, 1n, 0n]) {
+            core.wide.fill(0);
+            for (let i = 0, rest = low; i < 12; i++, rest >>= 21n) core.wide[i] = Number(rest & 0x1fffffn);
+            core.wide[12] = top;
+            core.sreduce(13);
+            for (let i = 0; i < 13; i++) assert.ok(core.wide[i] >= 0 && core.wide[i] < 1 << 21);
+            core.sstore(out, 0, core.wide);
+            assert.equal(little(out), mod(low + (BigInt(top) << 252n), L), top + " over " + low);
+        }
+    }
+});
+
+test("signing leaves no secret in shared scratch", () => {
+    const core = internals();
+    const pair = core.createArtemisKeyPair(new Uint8Array(32).fill(3));
+    const clean = () => [core.hash, core.nonce, core.nonceLimbs, core.digits, core.chosen, core.W512, core.block512, core.state512, core.wide, core.folded]
+        .every(buffer => buffer.every(value => value === 0));
+    assert.equal(clean(), true);
+    const signature = pair.sign(Uint8Array.of(1, 2, 3));
+    assert.equal(clean(), true);
+    assert.equal(core.verifyArtemisSignature(pair.address, signature, Uint8Array.of(1, 2, 3)), true);
+    assert.deepEqual(signature, keys.createArtemisKeyPair(new Uint8Array(32).fill(3)).sign(Uint8Array.of(1, 2, 3)));
+});
