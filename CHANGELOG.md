@@ -6,6 +6,18 @@ Native v1 transaction execution, structural planning, signing integrity, RPC tra
 
 ### Development line additions
 
+- Add a `/transaction` entry point to Artemis Core and the Kit adapter that compiles, measures, encodes, decodes and decompiles Kit transaction message objects with results identical to Kit 8.6.0 for legacy, V0 and V1, without importing Kit. Address order follows Kit's collation without `Intl`. Compress V0 messages by wire bytes instead of first match, reusing tables a message already references. Reject four inputs Kit compiles into unusable bytes.
+
+- Fix greedy lookup-table selection keeping a table that later picks covered completely, which stopped legacy/V0 preparation with a byte accounting error on valid input when 13 or more tables overlapped. Selected tables now each load at least two accounts of their own. Expose the selector as `selectArtemisLookupCoverage`.
+
+- Replace the fixed-width address codec with a table-driven one. Same results and error messages on 800,000 compared inputs; decode about 19 times and encode 8 to 9 times faster than the previous codec on the test machine.
+
+- Add `bench-transaction.cjs`, which times transaction compile, measure, encode, decode, decompile and compression against the installed Kit and reports V8 heap allocation per call on Node 24 and later. Check in raw samples for the transaction, JSON, Base58 and subscription benchmarks. Add `ARTEMIS_TEST_CONCURRENCY` to `verify.sh` for machines short of memory.
+
+- Add heartbeat probes for quiet subscription sockets and `watchArtemisFinalizedAccount`, which resubscribes after a gap and refreshes from a finalized snapshot. Share one Kit publisher among equivalent requests so each notification is transformed once. Add legacy and V0 packet inspection, 256-bit integers and floats in binary layouts, per-call caching of repeated JSON keys and strings in the encoder, and lookup selection split by account overlap. The Kotlin `AltOptimizer` scores table subsets from the compiled layout instead of recompiling each one.
+
+- Add on-demand WebSocket pooling to Artemis Core and the Kit adapter. Equivalent subscriptions share one registration across the pool. Cancellation releases pending connections, and a dropped socket reports a gap only to affected consumers. Fix lease cleanup when a Kit plan fails after requesting a subscription.
+
 - Add a Kit subscriptions transport served by one Artemis realtime session. Kit keeps its request and notification transformers and its iterator; the socket, lossless JSON, coalescing and retirement come from the session. Add lease readiness, and compare slot notifications with Kit's default subscriptions on a live cluster in the opt-in check.
 
 - Fix V1 limit resolution on live clusters: a gate address that is funded but not yet owned by the Feature program now reads as inactive instead of failing the whole refresh. Add opt-in live checks for limit resolution and for the realtime subscription session over a real WebSocket.

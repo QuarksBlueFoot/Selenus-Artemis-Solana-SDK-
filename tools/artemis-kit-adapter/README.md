@@ -12,7 +12,7 @@ const signer: TransactionPartialSigner = createArtemisKitPartialSigner(address(c
 const sendingSigner = createArtemisKitSendingSigner(address(connectedAddress), bridge);
 ```
 
-For React Native, inject the initialized and authorized Artemis native module. A different host may implement the explicit compiled-message bridge contract. It must validate the account, exact compiled message, signature slots, wallet capabilities, and returned signatures; the JS adapter does not independently verify Ed25519 signatures or attest that a submission landed. The sending signer requests sign-only approval, then delegates exact signed-byte submission. Other signers must already have signed. The bridge receives the minimum context slot as a nonnegative signed-64-bit decimal string. Cancellation before broadcast prevents submission; after broadcast begins the adapter retains the outcome. A lost response is uncertain, not permission to resubmit. An injected bridge must preserve these contracts. Modifying signers, wallet-controlled sends, subscriptions and standalone browser signing are outside this package.
+For React Native, inject the initialized and authorized Artemis native module. A different host may implement the explicit compiled-message bridge contract. It must validate the account, exact compiled message, signature slots, wallet capabilities, and returned signatures; the JS adapter does not independently verify Ed25519 signatures or attest that a submission landed. The sending signer requests sign-only approval, then delegates exact signed-byte submission. Other signers must already have signed. The bridge receives the minimum context slot as a nonnegative signed-64-bit decimal string. Cancellation before broadcast prevents submission; after broadcast begins the adapter retains the outcome. A lost response is uncertain, not permission to resubmit. An injected bridge must preserve these contracts. Modifying signers, wallet-controlled sends and standalone browser signing are outside this package. The /realtime export handles subscriptions.
 
 Run the React Native `test:kit` contract tests from the source checkout. The staging tests verify that no runtime host imports or legacy peers are required, compare byte conversion to Node's Base64 reference, and exercise both module formats. Real Kit type checking, native device interoperability and resolved dependency-size comparisons are still release gates.
 
@@ -64,6 +64,12 @@ Set `ARTEMIS_DEVNET_LIVE=1` (or `ARTEMIS_DEVNET_RPC` to an endpoint) to add one 
 ARTEMIS_DEVNET_LIVE=1 bash tools/artemis-kit-adapter/verify.sh
 ```
 
+The script runs test files in parallel. On a machine short of memory, set `ARTEMIS_TEST_CONCURRENCY` to a small number to limit how many run at once; the tests themselves do not change.
+
+```sh
+ARTEMIS_TEST_CONCURRENCY=2 bash tools/artemis-kit-adapter/verify.sh
+```
+
 ## Codec performance and reproduction
 
 The parser now slices ordinary validated strings directly, invokes the native string decoder only for escaped strings, and avoids splitting and exponentiation for ordinary integer tokens. Normal object keys use direct writes; inherited keys are defined as own data properties so inherited setters and prototype mutation are not invoked. Duplicate keys, UTF-16 escape grammar, integer bounds and nonfinite-number rejection remain enforced.
@@ -84,7 +90,20 @@ node tools/artemis-kit-adapter/bench-rpc-json.cjs --baseline /tmp/artemis-codec-
 ARTEMIS_BENCHMARK=1 bash tools/artemis-kit-adapter/verify.sh
 ```
 
-The last command installs the pinned upstream Kit/RPC-spec-types 8.6.0 fixture and benchmarks the actual exported upstream codec, not a reimplementation. Installation was unavailable in the local environment, so the upstream comparison remains pending. The harness reports raw samples, runtime, CPU and fixture sizes; no fixed performance threshold is used in CI.
+The last command installs the pinned upstream Kit/RPC-spec-types 8.6.0 fixture and benchmarks the actual exported upstream codec (`parseJsonWithBigInts` and `stringifyJsonWithBigInts`), not a reimplementation. The harness reports raw samples, runtime, CPU and fixture sizes; no fixed performance threshold is used in CI.
+
+The encoder keeps a cache of quoted object keys and short repeated strings, such as owner and mint addresses, for the length of one call. A row-shaped response therefore quotes each field name once. The cache is discarded when the call returns and stops probing when values do not repeat. Escaped output is checked against the size limit across chunks.
+
+One run on an Intel Core i9-13900K (Windows 11, median of seven samples, microseconds per operation, Artemis / Kit 8.6.0):
+
+| Synthetic response | UTF-8 bytes | Parse, Node 22.16.0 | Encode, Node 22.16.0 | Parse, Node 26.15.0 | Encode, Node 26.15.0 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Balance | 124 | 1.90 / 11.17 | 1.25 / 2.80 | 1.33 / 4.63 | 1.06 / 1.33 |
+| 32 accounts | 11,305 | 85.3 / 557.4 | 36.8 / 59.5 | 68.9 / 324.8 | 24.6 / 34.3 |
+| 128 token balances | 26,747 | 329.2 / 1782.3 | 130.0 / 188.2 | 231.5 / 870.1 | 89.1 / 94.3 |
+| 128 distinct accounts | 46,415 | 359.4 / 2692.8 | 180.6 / 245.3 | 274.6 / 1459.5 | 143.0 / 160.7 |
+
+Parsing was 3.5 to 7.5 times faster than Kit's codec in this run and encoding 1.06 to 2.2 times faster. The two narrowest encode margins, 6% and 12% on Node 26, are inside run-to-run variation and should be read as a tie. One machine and one run per Node version; not a device, network or memory result.
 
 ## Independent V1 wire compiler
 
@@ -158,7 +177,7 @@ The Kotlin compiler has its own legacy extraction behavior (including leaving ma
 
 ## Fixed-width Solana address codec
 
-The standalone /address export converts canonical Base58 strings to exactly 32 owned bytes and back, for Solana public keys, program IDs and lifetime specifiers. The implementation works in five-digit Base58 chunks with bounded safe-integer arithmetic (less than 256 × 58^5 per intermediate), no bigint conversion and no runtime dependency. It rejects invalid alphabet characters, incorrect decoded widths, overflow and noncanonical leading zero digits; it neither checks whether a public key lies on the Ed25519 curve nor proves account or blockhash validity.
+The standalone /address export converts canonical Base58 strings to exactly 32 owned bytes and back, for Solana public keys, program IDs and lifetime specifiers. The implementation is table-driven. Text is read five Base58 digits at a time and each chunk is multiplied once by a precomputed power held as 16-bit limbs; the other direction multiplies each 16-bit limb by a precomputed power held as Base58 chunks. Every sum stays below 2^49, which a double represents exactly. The two tables are built with BigInt once when the module loads. A call does no bigint work and there is no runtime dependency. It rejects invalid alphabet characters, incorrect decoded widths, overflow and noncanonical leading zero digits; it neither checks whether a public key lies on the Ed25519 curve nor proves account or blockhash validity.
 
 ```ts
 import { decodeArtemisAddress, encodeArtemisAddress } from '@selenus/artemis-kit-adapter/address';
@@ -169,11 +188,20 @@ const printable = encodeArtemisAddress(feePayer);
 
 The isolated JavaScript contract passed 20,000 deterministic round trips against a separate bigint reference, 128 leading-zero cases, known System and ComputeBudget program vectors, overflow/noncanonical rejection and independent output storage. The Node and module/type gates are checked in, but actual package qualification and matched upstream benchmarks remain pending. This is a 32-byte codec, not a generic arbitrary-length Base58 replacement or a PDA derivation API.
 
+The table-driven codec was compared with the chunked implementation it replaced on 800,000 generated inputs, 411,380 accepted and 388,620 rejected. It returned the same bytes or the same error message for every one. On an Intel Core i9-13900K (Windows 11, one run, median of 15 samples over 4,096 random keys, microseconds per call):
+
+| Operation | Node 22.16.0: new | previous | Node 26.15.0: new | previous |
+| --- | ---: | ---: | ---: | ---: |
+| Text to 32 bytes | 0.29 | 5.57 | 0.27 | 4.92 |
+| 32 bytes to text | 0.42 | 3.89 | 0.47 | 3.95 |
+
+This compares two Artemis versions, not Artemis with Kit. Every address a transaction compiler touches goes through this codec, so it sets the floor for the /transaction figures below.
+
 ## Independent legacy and V0 wire preparation
 
 The unpublished /legacy entry point compiles raw, normalized legacy/V0 instructions, with private prepared message bytes and fresh lifetime binding. It accepts resolved lookup-table snapshots supplied by the caller, never resolves or validates them against a live cluster. Signers and invoked programs stay static. Static roles are merged and ordered with the fee payer first; bytewise or first-seen ordering is explicit, not a claim of Kit's address collation. Every materialization creates independent unsigned signature slots.
 
-The lookup planner optimizes signed wire bytes rather than coverage alone: under the current 64-account policy, each table descriptor costs 34 bytes plus one byte per loaded key, replacing 32-byte static keys. A one-key table is never profitable. For up to 12 useful candidate tables, bounded exhaustive two-word bitset selection maximizes 31 * distinct loaded addresses - 34 * selected tables. Larger candidate sets use deterministic marginal-savings greedy selection; global optimality is not claimed for that fallback. Duplicate table identifiers are rejected, overlapping addresses are loaded only once, and all writable loaded keys precede all readonly loaded keys across tables. Table order follows the selected strategy and input order; semantically equivalent messages can differ in wire bytes from another compiler. Current 1232-byte, 64-account, 12-signature and 64-instruction policy is enforced.
+The lookup planner optimizes signed wire bytes rather than coverage alone: under the current 64-account policy, each table descriptor costs 34 bytes plus one byte per loaded key, replacing 32-byte static keys. A one-key table is never profitable. Candidate tables are first split into groups that share no account, because the choice inside one group cannot change the best choice in another. A group of up to 12 tables is solved exactly: bounded two-word bitset search maximizes 31 * distinct loaded addresses - 34 * selected tables. A larger group uses deterministic marginal-savings greedy selection and then drops every table left with fewer than two accounts that no other selected table loads; global optimality is not claimed for that fallback. Duplicate table identifiers are rejected, overlapping addresses are loaded only once, and all writable loaded keys precede all readonly loaded keys across tables. Table order follows the selected strategy and input order; semantically equivalent messages can differ in wire bytes from another compiler. Current 1232-byte, 64-account, 12-signature and 64-instruction policy is enforced.
 
 ```ts
 import { prepareArtemisLegacy } from '@selenus/artemis-kit-adapter/legacy';
@@ -182,7 +210,111 @@ const footprint = plan.measure();
 const fresh = plan.materialize(recentBlockhash);
 ```
 
-The isolated JavaScript contract matched the existing native Web3JsTransactionParityTest's pinned 1.98.4 legacy message and signed wire (using its known fixture signature), hand-built V0 lookup layouts, and 2,000 randomized exhaustive subset cost comparisons with independent wire decoding. It includes an overlapping-table case in which exact selection saves 34 more bytes than greedy, a 1232-byte packet boundary, the upper 32-bit mask, snapshot isolation and fresh signatures. This is a wire compiler, not signature verification, a live lookup resolver or an actual upstream Kit API replacement. Full Node package, native differential, current Kit and validator qualification remain required.
+The isolated JavaScript contract matched the existing native Web3JsTransactionParityTest's pinned 1.98.4 legacy message and signed wire (using its known fixture signature), hand-built V0 lookup layouts, and 2,000 randomized exhaustive subset cost comparisons with independent wire decoding. It includes an overlapping-table case in which exact selection saves 28 more bytes than greedy, a 1232-byte packet boundary, the upper 32-bit mask, snapshot isolation and fresh signatures. This is a wire compiler, not signature verification, a live lookup resolver or an actual upstream Kit API replacement. Full Node package, native differential, current Kit and validator qualification remain required.
+
+An earlier greedy fallback could keep a table that its later picks covered completely. With accounts assigned in input order that table loaded nothing, and preparation stopped with a byte accounting error on a valid message. A seeded search found this in 11 of 300,000 selections with 13 or more overlapping tables. The pruning pass removes the case; the same 300,000 selections now pass, and the contract pins a 21-table reproducer plus a 400-round sweep through preparation and inspection.
+
+### Lookup selection on its own
+
+selectArtemisLookupCoverage exposes the selector without a message. Each candidate carries two 32-bit masks marking which of up to 64 account ordinals it can load. The result holds the chosen candidates (the same objects that were passed in), the mode that ran and the signed wire bytes saved.
+
+```ts
+import { selectArtemisLookupCoverage } from '@selenus/artemis-core/legacy';
+const { tables, mode, saved } = selectArtemisLookupCoverage([
+    { lo: 0b00111111, hi: 0, table: tableA },
+    { lo: 0b01000111, hi: 0, table: tableB },
+    { lo: 0b10111000, hi: 0, table: tableC }
+]);
+```
+
+Up to 256 candidates are accepted. The strategy argument takes 'auto' (the default), 'greedy' or 'none'. The /transaction compressor uses this function, so both surfaces choose tables the same way.
+
+### Legacy and V0 packet inspection
+
+inspectArtemisLegacyTransaction indexes a legacy or version 0 packet once from a private copy and answers questions without building objects for the whole message: header counts, the lifetime token, a static account by index, signer and writable flags, an instruction's program index, account indexes and data, each lookup entry, and each signature slot. resolveAccounts takes caller-supplied table snapshots and returns static, then writable loaded, then readonly loaded keys, the order the runtime uses. Byte accessors return copies.
+
+```ts
+import { inspectArtemisLegacyTransaction } from '@selenus/artemis-core/legacy';
+const packet = inspectArtemisLegacyTransaction(wireBytes);
+const payer = packet.getAccount(0);
+const accounts = packet.resolveAccounts(tableSnapshots);
+```
+
+Framing is strict: truncated or trailing bytes, noncanonical compact lengths, out-of-range indexes and counts above the current policy are rejected. hasSignature reports a nonzero slot; no signature is verified and no table is fetched. The pinned Kit 8.6.0 script compares exact signed bytes, roles and lookup order with Kit for generated packets.
+
+## Kit transaction objects
+
+The /transaction entry point takes the transaction message objects a Kit application already builds and returns the objects Kit's own functions return, without importing Kit. It covers the steps between a message and a packet:
+
+| Function | Kit 8.6.0 counterpart | Result |
+| --- | --- | --- |
+| compileArtemisKitTransaction | compileTransaction | Frozen transaction with the same message bytes, signer order and lifetime constraint |
+| measureArtemisKitTransaction | getTransactionMessageSize | Exact message and packet sizes with signer, account and table counts, without compiling |
+| encodeArtemisKitTransaction | getTransactionEncoder().encode | Wire bytes; a missing signature is written as 64 zero bytes |
+| decodeArtemisKitTransaction | getTransactionDecoder().decode | Transaction object; an all-zero signature reads as null |
+| decompileArtemisKitTransactionMessage | getCompiledTransactionMessageDecoder().decode, then decompileTransactionMessage | The message object Kit rebuilds from message bytes |
+| compressArtemisKitTransactionMessage | compressTransactionMessageUsingAddressLookupTables | A version 0 message that references the tables which make it smallest |
+
+```ts
+import { type Transaction } from '@solana/kit';
+import {
+    compileArtemisKitTransaction, compressArtemisKitTransactionMessage, encodeArtemisKitTransaction,
+    measureArtemisKitTransaction
+} from '@selenus/artemis-kit-adapter/transaction';
+
+const packed = compressArtemisKitTransactionMessage(message, addressesByLookupTableAddress);
+if (measureArtemisKitTransaction(packed).transactionBytes > 1232) throw new Error('Split this message');
+const transaction = compileArtemisKitTransaction<Transaction>(packed);
+// Sign with Kit as usual, then serialize.
+const wire = encodeArtemisKitTransaction(signedTransaction);
+```
+
+Legacy, version 0 and version 1 messages are supported. The compiler reads the message once and keys accounts by their address text, so a repeated account costs one map probe. It applies Kit's role-merging rules, sorts each role group with Kit's address collation implemented directly on the Base58 alphabet (no Intl.Collator), and decodes each distinct address once. The type parameter names the transaction type the caller wants back. The default is a structural type, which keeps the core package free of Kit's declarations.
+
+measureArtemisKitTransaction answers how large a message is and how many signatures it needs without sorting, decoding Base58 or allocating the message, so a packer can try many candidates cheaply. It does not validate address text; the compiler does.
+
+compressArtemisKitTransactionMessage differs from Kit on purpose. Kit moves every eligible account into the first table that contains it. Artemis counts wire bytes: a table costs 34 bytes and each account it loads saves 31, so a table that would load a single account is left out, and overlapping tables are chosen by the selector described under /legacy. Tables the message already references are reused at no extra cost. The fee payer, signers, invoked programs and accounts already loaded from a table are never moved. When nothing gets smaller the same message object is returned. The result compiles with either compiler.
+
+The account, signer and instruction limits are Kit's. Artemis is stricter in four places where Kit compiles bytes no validator accepts: a lookup-table account in a legacy or version 1 message, a lookup-table account marked as a signer, a lifetime token that is not 32 bytes, and an account entry whose lookupTableAddress is present but undefined. Each throws a RangeError. decodeArtemisKitTransaction is as permissive as Kit's decoder past the signer keys and does not validate the rest of the message. decompileArtemisKitTransactionMessage parses strictly and rejects truncated, trailing or out-of-range bytes; a version 0 message with lookups needs the same addressesByLookupTableAddress map Kit needs. No signature is verified and nothing is fetched.
+
+The local contract pins Kit 8.6.0's message bytes for a legacy, a version 0 and a version 1 fixture, compares the collation with Intl.Collator, and takes generated messages through measure, encode, decode and decompile, cross-checking packets with the /legacy and /v1 inspectors. The pinned Kit script builds 4,500 generated messages per run and requires the same accept-or-reject decision as Kit and, for accepted messages, identical compiled bytes, lifetime constraints, signer maps, wire bytes, decoded transactions and decompiled messages. On 3,000 more it requires that Artemis compression is never larger than Kit's and keeps every account. In a separate run over 2,878 generated messages the compressed total was 1,922,456 bytes for Artemis and 1,956,560 for Kit, from 2,055,757 uncompressed. Generated messages are not mainnet traffic, and no device run is included.
+
+### Transaction benchmark against Kit
+
+bench-transaction.cjs loads the installed Kit 8.6.0 and asserts that both sides return identical results before any timing. It uses three fixtures: a legacy transfer (215 wire bytes), a version 0 routed swap with six instructions over 26 accounts and three lookup tables, and a version 1 batch with twelve instructions over 40 accounts and a resource configuration. Each figure is the median of 15 samples of about 25 ms, with a collection between samples.
+
+One run per Node version on an Intel Core i9-13900K (Windows 11), microseconds per call, Artemis / Kit 8.6.0:
+
+| Operation | Legacy transfer | V0 swap | V1 batch |
+| --- | ---: | ---: | ---: |
+| Compile, Node 26.15.0 | 1.85 / 157.9 | 9.15 / 490.2 | 23.2 / 1178.8 |
+| Measure | 0.20 / 127.7 | 1.71 / 548.9 | 3.70 / 1193.2 |
+| Encode | 1.99 / 2.64 | 0.43 / 2.14 | 0.80 / 3.04 |
+| Decode | 2.07 / 23.5 | 7.02 / 102.2 | 3.67 / 36.2 |
+| Decompile | 4.83 / 54.1 | 13.0 / 189.8 | 37.4 / 557.4 |
+| Compile, Node 22.16.0 | 2.27 / 643.3 | 11.0 / 1008.4 | 23.6 / 1636.6 |
+| Measure | 0.23 / 338.0 | 2.17 / 713.3 | 3.73 / 1567.6 |
+| Encode | 0.49 / 1.84 | 0.52 / 1.87 | 0.68 / 3.14 |
+| Decode | 1.65 / 40.9 | 1.67 / 125.8 | 3.58 / 48.2 |
+| Decompile | 3.35 / 106.9 | 29.8 / 262.8 | 36.0 / 842.0 |
+
+Kit's getTransactionMessageSize compiles the message and measures the result, so its Measure row costs about what its Compile row does. Compressing the swap took 5.97 µs against 14.65 µs on Node 26 and 8.01 µs against 25.15 µs on Node 22; the message shrank from 1,068 static bytes to 640 with Artemis and 643 with Kit.
+
+Node 26 reports V8's total allocated heap bytes, which gives an allocation figure per call (Artemis / Kit 8.6.0, bytes):
+
+| Operation | Legacy transfer | V0 swap | V1 batch |
+| --- | ---: | ---: | ---: |
+| Compile | 2,820 / 184,654 | 16,475 / 536,666 | 22,951 / 1,424,988 |
+| Measure | 1,276 / 166,905 | 5,284 / 529,556 | 8,530 / 1,430,806 |
+| Encode | 262 / 1,922 | 284 / 2,038 | 287 / 3,947 |
+| Decode | 1,220 / 25,520 | 1,236 / 93,349 | 4,054 / 40,269 |
+| Decompile | 4,172 / 54,032 | 16,459 / 171,000 | 37,324 / 510,084 |
+
+Read these with their limits. It is one machine and one run per Node version, taken while the machine was short of memory. Kit's times moved a great deal between runs (its legacy compile ranged from 112 to 349 µs in earlier Node 26 runs), so the ratios are indicative, not constants. Encode is dominated by one buffer allocation and is the noisiest row. The allocation counter excludes array-buffer backing stores above 64 bytes and does not exist on Node 22. Hermes, browsers and devices are not measured. The [raw samples and source hashes](bench-kit-results.json) for this run and for the JSON, Base58 and subscription tables in this guide are retained. Reproduce with:
+
+```sh
+ARTEMIS_BENCHMARK=1 bash tools/artemis-kit-adapter/verify.sh
+```
 
 ## Upstream-neutral Artemis Core package
 
@@ -193,7 +325,7 @@ node tools/artemis-kit-adapter/stage.cjs --core
 npm pack --dry-run ./build/artemis-core
 ```
 
-Both packages use identical implementations for the address, legacy, V1, RPC and JSON subpaths. The standalone RPC transport exposes a neutral createArtemisRpcTransport spelling and returns a structural generic interface matching the Kit transport shape, without importing its types. The existing adapter retains its optional Kit peer for signer types and backward-compatible RPC spelling. The core omits the Kit signer adapter; cryptographic signing, subscriptions and upstream API mapping are separate capabilities, not implied by the package name.
+Both packages use identical implementations for the address, legacy, transaction, V1, RPC, JSON and realtime subpaths. The standalone RPC transport exposes a neutral createArtemisRpcTransport spelling and returns a structural generic interface matching the Kit transport shape, without importing its types. The existing adapter retains its optional Kit peer for signer types and backward-compatible RPC spelling. The core omits the Kit signer adapter; cryptographic signing, subscriptions and upstream API mapping are separate capabilities, not implied by the package name.
 
 The verification script stages both packages, checks their source equality, CJS/ESM exports and declaration boundaries, installs core into an empty offline consumer and type-checks it separately. The upstream type fixture remains isolated from this consumer. No publication or reduction to Kit's installed graph is implied: replacing Kit's implementation and requalifying its public exports is a separate step.
 
@@ -224,7 +356,7 @@ The second command checks the snapshot against every reachable local source mani
 
 ## Compiled binary layouts
 
-The new /binary surface compiles a trusted ordered schema once into bounded readers and writers. It supports little-endian signed/unsigned 8–128-bit integers, canonical compact-u16, strict bool/option tags, fixed and u32-prefixed bytes, UTF-8, fixed and count-prefixed arrays, and structs. 64- and 128-bit values use bigint. It exposes fixed widths where known, exact size measurement, caller-owned offset writes, cursor reads and exact-consumption decode. A single cursor enforces the selected read/write window, and one aggregate budget charges both array elements and struct fields before nested work. Schema depth/node limits and a 16 MiB hard byte cap bound malformed inputs even for zero-width children.
+The new /binary surface compiles a trusted ordered schema once into bounded readers and writers. It supports little-endian signed/unsigned 8–256-bit integers, f32 and f64, canonical compact-u16, strict bool/option tags, fixed and u32-prefixed bytes, UTF-8, fixed and count-prefixed arrays, and structs. 64-, 128- and 256-bit values use bigint. Floats are plain numbers and cannot be map or set keys. It exposes fixed widths where known, exact size measurement, caller-owned offset writes, cursor reads and exact-consumption decode. A single cursor enforces the selected read/write window, and one aggregate budget charges both array elements and struct fields before nested work. Schema depth/node limits and a 16 MiB hard byte cap bound malformed inputs even for zero-width children.
 
 ```ts
 import { compileArtemisLayout } from '@selenus/artemis-core/binary';
@@ -237,7 +369,7 @@ const amount = record.readField(accountData, 'amount');
 
 Projected reads visit only the selected statically positioned fixed-width field. They do not validate unrelated fields or account owner/discriminator; validate the full account when those invariants matter. Bytes are copied by default; explicit borrowBytes returns views into caller storage. Write inputs must remain stable and must not share the destination backing store. UTF-8 requires standard TextEncoder.encodeInto and fatal TextDecoder. No runtime imports, generated code, or external codec callbacks.
 
-The first subset uses Borsh-shaped count and byte prefixes but does not claim complete Borsh or Kit API/error compatibility. Remaining contracts include floats, unions/enums, map/set ordering, sentinel strategies, offset transforms, dependent layouts and generic composition. Kit already has composable codecs and dependent decoding; Artemis's distinct design is a compiled bounded schema with direct field projection, not a claim of industry-first binary serialization.
+The first subset uses Borsh-shaped count and byte prefixes but does not claim complete Borsh or Kit API/error compatibility. Later sections cover unions, map/set ordering, sentinel arrays and dependent lengths. Offset transforms and generic composition remain open. The pinned Kit 8.6.0 script compares u256, i256, f32 and f64 with Kit's codecs at every offset of a mixed record. Kit already has composable codecs and dependent decoding; Artemis's distinct design is a compiled bounded schema with direct field projection, not a claim of industry-first binary serialization.
 
 Node 22.16.0 passed four local contract groups, including all 65,536 compact-u16 values, 20,000 independent DataView byte comparisons, integer boundaries, UTF-8, bounded nested structures, prototype names and ownership. The isolated TypeScript 5.8.3 fixture passed. Run node tools/artemis-kit-adapter/bench-binary.cjs for the warmed projected-read comparison. The broader Kit differential, full package installation and Codama generator integration remain gates.
 
@@ -293,16 +425,16 @@ Conversion uses no bigint. Text to bytes folds six digits at a time into 16-bit 
 
 The local contract compares 20,000 deterministic values, every length through 300 bytes and full 4096-byte extremes against a separate bigint reference. The pinned Kit 8.6.0 script compares both directions with Kit's getBase58Codec for every length through 96 bytes and at 128, 255, 256, 1232 and 4096 bytes, and composes the codec under Kit's size prefix. The earlier pinned-blob and native-method notes above predate this format and do not cover it.
 
-One run of `ARTEMIS_BENCHMARK=1 bash tools/artemis-kit-adapter/verify.sh` on Node 22.16.0 (Intel Core i9-13900K, Windows, median of seven samples, microseconds per operation):
+One run of `ARTEMIS_BENCHMARK=1 bash tools/artemis-kit-adapter/verify.sh` per Node version (Intel Core i9-13900K, Windows 11, median of seven samples, microseconds per operation, Artemis / Kit 8.6.0):
 
-| Value | Bytes to text: Artemis | Kit 8.6.0 | Text to bytes: Artemis | Kit 8.6.0 |
+| Value | Bytes to text, Node 22.16.0 | Text to bytes, Node 22.16.0 | Bytes to text, Node 26.15.0 | Text to bytes, Node 26.15.0 |
 | --- | ---: | ---: | ---: | ---: |
-| Key, 32 bytes | 0.90 | 7.06 | 0.24 | 8.91 |
-| Signature, 64 bytes | 2.73 | 23.87 | 1.40 | 28.48 |
-| Legacy transaction, 1232 bytes | 545 | 4252 | 282 | 4011 |
-| V1 transaction, 4096 bytes | 4706 | 42245 | 2546 | 36493 |
+| Key, 32 bytes | 1.49 / 11.05 | 0.24 / 9.19 | 1.65 / 7.79 | 0.39 / 9.39 |
+| Signature, 64 bytes | 2.36 / 18.31 | 1.02 / 21.44 | 4.69 / 20.76 | 1.39 / 23.58 |
+| Legacy transaction, 1232 bytes | 452 / 2996 | 253 / 2896 | 730 / 3039 | 234 / 2843 |
+| V1 transaction, 4096 bytes | 4728 / 31143 | 2787 / 27511 | 7645 / 30157 | 2493 / 25901 |
 
-This is a single machine and a single run, not a release claim. Other engines, mobile runtimes and Kit's error codes for invalid input are not qualified.
+The [raw samples](bench-kit-results.json) are retained. This is a single machine and a single run per Node version, not a release claim. Other engines, mobile runtimes and Kit's error codes for invalid input are not qualified.
 
 ## Dependent lengths and discriminated wire layouts
 
@@ -383,7 +515,7 @@ An account at a gate address that the Feature program does not own is an inactiv
 
 ## Independent realtime subscription sessions
 
-The staged /realtime export owns one already-connected text transport. It composes the existing lossless JSON codec without importing Kit, React Native or a WebSocket library. The optional createArtemisWebSocketHost adapter takes an already-open standard WebSocket; other platforms may implement the small text host interface. The connection must be dedicated to the session and preserve frame order; do not share it with unrelated RPC requests. Establishing or reconnecting a socket is a caller responsibility.
+A single session from the staged /realtime export owns one already-connected text transport. It composes the existing lossless JSON codec without importing Kit, React Native or a WebSocket library. The optional createArtemisWebSocketHost adapter takes an already-open standard WebSocket; other platforms may implement the small text host interface. The connection must be dedicated to the session and preserve frame order; do not share it with unrelated RPC requests. For connections opened on demand, see the pool example below.
 
 Canonical parameter snapshots coalesce equivalent object-key orders into one remote subscription. Each local lease owns a bounded ring queue and at most one outstanding read. A notification is decoded once and deeply frozen, then shared across leases. Exact integer values are preserved by the injected Artemis JSON codec. Last-lease cancellation retires the upstream subscription, including acknowledgement-after-cancellation; a pending empty group can be rejoined. A retiring key cannot be reopened until its unsubscribe acknowledgement arrives. Signature subscriptions drain their terminal status and do not issue an unnecessary unsubscribe after the server's terminal notification.
 
@@ -401,6 +533,54 @@ The bounded session rejects unknown subscription IDs, response correlation failu
 Modern block subscriptions require explicit version 1 support. A null block or non-null error is a terminal block-gap for that group, never an empty successful block. See the [Solana blockSubscribe contract](https://solana.com/developers/docs/rpc/websocket/blocksubscribe) and [signatureSubscribe contract](https://solana.com/developers/docs/rpc/websocket/signaturesubscribe). The new isolated JavaScript tests use the actual Artemis lossless JSON codec and deterministic text hosts: 500 complete coalesced-subscription lifecycle models, cancellation before acknowledgement, exact u64 IDs and values, bounded queues, block failure, signature completion, malformed response/notification, unknown/reused IDs and transport cleanup. The Node contract also includes an acknowledgement timeout fixture. Standard socket adapter tests use a simulated socket, not a real validator or mobile device. No matched throughput, heap or upstream replacement claim is made; full package and actual Kit subscription transport conformance remain gates.
 
 Shared-frame retention now charges the source text length once, regardless of fanout. An isolated 128-consumer fixture retains exactly one frame charge, releases it on the final queued reference, and checks bounded overflow isolation, explicit failed-lease closure and completed signature drain after disconnect. This is an accounting invariant, not a measured 128x heap reduction. The existing 500 lifecycle models and eleven edge cases passed again. Context-independent JSON parsing supplies an undefined request context to the injected lossless codec. No additional runtime dependencies are declared.
+
+### Pooling WebSocket connections
+
+Use `createArtemisSubscriptionPool` when a provider limits registrations per connection. The pool implements the session interface, so direct consumers and Kit plans can share registrations. Supply a fresh, dedicated host for the same cluster on every call. A custom factory should honor the abort signal while it connects. The standard WebSocket helper closes a pending socket on cancellation.
+
+```ts
+import { createSolanaRpcSubscriptionsFromTransport } from '@solana/kit';
+import {
+    createArtemisSubscriptionPool, createArtemisKitSubscriptionsTransport, openArtemisWebSocketHost
+} from '@selenus/artemis-kit-adapter/realtime';
+import { artemisRpcJsonCodec } from '@selenus/artemis-kit-adapter/json';
+
+const pool = createArtemisSubscriptionPool(
+    signal => openArtemisWebSocketHost(new WebSocket(endpoint), signal),
+    artemisRpcJsonCodec, { maxConnections: 4, maxGroups: 64, idleTimeoutMs: 30_000 }
+);
+const subscriptions = createSolanaRpcSubscriptionsFromTransport(createArtemisKitSubscriptionsTransport(pool));
+try {
+    const stream = await subscriptions.slotNotifications().subscribe({ abortSignal });
+    for await (const event of stream) consume(event.slot);
+} finally {
+    pool.close();
+}
+```
+
+The first distinct request opens a connection. New groups fill existing sessions first. Equivalent requests share one registration even during connection setup. The original session owns the key through the unsubscribe acknowledgement. A full pool, a retiring key or an exhausted per-session lease limit rejects admission with a `RangeError`. A fresh request can use a free slot after retirement.
+
+The example shows the defaults. `maxConnections` accepts 1 to 32 sessions. Queue, group, lease, ID and character budgets apply per session. `requestTimeoutMs` bounds connection setup and each acknowledgement separately. Empty connections close after `idleTimeoutMs` (0 to 3,600,000 ms). Set it to zero for immediate release. Cancelling the last lease during setup aborts the connection immediately.
+
+`pool.stats()` aggregates active counts and lifetime request and notification totals. `connections` includes opening sessions and sessions retaining completed signatures for draining. `connecting` counts only pending opens. A disconnect fails affected streams with a gap and leaves other sockets active. Reconcile affected state before explicitly subscribing again. Call `pool.close()` to discard queued results and release all hosts.
+
+### Heartbeat on a quiet socket
+
+Set `heartbeatIntervalMs` on a session or pool to probe a connection that has carried nothing for that long. The probe is an ordinary JSON-RPC request, so it needs no WebSocket ping support from the host, which browsers and React Native do not expose. Any correlated reply proves the path is alive, including a method error from a node that does not implement the probe. A reply that does not arrive within `requestTimeoutMs` ends the session with a timeout gap, exactly as a lost acknowledgement does. Zero, the default, disables probes. The opt-in devnet check holds an idle account subscription open and waits for one correlated reply.
+
+### Finalized account watch with resynchronization
+
+watchArtemisFinalizedAccount combines a pooled account subscription with an HTTP snapshot so a consumer always holds a finalized state it can trust after a gap.
+
+```ts
+import { watchArtemisFinalizedAccount } from '@selenus/artemis-core/realtime';
+for await (const event of watchArtemisFinalizedAccount(pool, transport, address, { signal })) {
+    if (event.kind === 'gap') markStale(event.reason);
+    else apply(event.slot, event.value);
+}
+```
+
+It subscribes first, waits for the node's acknowledgement, then reads the account with getAccountInfo at finalized commitment and yields it as a snapshot. Notifications at or below the snapshot's slot are dropped, and later ones are yielded as updates. When the connection is lost the iterator yields a gap event naming the reason, waits (250 ms by default, doubling to at most 30 seconds), subscribes again and reads a new snapshot no older than the last slot it reported. A snapshot older than that slot is refused. It stops after `maxReconnects` attempts (3 by default, at most 20) by throwing the last gap. Use the same cluster and the lossless codec for both transports. Account data arrives as Base64 text and lamports as bigint. This reconciles one account at finalized commitment; it is not a general replay mechanism and does not recover notifications that were never sent.
 
 ### Kit subscriptions on an Artemis session
 
@@ -420,5 +600,22 @@ Each Kit plan gets a private channel that speaks Kit's subscribe, acknowledge, n
 
 Until a consumer starts iterating, notifications wait in the lease's bounded queue and overflow is reported as a gap. Once a consumer iterates, Kit's iterator does its own queueing, and Kit drops notifications that arrive when no iterator is attached; neither is changed here. The lease also exposes ready(), which resolves when the node acknowledges the registration.
 
-Open: the session does not reconnect, ping or pool connections, so this is not a replacement for Kit's default subscriptions client on a long-lived connection. Kit's signature confirmation flow and reactive store are exercised against a scripted host only; browsers and React Native are not qualified. The opt-in live check compared eight slot notifications per connection against Kit's default client on public devnet once.
+Equivalent Kit requests made through one transport share one publisher: the plan runs once, each notification passes through Kit's transformers once, and every reader receives the same value. Each reader still counts against the session's lease limit, and aborting one reader does not disturb the others. Signature subscriptions are never shared, because the terminal notification belongs to the readers already waiting for it. A failed registration leaves the transport usable for a retry. Pass `sharePublisher: false` when a custom plan executor needs a private channel per plan.
+
+A Kit stream does not resubscribe by itself after a gap; watchArtemisFinalizedAccount is the one consumer here that does. Browser and React Native qualification remain open. The pinned Kit tests exercise signature confirmation, reactive stores, one publisher serving 64 leases and pooled connection loss with scripted hosts. The opt-in devnet tests compare slot streams with Kit's default client, check shared slot delivery and retirement across two real WebSockets, wait for a heartbeat reply on an idle subscription, and close a live socket under a finalized clock watch to confirm a fresh snapshot follows.
+
+### Subscription benchmark against Kit
+
+bench-realtime.cjs starts a local WebSocket server and delivers 1,024 notifications to 1, 16 and 64 consumers of the same subscription through three clients: Kit's default createSolanaRpcSubscriptions, Kit on the Artemis pool, and the Artemis pool alone. One run per Node version on an Intel Core i9-13900K (Windows 11), median of nine rounds, milliseconds for all 1,024 frames:
+
+| Subscription | Consumers | Node 22.16.0: Kit | Kit on Artemis | Artemis | Node 26.15.0: Kit | Kit on Artemis | Artemis |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Slot | 1 | 52.8 | 20.3 | 19.7 | 19.1 | 10.2 | 8.5 |
+| Slot | 16 | 55.7 | 28.3 | 22.5 | 23.8 | 12.5 | 10.7 |
+| Slot | 64 | 59.1 | 39.5 | 26.2 | 36.0 | 28.9 | 18.8 |
+| Account, 384 bytes | 1 | 93.0 | 18.5 | 22.2 | 69.0 | 25.9 | 19.1 |
+| Account, 384 bytes | 16 | 105.7 | 35.5 | 27.9 | 67.1 | 29.8 | 24.1 |
+| Account, 384 bytes | 64 | 104.2 | 33.4 | 32.1 | 95.3 | 48.4 | 31.5 |
+
+Both Artemis paths finished ahead of Kit's default client in all twelve comparisons, by 1.25 to 5.0 times with Kit's API on top and 1.9 to 4.2 times alone. The comparison is not like for like at the socket: Kit's Node client uses the `ws` package and Artemis uses the runtime's built-in WebSocket, so part of the difference belongs to the socket implementation. It is a loopback server on one machine with one run per Node version; it says nothing about a real provider, a browser or a phone.
 

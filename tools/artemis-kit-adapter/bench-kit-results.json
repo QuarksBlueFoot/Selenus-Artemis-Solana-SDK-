@@ -1,0 +1,1569 @@
+{
+  "baseline": "@solana/kit 8.6.0 installed from the registry by verify.sh",
+  "sourceBlobs": {
+    "kit-transaction-core.js": "38eb3a6544eaa5301ca46b2ff48c1fca18938420",
+    "address-core.js": "1c9d7ef9e7e8380fc1086bf35d60f71434a2d91f",
+    "legacy-core.js": "ea15db24f42e36cb42b971907a0ccf135d4c5905",
+    "rpc-json.js": "10cc67836a17198633280cd59b03f4ae42183434",
+    "text-core.js": "abb0a7bcbb6d13951b4a41d2dcd4f59032974942",
+    "realtime-core.js": "cfcd11811b8779029c6a078a4a916f09f9966bdb",
+    "bench-transaction.cjs": "6d1664e4d08a8ca6f3a3b1226dc23e9ff6392715",
+    "bench-rpc-json.cjs": "7140331496a5d9143dcaa8d000094fff1f6869eb",
+    "bench-text.cjs": "89341e8776c9b6e30beaed73b97878a446412e50",
+    "bench-realtime.cjs": "74106ca8f1ff18372fcad817719d665c93a578de"
+  },
+  "cpu": "13th Gen Intel(R) Core(TM) i9-13900K",
+  "platform": "win32",
+  "arch": "x64",
+  "notes": [
+    "One run per Node version on one desktop machine that was short of memory at the time. Not a device, browser or Hermes result.",
+    "Both sides returned equal results before timing in every benchmark.",
+    "Transaction allocation is V8 total_allocated_bytes per call. It excludes array-buffer backing stores above 64 bytes and is absent on Node 22.",
+    "Kit's default subscriptions client uses the ws package; the Artemis paths use the runtime's built-in WebSocket against the same loopback server.",
+    "The subscription, JSON and Base58 runs were taken at commit 5e9cb38; their source blobs are unchanged."
+  ],
+  "runs": [
+    {
+      "node": "v22.16.0",
+      "v8": "12.4.254.21-node.26",
+      "transaction": {
+        "unit": "microseconds per call",
+        "rounds": 15,
+        "allocation": "not measured",
+        "collectedBetweenSamples": true,
+        "results": [
+          {
+            "fixture": "legacy-transfer",
+            "operation": "compile",
+            "wireBytes": 215,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 2.266,
+                "iterations": 967,
+                "samples": [22.698, 27.25, 4.344, 2.159, 2.178, 23.489, 17.511, 1.349, 2.266, 1.32, 1.108, 2.492, 2.102, 2.336, 2.182]
+              },
+              {
+                "name": "kit",
+                "median": 643.332,
+                "iterations": 47,
+                "samples": [643.332, 960.032, 222.37, 1026.221, 439.657, 1009.598, 771.491, 655.732, 706.183, 602.081, 626.219, 1451.311, 190.532, 200.545, 159.281]
+              }
+            ]
+          },
+          {
+            "fixture": "legacy-transfer",
+            "operation": "measure",
+            "wireBytes": 215,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.231,
+                "iterations": 18605,
+                "samples": [0.246, 2.382, 0.185, 0.231, 0.14, 1.508, 0.123, 0.231, 0.214, 0.325, 0.447, 2.918, 0.138, 2.86, 0.196]
+              },
+              {
+                "name": "kit",
+                "median": 338.014,
+                "iterations": 195,
+                "samples": [338.014, 822.305, 1294.668, 189.762, 165.057, 226.931, 1141.592, 788.85, 605.641, 211.572, 211.366, 320.751, 218.07, 1094.404, 492.01]
+              }
+            ]
+          },
+          {
+            "fixture": "legacy-transfer",
+            "operation": "encode",
+            "wireBytes": 215,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.488,
+                "iterations": 14654,
+                "samples": [0.482, 3.738, 0.448, 0.366, 1.686, 0.492, 2.157, 5.79, 1.79, 0.266, 0.488, 0.502, 0.35, 0.259, 0.301]
+              },
+              {
+                "name": "kit",
+                "median": 1.841,
+                "iterations": 13706,
+                "samples": [3.594, 2.721, 1.367, 1.609, 1.902, 1.349, 1.951, 1.8, 2.054, 2.013, 1.324, 1.841, 2.044, 0.761, 1.167]
+              }
+            ]
+          },
+          {
+            "fixture": "legacy-transfer",
+            "operation": "decode",
+            "wireBytes": 215,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1.652,
+                "iterations": 3799,
+                "samples": [3.771, 1.628, 0.715, 1.716, 1.669, 1.652, 1.661, 1.629, 1.68, 1.2, 1.611, 1.667, 1.59, 1.613, 1.652]
+              },
+              {
+                "name": "kit",
+                "median": 40.896,
+                "iterations": 1052,
+                "samples": [40.896, 31.924, 52.725, 172.799, 57.705, 26.235, 32.683, 47.682, 54.31, 32.255, 28.996, 33.098, 37.474, 63.423, 49.48]
+              }
+            ]
+          },
+          {
+            "fixture": "legacy-transfer",
+            "operation": "decompile",
+            "wireBytes": 215,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 3.347,
+                "iterations": 3490,
+                "samples": [3.762, 4.465, 3.754, 8.855, 2.57, 3.347, 4.421, 3.126, 4.117, 2.469, 2.011, 2.948, 6.277, 1.881, 1.915]
+              },
+              {
+                "name": "kit",
+                "median": 106.849,
+                "iterations": 561,
+                "samples": [135.029, 55.5, 145.498, 115.684, 94.318, 121.821, 67.798, 62.492, 106.849, 143.548, 42.399, 39.566, 109.306, 57.047, 171.708]
+              }
+            ]
+          },
+          {
+            "fixture": "v0-swap",
+            "operation": "compile",
+            "wireBytes": 640,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 10.991,
+                "iterations": 765,
+                "samples": [11.108, 6.65, 10.218, 11.408, 10.616, 25.66, 10.967, 12.634, 11.377, 11.815, 10.991, 31.462, 9.3, 10.368, 9.363]
+              },
+              {
+                "name": "kit",
+                "median": 1008.369,
+                "iterations": 39,
+                "samples": [514.731, 542.269, 1744.159, 385.077, 1580.544, 4255.479, 621.949, 907.418, 2413.395, 1970.103, 1280.323, 583.274, 587.631, 1178.505, 1008.369]
+              }
+            ]
+          },
+          {
+            "fixture": "v0-swap",
+            "operation": "measure",
+            "wireBytes": 640,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 2.168,
+                "iterations": 6250,
+                "samples": [1.985, 2.351, 2.143, 2.024, 2.337, 2.24, 1.89, 3.869, 1.67, 2.032, 1.958, 2.531, 2.196, 2.168, 2.202]
+              },
+              {
+                "name": "kit",
+                "median": 713.33,
+                "iterations": 23,
+                "samples": [610.857, 713.33, 1125.422, 774.591, 636.922, 673.404, 2516.8, 594.974, 481.822, 1729.417, 1307.191, 1308.691, 643.257, 515.009, 2608.904]
+              }
+            ]
+          },
+          {
+            "fixture": "v0-swap",
+            "operation": "encode",
+            "wireBytes": 640,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.521,
+                "iterations": 6250,
+                "samples": [0.75, 0.663, 0.56, 0.29, 0.556, 0.54, 0.521, 0.566, 0.532, 0.492, 0.326, 0.292, 0.283, 0.277, 0.294]
+              },
+              {
+                "name": "kit",
+                "median": 1.868,
+                "iterations": 6250,
+                "samples": [2.649, 1.524, 2.068, 1.898, 2.292, 2.305, 1.868, 1.973, 2.195, 1.45, 0.852, 0.929, 0.941, 0.855, 0.849]
+              }
+            ]
+          },
+          {
+            "fixture": "v0-swap",
+            "operation": "decode",
+            "wireBytes": 640,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1.666,
+                "iterations": 6250,
+                "samples": [0.823, 7.767, 2.467, 0.754, 1.252, 1.7, 1.686, 1.687, 1.663, 0.803, 0.739, 1.66, 1.666, 1.704, 1.726]
+              },
+              {
+                "name": "kit",
+                "median": 125.794,
+                "iterations": 335,
+                "samples": [76.448, 125.794, 132.888, 132.46, 119.115, 127.81, 130.717, 126.478, 94.237, 102.807, 85.669, 110.344, 133.164, 115.813, 133.69]
+              }
+            ]
+          },
+          {
+            "fixture": "v0-swap",
+            "operation": "decompile",
+            "wireBytes": 640,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 29.834,
+                "iterations": 1218,
+                "samples": [11.453, 29.834, 32.491, 26.703, 38.715, 34.225, 11.895, 29.907, 37.301, 72.197, 6.91, 14.955, 30.492, 11.418, 15.099]
+              },
+              {
+                "name": "kit",
+                "median": 262.771,
+                "iterations": 98,
+                "samples": [387.572, 334.494, 213.467, 285.593, 265.783, 262.771, 246.806, 373.955, 258.603, 215.542, 637.241, 181.154, 270.181, 258.987, 205.228]
+              }
+            ]
+          },
+          {
+            "fixture": "v1-batch",
+            "operation": "compile",
+            "wireBytes": 2854,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 23.634,
+                "iterations": 756,
+                "samples": [23.644, 25.205, 22.662, 13.155, 14.127, 15.949, 13.512, 24.271, 24.32, 22.846, 23.634, 24.791, 23.704, 24.957, 22.792]
+              },
+              {
+                "name": "kit",
+                "median": 1636.59,
+                "iterations": 20,
+                "samples": [1566.75, 1622.34, 3141.56, 2854.035, 1186.58, 14163.24, 1735.375, 1609.28, 1628.79, 1636.59, 1477.565, 1513.315, 3126.74, 2119.5, 1727.765]
+              }
+            ]
+          },
+          {
+            "fixture": "v1-batch",
+            "operation": "measure",
+            "wireBytes": 2854,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 3.734,
+                "iterations": 1402,
+                "samples": [4.29, 4.394, 3.396, 3.217, 4.266, 2.505, 3.734, 2.865, 3.926, 2.432, 2.814, 4.481, 4.611, 3.681, 4.309]
+              },
+              {
+                "name": "kit",
+                "median": 1567.615,
+                "iterations": 20,
+                "samples": [1538.05, 1662.91, 1419.415, 1567.615, 1652.08, 1137.785, 2283.695, 1432.41, 1418.745, 1157.095, 1019.805, 3611.275, 1644.165, 4111.58, 1617.185]
+              }
+            ]
+          },
+          {
+            "fixture": "v1-batch",
+            "operation": "encode",
+            "wireBytes": 2854,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.681,
+                "iterations": 1402,
+                "samples": [12.06, 0.548, 0.601, 8.069, 9.142, 0.54, 0.862, 0.593, 0.537, 0.823, 0.604, 0.581, 0.681, 0.766, 0.753]
+              },
+              {
+                "name": "kit",
+                "median": 3.144,
+                "iterations": 1402,
+                "samples": [2.543, 2.232, 1.885, 49.411, 3.654, 3.709, 3.44, 4.225, 1.603, 43.684, 2.092, 2.015, 1.807, 3.377, 3.144]
+              }
+            ]
+          },
+          {
+            "fixture": "v1-batch",
+            "operation": "decode",
+            "wireBytes": 2854,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 3.581,
+                "iterations": 1402,
+                "samples": [2.869, 2.471, 2.348, 2.99, 3.25, 4.887, 4.598, 3.388, 4.344, 3.581, 2.632, 37.19, 4.335, 36.96, 4.381]
+              },
+              {
+                "name": "kit",
+                "median": 48.146,
+                "iterations": 427,
+                "samples": [51.892, 31.813, 33.318, 34.507, 50.048, 65.766, 58.082, 45.526, 53.966, 48.146, 45.732, 45.768, 68.937, 38.156, 58.899]
+              }
+            ]
+          },
+          {
+            "fixture": "v1-batch",
+            "operation": "decompile",
+            "wireBytes": 2854,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 35.961,
+                "iterations": 625,
+                "samples": [37.921, 33.228, 36.099, 35.961, 38.629, 35.117, 35.306, 37.42, 38.736, 35.617, 38.889, 34.732, 61.603, 29.926, 19.086]
+              },
+              {
+                "name": "kit",
+                "median": 841.975,
+                "iterations": 32,
+                "samples": [811.8, 667.847, 808.472, 544.375, 752.553, 851.178, 748.041, 841.975, 1679.475, 631.587, 2244.116, 844.834, 1489.691, 1838.678, 1266.975]
+              }
+            ]
+          },
+          {
+            "fixture": "v0-swap",
+            "operation": "compress",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 8.005,
+                "iterations": 1396,
+                "samples": [10.124, 10.279, 10.189, 8.427, 9.862, 6.857, 5.731, 5.411, 6.095, 6.057, 8.805, 6.969, 8.005, 8.359, 7.382]
+              },
+              {
+                "name": "kit",
+                "median": 25.151,
+                "iterations": 940,
+                "samples": [36.124, 35.684, 34.309, 31.48, 28.436, 19.624, 24.429, 18.81, 18.876, 19.016, 21.652, 25.151, 34.691, 24.195, 25.851]
+              }
+            ]
+          }
+        ]
+      },
+      "json": {
+        "unit": "microseconds per operation",
+        "rounds": 7,
+        "results": [
+          {
+            "fixture": "distinct-accounts-128",
+            "operation": "parse",
+            "wireBytes": 46415,
+            "iterations": 100,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 359.352,
+                "samples": [416.065, 361.854, 329.564, 426.968, 359.352, 344.853, 344.26]
+              },
+              {
+                "name": "kit",
+                "median": 2692.84,
+                "samples": [2308.46, 2692.84, 2496.728, 2782.274, 2659.308, 2796.231, 3071.626]
+              }
+            ]
+          },
+          {
+            "fixture": "distinct-accounts-128",
+            "operation": "encode",
+            "wireBytes": 46415,
+            "iterations": 100,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 180.625,
+                "samples": [173.929, 181.005, 180.625, 178.79, 179.827, 187.134, 184.23]
+              },
+              {
+                "name": "kit",
+                "median": 245.315,
+                "samples": [214.425, 236.423, 245.752, 253.184, 250.786, 245.315, 235.269]
+              }
+            ]
+          },
+          {
+            "fixture": "balance",
+            "operation": "parse",
+            "wireBytes": 124,
+            "iterations": 12000,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1.9,
+                "samples": [1.972, 1.929, 1.721, 1.781, 1.9, 1.731, 1.971]
+              },
+              {
+                "name": "kit",
+                "median": 11.168,
+                "samples": [11.18, 10.366, 10.849, 11.168, 11.155, 11.171, 11.812]
+              }
+            ]
+          },
+          {
+            "fixture": "balance",
+            "operation": "encode",
+            "wireBytes": 124,
+            "iterations": 12000,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1.251,
+                "samples": [1.251, 1.27, 1.195, 1.277, 1.314, 1.072, 1.129]
+              },
+              {
+                "name": "kit",
+                "median": 2.802,
+                "samples": [2.77, 2.844, 2.787, 2.627, 2.869, 2.804, 2.802]
+              }
+            ]
+          },
+          {
+            "fixture": "accounts-32",
+            "operation": "parse",
+            "wireBytes": 11305,
+            "iterations": 300,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 85.336,
+                "samples": [88.161, 55.907, 62.046, 85.095, 85.336, 86.339, 86.747]
+              },
+              {
+                "name": "kit",
+                "median": 557.41,
+                "samples": [459.354, 451.543, 557.41, 556.113, 568.999, 580.831, 574.113]
+              }
+            ]
+          },
+          {
+            "fixture": "accounts-32",
+            "operation": "encode",
+            "wireBytes": 11305,
+            "iterations": 300,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 36.83,
+                "samples": [37.065, 35.978, 36.83, 35.514, 39.46, 35.44, 37.017]
+              },
+              {
+                "name": "kit",
+                "median": 59.468,
+                "samples": [58.96, 62.802, 61.539, 59.468, 64.522, 54.084, 57.739]
+              }
+            ]
+          },
+          {
+            "fixture": "token-balances-128",
+            "operation": "parse",
+            "wireBytes": 26747,
+            "iterations": 100,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 329.207,
+                "samples": [329.207, 313.631, 342.177, 285.072, 343.753, 351.986, 319.197]
+              },
+              {
+                "name": "kit",
+                "median": 1782.284,
+                "samples": [1763.905, 1782.284, 1722.238, 1960.573, 1787.61, 1919.554, 1751.632]
+              }
+            ]
+          },
+          {
+            "fixture": "token-balances-128",
+            "operation": "encode",
+            "wireBytes": 26747,
+            "iterations": 100,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 129.971,
+                "samples": [126.063, 128.524, 135.071, 125.895, 131.151, 136.95, 129.971]
+              },
+              {
+                "name": "kit",
+                "median": 188.22,
+                "samples": [190.629, 187.7, 193.275, 188.22, 182.458, 189.725, 184.527]
+              }
+            ]
+          }
+        ]
+      },
+      "base58": {
+        "unit": "microseconds per operation",
+        "rounds": 7,
+        "results": [
+          {
+            "fixture": "key",
+            "operation": "bytesToText",
+            "bytes": 32,
+            "iterations": 20000,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1.495,
+                "samples": [1.812, 1.112, 1.329, 1.495, 1.708, 1.704, 1.316]
+              },
+              {
+                "name": "kit",
+                "median": 11.053,
+                "samples": [12.134, 11.053, 11.791, 12.082, 9.699, 10.453, 10.791]
+              }
+            ]
+          },
+          {
+            "fixture": "key",
+            "operation": "textToBytes",
+            "bytes": 32,
+            "iterations": 20000,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.242,
+                "samples": [0.544, 0.242, 0.246, 0.244, 0.234, 0.238, 0.233]
+              },
+              {
+                "name": "kit",
+                "median": 9.194,
+                "samples": [13.53, 9.194, 9.443, 8.937, 9.066, 8.996, 9.247]
+              }
+            ]
+          },
+          {
+            "fixture": "signature",
+            "operation": "bytesToText",
+            "bytes": 64,
+            "iterations": 10000,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 2.364,
+                "samples": [2.331, 2.399, 2.315, 2.363, 2.364, 2.399, 2.416]
+              },
+              {
+                "name": "kit",
+                "median": 18.31,
+                "samples": [17.749, 17.744, 18.31, 18.173, 18.451, 18.826, 18.373]
+              }
+            ]
+          },
+          {
+            "fixture": "signature",
+            "operation": "textToBytes",
+            "bytes": 64,
+            "iterations": 10000,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1.024,
+                "samples": [1.029, 1.023, 1.06, 1.024, 1.018, 1.036, 0.994]
+              },
+              {
+                "name": "kit",
+                "median": 21.438,
+                "samples": [22.057, 21.19, 21.546, 21.386, 21.661, 21.079, 21.438]
+              }
+            ]
+          },
+          {
+            "fixture": "legacy-transaction",
+            "operation": "bytesToText",
+            "bytes": 1232,
+            "iterations": 60,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 451.74,
+                "samples": [448.713, 461.492, 451.74, 452.352, 450.895, 459.588, 448.83]
+              },
+              {
+                "name": "kit",
+                "median": 2995.888,
+                "samples": [2986.492, 2911.248, 2995.888, 3087.805, 3089.635, 2971.475, 3096.933]
+              }
+            ]
+          },
+          {
+            "fixture": "legacy-transaction",
+            "operation": "textToBytes",
+            "bytes": 1232,
+            "iterations": 60,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 252.78,
+                "samples": [249.143, 252.237, 252.78, 252.897, 272.642, 251.702, 253.673]
+              },
+              {
+                "name": "kit",
+                "median": 2895.99,
+                "samples": [2888.423, 2800.863, 2964.38, 3019.57, 2895.99, 2955.982, 2815.743]
+              }
+            ]
+          },
+          {
+            "fixture": "v1-transaction",
+            "operation": "bytesToText",
+            "bytes": 4096,
+            "iterations": 8,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 4727.55,
+                "samples": [4696.688, 4769.925, 4671.675, 4746.825, 4727.55, 4836.5, 4715.975]
+              },
+              {
+                "name": "kit",
+                "median": 31143.038,
+                "samples": [30163.25, 32464.988, 31143.038, 30557.675, 31869.788, 31263.362, 31097.137]
+              }
+            ]
+          },
+          {
+            "fixture": "v1-transaction",
+            "operation": "textToBytes",
+            "bytes": 4096,
+            "iterations": 8,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 2786.687,
+                "samples": [2786.687, 2759.45, 2718.7, 2795.762, 2846.688, 2837.425, 2757.662]
+              },
+              {
+                "name": "kit",
+                "median": 27511.387,
+                "samples": [27504.6, 27379.887, 29243.125, 27511.387, 29432.988, 27524.487, 27482.962]
+              }
+            ]
+          }
+        ]
+      },
+      "subscriptions": {
+        "unit": "milliseconds for all frames",
+        "frames": 1024,
+        "batch": 32,
+        "rounds": 9,
+        "results": [
+          {
+            "fixture": "slot",
+            "consumers": 1,
+            "deliveries": 1024,
+            "measurements": [
+              {
+                "name": "kit",
+                "median": 52.787,
+                "samples": [53.679, 53.656, 54.817, 50.006, 39.578, 52.787, 26.098, 53.979, 51.903]
+              },
+              {
+                "name": "core",
+                "median": 19.701,
+                "samples": [21.204, 21.871, 21.478, 13.058, 10.487, 16.584, 19.701, 17.758, 20.189]
+              },
+              {
+                "name": "adapter",
+                "median": 20.26,
+                "samples": [24.355, 20.26, 23.457, 16.379, 11.497, 17.127, 9.92, 21.659, 23.237]
+              }
+            ]
+          },
+          {
+            "fixture": "slot",
+            "consumers": 16,
+            "deliveries": 16384,
+            "measurements": [
+              {
+                "name": "kit",
+                "median": 55.697,
+                "samples": [38.134, 56.166, 53.852, 61.62, 58.735, 51.892, 55.697, 54.209, 61.644]
+              },
+              {
+                "name": "core",
+                "median": 22.492,
+                "samples": [23.755, 21.079, 22.797, 24.24, 21.974, 22.492, 21.675, 22.483, 23.159]
+              },
+              {
+                "name": "adapter",
+                "median": 28.331,
+                "samples": [27.43, 28.331, 26.937, 27.488, 29.207, 28.112, 29.468, 28.832, 28.531]
+              }
+            ]
+          },
+          {
+            "fixture": "slot",
+            "consumers": 64,
+            "deliveries": 65536,
+            "measurements": [
+              {
+                "name": "kit",
+                "median": 59.098,
+                "samples": [53.149, 59.098, 75.982, 57.328, 45.275, 66.016, 74.526, 75.891, 55.835]
+              },
+              {
+                "name": "core",
+                "median": 26.229,
+                "samples": [25.253, 29.931, 29.301, 22.591, 26.021, 27.698, 26.229, 26.478, 17.256]
+              },
+              {
+                "name": "adapter",
+                "median": 39.508,
+                "samples": [40.991, 27.347, 39.508, 20.93, 25.74, 26.783, 45.289, 43.678, 40.839]
+              }
+            ]
+          },
+          {
+            "fixture": "account",
+            "consumers": 1,
+            "deliveries": 1024,
+            "measurements": [
+              {
+                "name": "kit",
+                "median": 93.044,
+                "samples": [98.232, 105.327, 103.958, 89.573, 88.131, 98.733, 93.044, 62.632, 79.765]
+              },
+              {
+                "name": "core",
+                "median": 22.185,
+                "samples": [21.773, 29.331, 27.071, 22.551, 22.185, 26.14, 12.173, 12.891, 19.944]
+              },
+              {
+                "name": "adapter",
+                "median": 18.537,
+                "samples": [30.739, 31.996, 27.63, 16.827, 15.176, 30.374, 16.761, 18.537, 15.632]
+              }
+            ]
+          },
+          {
+            "fixture": "account",
+            "consumers": 16,
+            "deliveries": 16384,
+            "measurements": [
+              {
+                "name": "kit",
+                "median": 105.733,
+                "samples": [58.678, 107.831, 100.193, 115.476, 101.633, 107.503, 104.776, 114.752, 105.733]
+              },
+              {
+                "name": "core",
+                "median": 27.864,
+                "samples": [27.371, 30.14, 31.238, 27.815, 20.586, 29.891, 27.096, 27.864, 28.189]
+              },
+              {
+                "name": "adapter",
+                "median": 35.514,
+                "samples": [37.55, 35.514, 36.502, 33.596, 31.387, 36.315, 36.931, 30.148, 32.889]
+              }
+            ]
+          },
+          {
+            "fixture": "account",
+            "consumers": 64,
+            "deliveries": 65536,
+            "measurements": [
+              {
+                "name": "kit",
+                "median": 104.165,
+                "samples": [115.233, 69.349, 104.643, 122.107, 101.571, 104.165, 107.515, 85.656, 91.503]
+              },
+              {
+                "name": "core",
+                "median": 32.115,
+                "samples": [32.115, 34.327, 35.856, 38.268, 19.329, 33.746, 16.98, 26.046, 26.672]
+              },
+              {
+                "name": "adapter",
+                "median": 33.406,
+                "samples": [33.406, 33.944, 32.245, 41.186, 25.745, 44.976, 25.465, 26.24, 48.337]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "node": "v26.15.0",
+      "v8": "14.6.202.34-node.58",
+      "transaction": {
+        "unit": "microseconds per call",
+        "rounds": 15,
+        "allocation": "V8 heap bytes per call",
+        "collectedBetweenSamples": true,
+        "results": [
+          {
+            "fixture": "legacy-transfer",
+            "operation": "compile",
+            "wireBytes": 215,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1.853,
+                "allocatedBytes": 2820,
+                "iterations": 7832,
+                "samples": [6.85, 2.003, 1.991, 1.853, 3.758, 1.87, 4.932, 1.805, 1.607, 1.886, 1.542, 1.652, 1.81, 1.713, 1.361]
+              },
+              {
+                "name": "kit",
+                "median": 157.938,
+                "allocatedBytes": 184654,
+                "iterations": 21,
+                "samples": [212.205, 165.843, 186.048, 161.195, 174.61, 140.543, 199.852, 81.324, 123.629, 143.605, 95.348, 153.386, 157.938, 160.662, 104.919]
+              }
+            ]
+          },
+          {
+            "fixture": "legacy-transfer",
+            "operation": "measure",
+            "wireBytes": 215,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.203,
+                "allocatedBytes": 1276,
+                "iterations": 18605,
+                "samples": [0.237, 0.208, 0.19, 0.224, 0.201, 0.203, 0.183, 0.219, 0.187, 0.227, 0.19, 0.123, 0.192, 0.283, 0.24]
+              },
+              {
+                "name": "kit",
+                "median": 127.672,
+                "allocatedBytes": 166905,
+                "iterations": 209,
+                "samples": [143.928, 127.062, 616.54, 180.857, 175.867, 127.672, 166.76, 103.19, 79.846, 119.725, 134.45, 83.12, 124.886, 143.271, 112.862]
+              }
+            ]
+          },
+          {
+            "fixture": "legacy-transfer",
+            "operation": "encode",
+            "wireBytes": 215,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1.988,
+                "allocatedBytes": 262,
+                "iterations": 18605,
+                "samples": [3.554, 2.819, 1.988, 0.476, 0.387, 0.416, 0.477, 3.291, 3.929, 4.154, 2.424, 1.728, 0.421, 0.312, 2.351]
+              },
+              {
+                "name": "kit",
+                "median": 2.641,
+                "allocatedBytes": 1922,
+                "iterations": 12665,
+                "samples": [7.33, 7.254, 1.327, 1.388, 1.304, 1.408, 2.589, 3.507, 4.775, 2.641, 5.525, 4.964, 1.386, 1.375, 4.95]
+              }
+            ]
+          },
+          {
+            "fixture": "legacy-transfer",
+            "operation": "decode",
+            "wireBytes": 215,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 2.074,
+                "allocatedBytes": 1220,
+                "iterations": 16171,
+                "samples": [5.412, 2.931, 1.089, 1.119, 1.156, 6.12, 2.074, 4.507, 4.182, 4.047, 1.909, 2.601, 1.152, 0.73, 0.98]
+              },
+              {
+                "name": "kit",
+                "median": 23.492,
+                "allocatedBytes": 25520,
+                "iterations": 666,
+                "samples": [31.708, 21.26, 25.895, 40.477, 27.771, 46.267, 27.957, 16.574, 36.588, 13.479, 15.285, 16.671, 15.546, 23.492, 19.482]
+              }
+            ]
+          },
+          {
+            "fixture": "legacy-transfer",
+            "operation": "decompile",
+            "wireBytes": 215,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 4.834,
+                "allocatedBytes": 4172,
+                "iterations": 4423,
+                "samples": [8.436, 4.397, 9.169, 6.793, 13.479, 3.409, 3.399, 6.878, 4.544, 4.542, 4.036, 7.337, 3.97, 4.834, 4.999]
+              },
+              {
+                "name": "kit",
+                "median": 54.075,
+                "allocatedBytes": 54032,
+                "iterations": 83,
+                "samples": [266.288, 28.795, 54.075, 56.628, 52.977, 27.745, 54.051, 51.365, 36.127, 63.743, 29.071, 56.211, 54.767, 55.969, 59.186]
+              }
+            ]
+          },
+          {
+            "fixture": "v0-swap",
+            "operation": "compile",
+            "wireBytes": 640,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 9.153,
+                "allocatedBytes": 16475,
+                "iterations": 914,
+                "samples": [22.655, 9.77, 9.099, 9.8, 12.232, 9.726, 9.901, 9.153, 9.199, 5.718, 5.274, 7.581, 8.966, 5.568, 5.355]
+              },
+              {
+                "name": "kit",
+                "median": 490.237,
+                "allocatedBytes": 536666,
+                "iterations": 52,
+                "samples": [1065.35, 690.094, 415.537, 506.44, 486.637, 508.619, 514.275, 490.237, 507.433, 325.75, 547.54, 332.415, 476.5, 310.392, 344.708]
+              }
+            ]
+          },
+          {
+            "fixture": "v0-swap",
+            "operation": "measure",
+            "wireBytes": 640,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1.709,
+                "allocatedBytes": 5284,
+                "iterations": 6250,
+                "samples": [1.814, 1.097, 1.719, 0.974, 0.929, 19.033, 1.698, 1.242, 1.83, 1.26, 1.709, 1.973, 1.708, 1.852, 1.782]
+              },
+              {
+                "name": "kit",
+                "median": 548.887,
+                "allocatedBytes": 529556,
+                "iterations": 47,
+                "samples": [498.221, 382.315, 436.483, 686.615, 659.685, 3867.806, 762.9, 548.887, 456.564, 474.834, 735.174, 489.764, 559.149, 650.574, 503.749]
+              }
+            ]
+          },
+          {
+            "fixture": "v0-swap",
+            "operation": "encode",
+            "wireBytes": 640,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.428,
+                "allocatedBytes": 284,
+                "iterations": 6250,
+                "samples": [4.212, 0.335, 0.488, 0.417, 0.499, 0.427, 0.412, 3.016, 0.36, 0.273, 6.412, 0.428, 7.581, 6.423, 0.39]
+              },
+              {
+                "name": "kit",
+                "median": 2.143,
+                "allocatedBytes": 2038,
+                "iterations": 6250,
+                "samples": [9.524, 9.519, 1.965, 1.86, 0.97, 1.958, 2.143, 1.587, 11.533, 9.778, 1.837, 0.848, 3.335, 8.985, 179.258]
+              }
+            ]
+          },
+          {
+            "fixture": "v0-swap",
+            "operation": "decode",
+            "wireBytes": 640,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 7.021,
+                "allocatedBytes": 1236,
+                "iterations": 6250,
+                "samples": [1.357, 10.688, 6.957, 12.424, 7.021, 9.246, 6.836, 9.246, 1.279, 10.002, 11.935, 1.289, 0.818, 10.211, 3.844]
+              },
+              {
+                "name": "kit",
+                "median": 102.209,
+                "allocatedBytes": 93349,
+                "iterations": 238,
+                "samples": [99.853, 104.481, 142.31, 92.048, 70.276, 54.863, 83.326, 102.209, 102.948, 78.678, 134.582, 136.724, 165.488, 196.326, 100.891]
+              }
+            ]
+          },
+          {
+            "fixture": "v0-swap",
+            "operation": "decompile",
+            "wireBytes": 640,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 12.959,
+                "allocatedBytes": 16459,
+                "iterations": 2495,
+                "samples": [14.961, 15.086, 10.584, 12.959, 11.872, 17.119, 12.579, 17.403, 12.16, 20.226, 16.691, 10.752, 12.851, 16.87, 12.257]
+              },
+              {
+                "name": "kit",
+                "median": 189.798,
+                "allocatedBytes": 171000,
+                "iterations": 48,
+                "samples": [194.646, 200.573, 190.346, 150.36, 189.965, 189.002, 122.423, 143.696, 275.483, 188.173, 176.577, 189.798, 199.29, 205.537, 186.383]
+              }
+            ]
+          },
+          {
+            "fixture": "v1-batch",
+            "operation": "compile",
+            "wireBytes": 2854,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 23.179,
+                "allocatedBytes": 22951,
+                "iterations": 514,
+                "samples": [26.663, 24.709, 23.589, 18.858, 23.179, 23.964, 51.404, 100.015, 58.268, 17.882, 20.788, 22.929, 20.717, 21.537, 22.398]
+              },
+              {
+                "name": "kit",
+                "median": 1178.843,
+                "allocatedBytes": 1424988,
+                "iterations": 21,
+                "samples": [1263.038, 1161.262, 1222.743, 1149.038, 1188.743, 1178.843, 1329.143, 1019.448, 1095.6, 969.205, 1186.933, 1226.29, 1096.152, 1132.295, 1197.862]
+              }
+            ]
+          },
+          {
+            "fixture": "v1-batch",
+            "operation": "measure",
+            "wireBytes": 2854,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 3.703,
+                "allocatedBytes": 8530,
+                "iterations": 1402,
+                "samples": [3.692, 3.666, 2.825, 3.705, 3.751, 4.052, 3.836, 3.864, 3.63, 3.703, 3.68, 3.739, 3.701, 3.753, 3.669]
+              },
+              {
+                "name": "kit",
+                "median": 1193.241,
+                "allocatedBytes": 1430806,
+                "iterations": 22,
+                "samples": [1147.991, 1193.241, 1174.832, 1176.323, 1126.823, 1248.991, 1109.25, 1234.814, 1212.055, 1143.645, 1215.95, 1145.464, 1254.3, 1629.968, 1513.382]
+              }
+            ]
+          },
+          {
+            "fixture": "v1-batch",
+            "operation": "encode",
+            "wireBytes": 2854,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.802,
+                "allocatedBytes": 287,
+                "iterations": 1402,
+                "samples": [1.461, 0.86, 17.868, 29.563, 0.841, 0.802, 0.436, 0.582, 0.894, 0.782, 0.638, 0.509, 0.431, 40.07, 0.606]
+              },
+              {
+                "name": "kit",
+                "median": 3.043,
+                "allocatedBytes": 3947,
+                "iterations": 1402,
+                "samples": [3.043, 2.453, 4.321, 4.275, 40.944, 3.124, 2.394, 1.581, 2.312, 1.764, 25.111, 1.498, 1.536, 34.633, 8.062]
+              }
+            ]
+          },
+          {
+            "fixture": "v1-batch",
+            "operation": "decode",
+            "wireBytes": 2854,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 3.668,
+                "allocatedBytes": 4054,
+                "iterations": 1402,
+                "samples": [15.147, 3.731, 3.668, 3.647, 3.544, 21.917, 2.254, 23.137, 6.126, 2.674, 2.979, 3.665, 3.796, 3.066, 3.719]
+              },
+              {
+                "name": "kit",
+                "median": 36.208,
+                "allocatedBytes": 40269,
+                "iterations": 1074,
+                "samples": [39.05, 36.208, 38.354, 35.198, 24.43, 29.946, 39.449, 22.399, 30.712, 30.909, 30.61, 40.617, 39.834, 39.132, 39.404]
+              }
+            ]
+          },
+          {
+            "fixture": "v1-batch",
+            "operation": "decompile",
+            "wireBytes": 2854,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 37.383,
+                "allocatedBytes": 37324,
+                "iterations": 569,
+                "samples": [37.383, 45.961, 37.537, 32.478, 37.736, 37.67, 36.599, 87.255, 51.298, 37.321, 38.811, 33.892, 30.821, 37.055, 33.877]
+              },
+              {
+                "name": "kit",
+                "median": 557.36,
+                "allocatedBytes": 510084,
+                "iterations": 48,
+                "samples": [570.56, 557.36, 413.4, 311.565, 491.275, 566.763, 586.758, 573.098, 527.806, 571.831, 574.692, 560.856, 529.394, 493.465, 542.152]
+              }
+            ]
+          },
+          {
+            "fixture": "v0-swap",
+            "operation": "compress",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 5.971,
+                "allocatedBytes": 14100,
+                "iterations": 1672,
+                "samples": [14.353, 6.322, 6.354, 6.29, 5.701, 5.971, 5.84, 6.191, 5.801, 5.675, 5.588, 6.213, 6.847, 3.662, 3.8]
+              },
+              {
+                "name": "kit",
+                "median": 14.646,
+                "allocatedBytes": 34425,
+                "iterations": 1039,
+                "samples": [23.708, 42.948, 18.051, 13.637, 17.562, 14.646, 17.027, 9.042, 10.209, 12.083, 17.118, 14.611, 17.376, 9.721, 8.905]
+              }
+            ]
+          }
+        ]
+      },
+      "json": {
+        "unit": "microseconds per operation",
+        "rounds": 7,
+        "results": [
+          {
+            "fixture": "distinct-accounts-128",
+            "operation": "parse",
+            "wireBytes": 46415,
+            "iterations": 100,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 274.626,
+                "samples": [304.482, 280.706, 280.926, 268.003, 269.218, 274.626, 269.01]
+              },
+              {
+                "name": "kit",
+                "median": 1459.477,
+                "samples": [1510.787, 1459.477, 1491.943, 1414.921, 1462.802, 1423.801, 1093.605]
+              }
+            ]
+          },
+          {
+            "fixture": "distinct-accounts-128",
+            "operation": "encode",
+            "wireBytes": 46415,
+            "iterations": 100,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 142.948,
+                "samples": [128.616, 87.574, 146.457, 142.948, 147.351, 144.232, 141.13]
+              },
+              {
+                "name": "kit",
+                "median": 160.718,
+                "samples": [160.718, 127.728, 163.058, 160.296, 162.96, 161.922, 137.091]
+              }
+            ]
+          },
+          {
+            "fixture": "balance",
+            "operation": "parse",
+            "wireBytes": 124,
+            "iterations": 12000,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1.334,
+                "samples": [1.423, 1.007, 1.338, 1.264, 1.264, 1.334, 1.336]
+              },
+              {
+                "name": "kit",
+                "median": 4.626,
+                "samples": [4.657, 4.533, 4.79, 4.829, 4.626, 3.616, 3.381]
+              }
+            ]
+          },
+          {
+            "fixture": "balance",
+            "operation": "encode",
+            "wireBytes": 124,
+            "iterations": 12000,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1.055,
+                "samples": [1.148, 0.987, 1.016, 1.041, 1.13, 1.055, 1.119]
+              },
+              {
+                "name": "kit",
+                "median": 1.334,
+                "samples": [1.167, 1.231, 1.403, 1.353, 1.334, 1.384, 1.315]
+              }
+            ]
+          },
+          {
+            "fixture": "accounts-32",
+            "operation": "parse",
+            "wireBytes": 11305,
+            "iterations": 300,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 68.915,
+                "samples": [69.309, 70.103, 68.915, 60.849, 63.637, 69.026, 44.499]
+              },
+              {
+                "name": "kit",
+                "median": 324.815,
+                "samples": [260.061, 324.815, 334.211, 311.858, 343.661, 316.184, 345.205]
+              }
+            ]
+          },
+          {
+            "fixture": "accounts-32",
+            "operation": "encode",
+            "wireBytes": 11305,
+            "iterations": 300,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 24.562,
+                "samples": [15.973, 16.561, 20.818, 24.562, 27.143, 27.094, 28.708]
+              },
+              {
+                "name": "kit",
+                "median": 34.341,
+                "samples": [22.671, 23.892, 36.556, 34.341, 31.802, 36.795, 40.534]
+              }
+            ]
+          },
+          {
+            "fixture": "token-balances-128",
+            "operation": "parse",
+            "wireBytes": 26747,
+            "iterations": 100,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 231.541,
+                "samples": [317.849, 208.475, 268.257, 216.18, 151.022, 242.213, 231.541]
+              },
+              {
+                "name": "kit",
+                "median": 870.126,
+                "samples": [965.005, 870.126, 998.885, 924.06, 627.772, 753.567, 602.866]
+              }
+            ]
+          },
+          {
+            "fixture": "token-balances-128",
+            "operation": "encode",
+            "wireBytes": 26747,
+            "iterations": 100,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 89.1,
+                "samples": [89.1, 82.418, 88.445, 70.119, 101.812, 102.273, 101.042]
+              },
+              {
+                "name": "kit",
+                "median": 94.331,
+                "samples": [94.331, 97.425, 73.809, 59.99, 91.715, 109.804, 101.466]
+              }
+            ]
+          }
+        ]
+      },
+      "base58": {
+        "unit": "microseconds per operation",
+        "rounds": 7,
+        "results": [
+          {
+            "fixture": "key",
+            "operation": "bytesToText",
+            "bytes": 32,
+            "iterations": 20000,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1.654,
+                "samples": [1.673, 1.925, 1.654, 1.722, 1.422, 1.616, 1.219]
+              },
+              {
+                "name": "kit",
+                "median": 7.787,
+                "samples": [7.467, 7.335, 8.021, 6.583, 7.787, 8.616, 8.103]
+              }
+            ]
+          },
+          {
+            "fixture": "key",
+            "operation": "textToBytes",
+            "bytes": 32,
+            "iterations": 20000,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.388,
+                "samples": [0.388, 0.322, 0.321, 0.422, 0.421, 0.409, 0.375]
+              },
+              {
+                "name": "kit",
+                "median": 9.387,
+                "samples": [8.654, 9.201, 8.301, 9.752, 9.941, 9.387, 9.789]
+              }
+            ]
+          },
+          {
+            "fixture": "signature",
+            "operation": "bytesToText",
+            "bytes": 64,
+            "iterations": 10000,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 4.692,
+                "samples": [4.656, 4.698, 4.592, 4.692, 4.712, 4.703, 4.501]
+              },
+              {
+                "name": "kit",
+                "median": 20.763,
+                "samples": [18.201, 21.15, 20.763, 18.156, 20.836, 21.042, 19.62]
+              }
+            ]
+          },
+          {
+            "fixture": "signature",
+            "operation": "textToBytes",
+            "bytes": 64,
+            "iterations": 10000,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1.393,
+                "samples": [1.393, 1.475, 1.354, 1.41, 1.402, 1.36, 1.31]
+              },
+              {
+                "name": "kit",
+                "median": 23.58,
+                "samples": [22.555, 23.58, 23.125, 23.133, 25.222, 24.361, 23.629]
+              }
+            ]
+          },
+          {
+            "fixture": "legacy-transaction",
+            "operation": "bytesToText",
+            "bytes": 1232,
+            "iterations": 60,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 730.112,
+                "samples": [738.84, 730.112, 730.565, 731.267, 724.942, 709.96, 703.257]
+              },
+              {
+                "name": "kit",
+                "median": 3039.047,
+                "samples": [3145.553, 2419.745, 3039.047, 3131.645, 2871.635, 2961.138, 3182.505]
+              }
+            ]
+          },
+          {
+            "fixture": "legacy-transaction",
+            "operation": "textToBytes",
+            "bytes": 1232,
+            "iterations": 60,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 234.445,
+                "samples": [240.72, 223.77, 225.485, 269.528, 260.153, 226.808, 234.445]
+              },
+              {
+                "name": "kit",
+                "median": 2843.348,
+                "samples": [2922.865, 2535.613, 2938.282, 2843.348, 2463.963, 2681.608, 2997.795]
+              }
+            ]
+          },
+          {
+            "fixture": "v1-transaction",
+            "operation": "bytesToText",
+            "bytes": 4096,
+            "iterations": 8,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 7645.15,
+                "samples": [7595.113, 7645.15, 7617.225, 7597.612, 7670.937, 7685.688, 7739.975]
+              },
+              {
+                "name": "kit",
+                "median": 30156.538,
+                "samples": [30156.538, 31403.712, 26583.45, 30180.638, 28688.038, 32182.337, 29858.112]
+              }
+            ]
+          },
+          {
+            "fixture": "v1-transaction",
+            "operation": "textToBytes",
+            "bytes": 4096,
+            "iterations": 8,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 2492.675,
+                "samples": [2526.1, 2417.413, 2404.95, 2492.675, 2414.288, 2608.788, 2530.25]
+              },
+              {
+                "name": "kit",
+                "median": 25901.325,
+                "samples": [28971.462, 25901.325, 25102.962, 28721.4, 17439.225, 19675.275, 28047.888]
+              }
+            ]
+          }
+        ]
+      },
+      "subscriptions": {
+        "unit": "milliseconds for all frames",
+        "frames": 1024,
+        "batch": 32,
+        "rounds": 9,
+        "results": [
+          {
+            "fixture": "slot",
+            "consumers": 1,
+            "deliveries": 1024,
+            "measurements": [
+              {
+                "name": "kit",
+                "median": 19.106,
+                "samples": [19.106, 34.221, 21.8, 16.18, 17.923, 20.623, 16.538, 17.282, 21.146]
+              },
+              {
+                "name": "core",
+                "median": 8.515,
+                "samples": [8.698, 22.045, 7.801, 7.681, 12.968, 8.515, 7.428, 8.025, 9.875]
+              },
+              {
+                "name": "adapter",
+                "median": 10.156,
+                "samples": [14.974, 14.936, 18.53, 9.062, 21.357, 8.992, 10.156, 9.93, 9.224]
+              }
+            ]
+          },
+          {
+            "fixture": "slot",
+            "consumers": 16,
+            "deliveries": 16384,
+            "measurements": [
+              {
+                "name": "kit",
+                "median": 23.798,
+                "samples": [22.322, 23.798, 31.608, 21.865, 25.122, 25.09, 27.724, 22.892, 20.449]
+              },
+              {
+                "name": "core",
+                "median": 10.725,
+                "samples": [11.172, 9.764, 12.665, 10.725, 8.749, 9.713, 13.65, 13.174, 8.678]
+              },
+              {
+                "name": "adapter",
+                "median": 12.453,
+                "samples": [12.453, 12.309, 12.333, 12.153, 12.491, 13.152, 14.842, 12.429, 13.262]
+              }
+            ]
+          },
+          {
+            "fixture": "slot",
+            "consumers": 64,
+            "deliveries": 65536,
+            "measurements": [
+              {
+                "name": "kit",
+                "median": 36.005,
+                "samples": [34.405, 28.571, 27.859, 46.975, 42.222, 33.316, 36.005, 54.58, 55.509]
+              },
+              {
+                "name": "core",
+                "median": 18.826,
+                "samples": [12.121, 14.925, 19.65, 27.954, 28.187, 13.858, 13.386, 18.826, 28.044]
+              },
+              {
+                "name": "adapter",
+                "median": 28.855,
+                "samples": [25.871, 22.12, 23.199, 42.663, 42.578, 22.11, 35.583, 28.855, 43.816]
+              }
+            ]
+          },
+          {
+            "fixture": "account",
+            "consumers": 1,
+            "deliveries": 1024,
+            "measurements": [
+              {
+                "name": "kit",
+                "median": 69.019,
+                "samples": [83.408, 66.3, 74.933, 71.281, 69.019, 74.646, 61.472, 47.846, 45.978]
+              },
+              {
+                "name": "core",
+                "median": 19.129,
+                "samples": [22.375, 23.124, 22.954, 17.789, 23.749, 19.129, 15.434, 9.805, 13.678]
+              },
+              {
+                "name": "adapter",
+                "median": 25.855,
+                "samples": [26.842, 25.855, 19.672, 26.784, 26.396, 29.313, 12.063, 11.774, 15.232]
+              }
+            ]
+          },
+          {
+            "fixture": "account",
+            "consumers": 16,
+            "deliveries": 16384,
+            "measurements": [
+              {
+                "name": "kit",
+                "median": 67.114,
+                "samples": [46.142, 67.114, 74.97, 76.321, 52.696, 68.886, 61.235, 75.783, 58.247]
+              },
+              {
+                "name": "core",
+                "median": 24.102,
+                "samples": [16.113, 24.566, 25.204, 25.94, 24.859, 12.604, 24.102, 22.819, 13.942]
+              },
+              {
+                "name": "adapter",
+                "median": 29.813,
+                "samples": [18.688, 27.692, 29.813, 33.058, 32.216, 31.28, 29.971, 25.879, 28.66]
+              }
+            ]
+          },
+          {
+            "fixture": "account",
+            "consumers": 64,
+            "deliveries": 65536,
+            "measurements": [
+              {
+                "name": "kit",
+                "median": 95.301,
+                "samples": [99.552, 82.386, 96.784, 95.902, 85.415, 95.301, 95.783, 95.131, 80.578]
+              },
+              {
+                "name": "core",
+                "median": 31.447,
+                "samples": [29.9, 27.432, 29.838, 33.179, 21.068, 32.988, 31.447, 33.434, 33.85]
+              },
+              {
+                "name": "adapter",
+                "median": 48.415,
+                "samples": [41.067, 49.637, 48.775, 48.415, 44.951, 49.019, 49.761, 47.643, 47.773]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

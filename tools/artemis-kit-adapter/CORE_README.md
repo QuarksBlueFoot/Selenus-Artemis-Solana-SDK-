@@ -7,13 +7,14 @@ This private development package is the upstream-neutral boundary. It has no dec
 | Export | Responsibility |
 | --- | --- |
 | /text | Bounded canonical Base58, Base64, Base64url and hex with optional native acceleration for supported formats |
-| /binary | Compiled bounded binary layouts, dependent lengths, tagged unions, canonical collections, required sentinels and projected fields |
+| /binary | Compiled bounded binary layouts with integers through 256 bits and floats, dependent lengths, tagged unions, canonical collections, required sentinels and projected fields |
 | /address | Canonical 32-byte Base58 address/lifetime codec |
-| /legacy | Prepared legacy/V0 wire compiler, resolved lookup-table selection by wire cost |
+| /legacy | Prepared legacy/V0 wire compiler, lookup-table selection by wire cost and indexed packet inspection |
+| /transaction | Kit-shaped transaction objects: compile, measure, encode, decode, decompile and compress by wire cost, with results identical to Kit 8.6.0 and no Kit import |
 | /v1 | Prepared V1 wire compiler, strict resource migration, indexed inspection and feature-evidence policy |
 | /json | Lossless, bounded JSON codec |
 | /rpc | Structural single-request RPC transport and optional streaming Fetch host |
-| /realtime | Shared lossless subscription sessions, bounded consumer leases, explicit gap errors and a structural Kit subscriptions transport |
+| /realtime | Lossless subscription sessions, on-demand WebSocket pooling, heartbeat probes, a finalized account watch that resynchronizes after a gap, bounded consumer leases, explicit gap errors and a structural Kit subscriptions transport |
 
 Use individual subpaths to avoid loading unrelated components. Both CommonJS and ESM have matching declarations. The root exports the same primitives. The optional Kit adapter retains its own signer type peer; this core never imports it.
 

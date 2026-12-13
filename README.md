@@ -608,6 +608,29 @@ npm pack --dry-run ./build/artemis-kit-adapter
 
 The package remains private and unpublished. CommonJS and ESM entry points are generated from one implementation. The Kit 8.6 declarations are an optional peer; no legacy SDK is installed by this package. This does not remove the host application's native runtime requirements. See [adoption boundaries](docs/ADOPTION_BOUNDARIES.md) and [standalone adapter usage](tools/artemis-kit-adapter/README.md).
 
+### Artemis Core for Solana Kit (development)
+
+`@selenus/artemis-core` is a second staged package with no dependencies, no peers and no Kit imports in its declarations. It implements pieces a Kit application otherwise pulls from several `@solana/*` packages. The verification script runs them against the installed Kit 8.6.0 wherever Kit has a counterpart:
+
+| Entry point | What it does |
+| --- | --- |
+| `/transaction` | Compile, measure, encode, decode, decompile and compress Kit transaction message objects; same results as Kit for legacy, V0 and V1 |
+| `/legacy`, `/v1` | Prepared wire compilers, packet inspection and lookup-table selection by wire cost |
+| `/address`, `/text`, `/binary` | 32-byte Base58, bounded Base58/Base64/hex, and compiled binary layouts |
+| `/json`, `/rpc` | Lossless JSON and a structural RPC transport |
+| `/realtime` | Pooled WebSocket subscriptions with heartbeat, explicit gaps and a transport for Kit's subscriptions API |
+
+```ts
+import { compileArtemisKitTransaction, measureArtemisKitTransaction } from '@selenus/artemis-core/transaction';
+
+const { transactionBytes } = measureArtemisKitTransaction(message); // no sorting, no Base58
+const transaction = compileArtemisKitTransaction(message);          // the bytes Kit's compileTransaction returns
+```
+
+Measured on one desktop (Intel Core i9-13900K, Node 26.15.0, one run), compiling a legacy transfer took 1.85 µs against 157.9 µs for Kit 8.6.0, a V0 swap with three lookup tables 9.15 µs against 490.2 µs, and a twelve-instruction V1 batch 23.2 µs against 1178.8 µs, with 2.8 KB, 16 KB and 23 KB of heap allocated per call against 185 KB, 537 KB and 1.4 MB. JSON parsing was 3.5 to 7.5 times faster, Base58 3.9 to 38 times, and subscription delivery 1.9 to 4.2 times in the same environment. These are desktop Node figures with wide run-to-run variation on Kit's side, not phone or React Native results. Scope, method and raw samples are in [the benchmark notes](docs/PERFORMANCE_BENCHMARKS.md#recorded-javascript-results-against-solana-kit-860).
+
+It does not sign, derive keys, provide Kit's typed RPC methods or generate program clients, and it is not published. The full list of what is and is not covered is in [the adapter guide](tools/artemis-kit-adapter/README.md) and [the parity matrix](docs/PARITY_MATRIX.md#kit-transaction-object-mapping).
+
 ### Solana Kit on React Native (development)
 
 ```typescript
