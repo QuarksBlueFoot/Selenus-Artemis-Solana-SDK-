@@ -12,7 +12,10 @@
     "bench-text.cjs": "89341e8776c9b6e30beaed73b97878a446412e50",
     "bench-realtime.cjs": "74106ca8f1ff18372fcad817719d665c93a578de",
     "binary-core.js": "81a3f20700f0b9fb62ee1daf471f1b378269d201",
-    "bench-layout.cjs": "2a909dd1ff7f87968e27efca545620803d17def4"
+    "bench-layout.cjs": "2a909dd1ff7f87968e27efca545620803d17def4",
+    "keys-core.js": "6a11ea8c6d0da17ef900a0b061611a1cb5799aec",
+    "signers-core.js": "8f1941654530111104ed020771638ad9eeb1e954",
+    "bench-keys.cjs": "b2bcbfea2da38a6165eb2aa53682f2a0fa4c7eb2"
   },
   "cpu": "13th Gen Intel(R) Core(TM) i9-13900K",
   "platform": "win32",
@@ -23,7 +26,8 @@
     "Transaction allocation is V8 total_allocated_bytes per call. It excludes array-buffer backing stores above 64 bytes and is absent on Node 22.",
     "Kit's default subscriptions client uses the ws package; the Artemis paths use the runtime's built-in WebSocket against the same loopback server.",
     "The subscription, JSON and Base58 runs were taken at commit 5e9cb38; their source blobs are unchanged.",
-    "The layout runs were taken later on the same machine, with memory free, against Kit 8.6.0 installed from the registry into a separate directory. Kit's rows are the codec compositions written in bench-layout.cjs, not a generated program client."
+    "The layout runs were taken later on the same machine, with memory free, against Kit 8.6.0 installed from the registry into a separate directory. Kit's rows are the codec compositions written in bench-layout.cjs, not a generated program client.",
+    "The key runs were taken later on the same machine with nothing else running, against Kit 8.6.0 installed from the registry into a separate directory. Kit's rows call the platform's native Ed25519 through WebCrypto, awaited one at a time."
   ],
   "runs": [
     {
@@ -985,6 +989,152 @@
                 "median": 108.77,
                 "iterations": 223,
                 "samples": [78.657, 79.851, 140.269, 138.282, 239.043, 102.493, 106.926, 119.452, 120.661, 117.33, 81.382, 108.77, 102.342, 108.417, 133.774]
+              }
+            ]
+          }
+        ]
+      },
+      "keys": {
+        "unit": "microseconds per call",
+        "rounds": 15,
+        "results": [
+          {
+            "operation": "key pair from a 32-byte seed",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 59.069,
+                "awaited": false,
+                "iterations": 390,
+                "samples": [59.995, 61.203, 61.347, 58.076, 58.466, 59.069, 60.73, 59.604, 60.401, 58.241, 57.973, 58.73, 57.812, 58.37, 59.375]
+              },
+              {
+                "name": "kit",
+                "median": 607.05,
+                "awaited": true,
+                "iterations": 50,
+                "samples": [611.974, 607.05, 599.138, 631.998, 605.098, 593.32, 665.908, 631.41, 606.88, 613.372, 592.658, 581.82, 620.596, 612.948, 586.252]
+              }
+            ]
+          },
+          {
+            "operation": "signer from a 64-byte secret key",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 58.422,
+                "awaited": false,
+                "iterations": 421,
+                "samples": [58.422, 59.962, 61.127, 63.674, 60.129, 57.705, 58.9, 57.567, 57.895, 57.624, 62.228, 58.876, 58.416, 58.417, 58.112]
+              },
+              {
+                "name": "kit",
+                "median": 539.066,
+                "awaited": true,
+                "iterations": 50,
+                "samples": [536.866, 520.146, 539.066, 499.568, 727.844, 569.426, 569.982, 524.588, 555.048, 541.152, 589.84, 489.014, 494.306, 496.156, 587.25]
+              }
+            ]
+          },
+          {
+            "operation": "sign 200 bytes",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 62.734,
+                "awaited": false,
+                "iterations": 398,
+                "samples": [66.057, 65.092, 72.543, 62.515, 62.734, 66.564, 61.557, 62.662, 62.294, 64.926, 63.907, 62.689, 62.863, 61.818, 61.195]
+              },
+              {
+                "name": "kit",
+                "median": 42.413,
+                "awaited": true,
+                "iterations": 599,
+                "samples": [42.413, 45.102, 62.112, 40.143, 43.045, 42.2, 42.146, 40.692, 43.907, 40.667, 43.273, 42.947, 41.524, 44.727, 40.195]
+              }
+            ]
+          },
+          {
+            "operation": "sign 1200 bytes",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 76.52,
+                "awaited": false,
+                "iterations": 319,
+                "samples": [79.876, 76.043, 76.52, 77.703, 77.033, 77.312, 75.85, 75.571, 75.724, 77.076, 77.232, 75.243, 75.725, 75.211, 76.972]
+              },
+              {
+                "name": "kit",
+                "median": 45.514,
+                "awaited": true,
+                "iterations": 549,
+                "samples": [45.0, 45.056, 51.896, 48.856, 45.654, 44.127, 45.963, 43.951, 49.028, 44.48, 46.494, 44.017, 45.143, 47.412, 45.514]
+              }
+            ]
+          },
+          {
+            "operation": "verify 200 bytes",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 206.459,
+                "awaited": false,
+                "iterations": 119,
+                "samples": [209.413, 236.689, 213.781, 206.43, 204.016, 213.031, 206.961, 214.286, 201.538, 204.888, 207.801, 205.098, 206.459, 206.158, 206.266]
+              },
+              {
+                "name": "kit",
+                "median": 110.887,
+                "awaited": true,
+                "iterations": 216,
+                "samples": [114.535, 112.671, 114.339, 106.892, 114.088, 105.82, 120.074, 106.448, 110.887, 110.903, 106.43, 113.895, 103.783, 105.585, 102.311]
+              }
+            ]
+          },
+          {
+            "operation": "find an associated token address",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 30.51,
+                "awaited": false,
+                "iterations": 779,
+                "samples": [31.3, 31.411, 30.309, 30.357, 31.997, 30.244, 31.053, 30.51, 30.865, 30.447, 30.447, 30.525, 30.358, 30.305, 30.975]
+              },
+              {
+                "name": "kit",
+                "median": 406.621,
+                "awaited": true,
+                "iterations": 62,
+                "samples": [416.832, 394.135, 418.131, 417.552, 482.869, 432.231, 375.839, 394.281, 417.656, 394.65, 406.621, 386.337, 401.856, 389.816, 407.798]
+              }
+            ]
+          },
+          {
+            "operation": "compile and sign a transfer message",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 64.402,
+                "awaited": false,
+                "iterations": 378,
+                "samples": [83.034, 64.885, 65.284, 65.106, 65.374, 65.797, 63.212, 63.042, 63.297, 66.419, 64.088, 64.115, 64.402, 63.496, 63.372]
+              },
+              {
+                "name": "artemis-signers",
+                "median": 67.704,
+                "awaited": true,
+                "iterations": 372,
+                "samples": [66.555, 68.184, 66.076, 72.25, 69.143, 69.714, 68.794, 67.441, 64.81, 65.325, 72.402, 68.355, 64.915, 67.704, 65.061]
+              },
+              {
+                "name": "kit",
+                "median": 209.145,
+                "awaited": true,
+                "iterations": 114,
+                "samples": [214.492, 214.917, 214.786, 219.564, 205.905, 199.818, 207.332, 204.129, 202.891, 209.707, 202.552, 188.11, 209.145, 223.248, 234.867]
               }
             ]
           }
@@ -2004,6 +2154,152 @@
                 "allocatedBytes": 126308,
                 "iterations": 286,
                 "samples": [54.09, 65.555, 113.871, 92.878, 99.116, 117.827, 104.153, 133.519, 63.428, 80.386, 80.207, 100.219, 66.349, 51.423, 51.449]
+              }
+            ]
+          }
+        ]
+      },
+      "keys": {
+        "unit": "microseconds per call",
+        "rounds": 15,
+        "results": [
+          {
+            "operation": "key pair from a 32-byte seed",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 57.645,
+                "awaited": false,
+                "iterations": 392,
+                "samples": [58.315, 57.99, 63.306, 55.729, 55.569, 64.933, 57.42, 58.981, 57.907, 57.236, 55.854, 55.533, 57.645, 59.711, 56.798]
+              },
+              {
+                "name": "kit",
+                "median": 67.85,
+                "awaited": true,
+                "iterations": 362,
+                "samples": [67.44, 70.144, 65.989, 65.846, 65.589, 70.607, 62.309, 70.443, 62.528, 65.096, 67.884, 78.497, 69.843, 77.025, 67.85]
+              }
+            ]
+          },
+          {
+            "operation": "signer from a 64-byte secret key",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 56.333,
+                "awaited": false,
+                "iterations": 437,
+                "samples": [55.744, 56.018, 56.581, 56.333, 56.33, 55.667, 56.326, 58.936, 56.643, 55.316, 61.234, 56.416, 55.768, 60.109, 58.228]
+              },
+              {
+                "name": "kit",
+                "median": 185.651,
+                "awaited": true,
+                "iterations": 134,
+                "samples": [184.293, 183.427, 183.131, 186.774, 191.618, 197.523, 184.354, 192.96, 184.595, 185.651, 182.456, 186.055, 185.414, 205.497, 195.125]
+              }
+            ]
+          },
+          {
+            "operation": "sign 200 bytes",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 60.469,
+                "awaited": false,
+                "iterations": 416,
+                "samples": [59.983, 60.191, 60.245, 78.285, 66.169, 60.617, 58.989, 61.731, 68.296, 60.517, 59.952, 60.469, 60.915, 59.585, 60.24]
+              },
+              {
+                "name": "kit",
+                "median": 39.214,
+                "awaited": true,
+                "iterations": 649,
+                "samples": [37.942, 38.578, 38.546, 37.484, 41.341, 57.131, 39.178, 39.392, 48.865, 48.027, 39.302, 39.686, 39.214, 38.429, 38.307]
+              }
+            ]
+          },
+          {
+            "operation": "sign 1200 bytes",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 75.41,
+                "awaited": false,
+                "iterations": 333,
+                "samples": [73.652, 77.807, 86.998, 74.492, 73.936, 76.639, 75.449, 77.386, 75.41, 75.159, 77.316, 75.357, 75.79, 74.371, 74.76]
+              },
+              {
+                "name": "kit",
+                "median": 40.184,
+                "awaited": true,
+                "iterations": 479,
+                "samples": [40.184, 39.046, 40.932, 39.37, 42.465, 39.89, 39.239, 41.585, 41.459, 40.517, 40.277, 39.772, 41.175, 40.174, 40.146]
+              }
+            ]
+          },
+          {
+            "operation": "verify 200 bytes",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 202.023,
+                "awaited": false,
+                "iterations": 125,
+                "samples": [199.886, 212.448, 196.526, 202.023, 200.02, 201.402, 210.881, 208.413, 198.074, 202.258, 203.917, 221.039, 204.584, 196.749, 201.56]
+              },
+              {
+                "name": "kit",
+                "median": 90.288,
+                "awaited": true,
+                "iterations": 279,
+                "samples": [87.151, 90.422, 90.061, 90.581, 89.313, 87.09, 92.942, 93.131, 92.442, 87.745, 90.288, 89.14, 91.831, 91.126, 89.49]
+              }
+            ]
+          },
+          {
+            "operation": "find an associated token address",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 30.563,
+                "awaited": false,
+                "iterations": 808,
+                "samples": [30.806, 30.245, 30.361, 30.729, 30.458, 30.406, 30.907, 30.512, 30.657, 32.132, 30.157, 30.943, 30.511, 30.563, 30.799]
+              },
+              {
+                "name": "kit",
+                "median": 216.359,
+                "awaited": true,
+                "iterations": 116,
+                "samples": [211.986, 220.235, 224.918, 219.84, 222.328, 211.413, 216.359, 204.958, 206.706, 229.685, 222.32, 202.532, 207.804, 222.882, 208.769]
+              }
+            ]
+          },
+          {
+            "operation": "compile and sign a transfer message",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 62.941,
+                "awaited": false,
+                "iterations": 406,
+                "samples": [61.887, 63.42, 61.886, 63.923, 63.181, 62.53, 62.546, 62.941, 64.531, 62.786, 62.953, 68.639, 62.804, 61.884, 67.454]
+              },
+              {
+                "name": "artemis-signers",
+                "median": 64.627,
+                "awaited": true,
+                "iterations": 383,
+                "samples": [62.237, 62.264, 64.692, 68.846, 69.18, 62.54, 65.706, 68.667, 65.287, 64.201, 63.374, 64.078, 63.332, 64.627, 66.284]
+              },
+              {
+                "name": "kit",
+                "median": 141.235,
+                "awaited": true,
+                "iterations": 186,
+                "samples": [132.879, 130.184, 155.023, 151.851, 144.969, 141.235, 169.44, 147.675, 145.168, 140.558, 134.765, 136.548, 131.576, 135.318, 149.322]
               }
             ]
           }

@@ -316,6 +316,102 @@ Read these with their limits. It is one machine and one run per Node version, ta
 ARTEMIS_BENCHMARK=1 bash tools/artemis-kit-adapter/verify.sh
 ```
 
+## Keys, signatures and derived addresses
+
+The /keys entry point holds what Kit takes from `@solana/keys` and the derivation half of `@solana/addresses`: SHA-256, SHA-512, Ed25519 key pairs, signing and verification, program-derived addresses and Base58 signature text. Kit reaches all of these through `crypto.subtle`, so every one of its calls is asynchronous and needs a runtime with WebCrypto Ed25519 and SHA-256, or a polyfill. This code calls no host cryptography. Every function returns at once, and the same source runs on Node, in a browser and on Hermes.
+
+| Kit 8.6.0 | Artemis | Result |
+| --- | --- | --- |
+| `createKeyPairFromPrivateKeyBytes`, `createKeyPairFromBytes` | `createArtemisKeyPair(bytes)` | Same public key and address. The 64-byte form is refused unless its public half is the one the seed produces |
+| `generateKeyPair` | `generateArtemisKeyPair()` | Seed from `crypto.getRandomValues`, or from a function you pass; no weaker fallback |
+| `signBytes` | `keyPair.sign(message)` | Byte-identical signatures (Ed25519 is deterministic) |
+| `verifySignature` | `verifyArtemisSignature(key, signature, message)` | The validator's strict rule, described below |
+| `getProgramDerivedAddress` | `findArtemisProgramAddress({ programAddress, seeds })` | Same address and bump |
+| `createProgramDerivedAddress`, `createAddressWithSeed` | `createArtemisProgramAddress`, `createArtemisAddressWithSeed` | Same address |
+| `isOffCurveAddress` | `isArtemisOnCurve` (negated) | Same on every address a hash can produce; see below |
+| `getBase58Decoder().decode(signatureBytes)` | `encodeArtemisSignature`, `decodeArtemisSignature` | Same text; decoding accepts only the canonical form |
+
+```ts
+import { createArtemisKeyPair, findArtemisProgramAddress, verifyArtemisSignature } from '@selenus/artemis-core/keys';
+import { decodeArtemisAddress } from '@selenus/artemis-core/address';
+
+const keyPair = createArtemisKeyPair(seed);                 // 32-byte seed or 64-byte secret key
+const signature = keyPair.sign(messageBytes);               // Uint8Array(64), no await
+verifyArtemisSignature(keyPair.address, signature, messageBytes);   // true
+
+const [associated, bump] = findArtemisProgramAddress({
+    programAddress: 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
+    seeds: [owner, 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', mint].map(decodeArtemisAddress)
+});
+```
+
+A key pair keeps its secret inside a closure. `publicKey` returns a copy, `secretKey()` works only when the pair was created with `{ extractable: true }`, and `destroy()` zeroes what the pair holds. Signing clears the shared scratch it used.
+
+Verification follows the rule validators apply to transaction signatures (strict verification in the curve25519-dalek family): S must be below the group order, neither the public key nor R may be a small-order point, and R must equal, byte for byte, the encoding of S·B − k·A. WebCrypto implementations differ on these edge cases; Kit adds its own small-order check in front of the platform. The test suite runs the twelve published edge cases of ed25519-speccheck and expects the strict row exactly: only case 3 is accepted.
+
+The curve test behind derived addresses is also the validator's. A compressed point is on the curve when its y coordinate, taken modulo the prime, has a matching x; the sign bit is not checked against x = 0. Kit instead reports the two encodings with x = 0 and the sign bit set as off the curve. No SHA-256 output will ever be one of them in practice, so derived addresses agree, and the pinned script asserts both the agreement on generated addresses and the difference on that encoding.
+
+A string seed is UTF-8, as in Kit, with one difference: a lone surrogate is refused, where `TextEncoder` would substitute U+FFFD and derive an address for different text. An address is a seed only as its 32 bytes; as text it is longer than a seed may be and is refused.
+
+Field arithmetic uses fifteen 17-bit limbs held in doubles and scalar arithmetic thirteen 21-bit limbs, so signing and derivation involve no bigint. The fixed-base multiplication reads its table through masks, never by a secret index, and takes the same steps for every scalar. That is care, not a guarantee: JavaScript engines make no constant-time promise, and this code has had no independent audit. Keep user funds behind a wallet, Seed Vault or a hardware signer; use these keys for servers, tests, session keys and verification.
+
+Not covered: off-chain message signing, key grinding, writing key files, WebCrypto `CryptoKey` interop, and Kit's error codes.
+
+Evidence: `keys.contract.cjs` compares hashes with Node's at every length across the block boundaries, runs the RFC 8032 vectors, compares 1,200 generated keys and signatures with Node's Ed25519, checks the curve test against a bigint reference on generated and special encodings, compares 1,500 derivations with an independent one, and loads the source with its internals visible to test field products at their stated bound (limbs of ±2^20) and scalar reduction at every boundary of the group order against bigint. The pinned script compares keys, signatures, derived addresses and signature text with Kit 8.6.0. A seeded-fault check outside the repository changed the source in 60 places; the tests failed for 59 of them. The one that passed compares 31 of the 32 bytes of R; it changes no reachable outcome, because R is hashed into the challenge and a changed R gives a different point.
+
+## Signers and transaction signing
+
+The /signers entry point produces and consumes Kit's signer shapes without Kit.
+
+| Kit 8.6.0 | Artemis |
+| --- | --- |
+| `createKeyPairSignerFromBytes`, `createKeyPairSignerFromPrivateKeyBytes`, `createSignerFromKeyPair` | `createArtemisKeyPairSigner(bytesOrKeyPair)` |
+| `generateKeyPairSigner`, `createNoopSigner` | `generateArtemisKeyPairSigner`, `createArtemisNoopSigner` |
+| `signTransaction`, `partiallySignTransaction` | `signArtemisKitTransaction`, `partiallySignArtemisKitTransaction` (synchronous) |
+| `signTransactionMessageWithSigners`, `partiallySignTransactionMessageWithSigners` | `signArtemisKitTransactionMessage`, `partiallySignArtemisKitTransactionMessage` |
+| `signAndSendTransactionMessageWithSigners` | `signAndSendArtemisKitTransactionMessage` |
+| `getSignatureFromTransaction`, `isFullySignedTransaction` | `getArtemisKitTransactionSignature`, `isArtemisKitTransactionFullySigned` |
+| none | `verifyArtemisKitTransaction` |
+
+```ts
+import { createArtemisKeyPairSigner, signArtemisKitTransactionMessage, verifyArtemisKitTransaction } from '@selenus/artemis-core/signers';
+import { encodeArtemisKitTransaction } from '@selenus/artemis-core/transaction';
+
+const payer = createArtemisKeyPairSigner(seed);
+const transaction = await signArtemisKitTransactionMessage({
+    version: 0,
+    feePayer: payer,
+    lifetimeConstraint: { blockhash, lastValidBlockHeight },
+    instructions: [{ programAddress, accounts: [{ address: payer.address, role: 3, signer: payer }], data }]
+});
+verifyArtemisKitTransaction(transaction).valid;             // every signature checked against the message
+const wire = encodeArtemisKitTransaction(transaction);      // ready for sendTransaction
+```
+
+Signers are found where Kit finds them: the fee payer when it is a signer, and the `signer` of each account. A signer that can only modify runs first, one at a time; partial signers then sign in parallel; a sending signer receives the result. Two different signer objects for one address are a conflict unless they are interchangeable by Kit's own test. The pinned script runs the same messages, including modifying and sending signers and the refusals, through Kit and through these functions and compares the outcomes.
+
+The shapes are structural, so they cross over in both directions. An Artemis signer satisfies Kit's `MessagePartialSigner` and `TransactionPartialSigner` once Kit's brands are named (`createArtemisKeyPairSigner<Address, SignatureBytes>(seed)`), and Kit's `signTransactionMessageWithSigners` produces the same bytes with it. A Kit `KeyPairSigner`, or a wallet signer, inside a message works with the functions here. A key held elsewhere only needs `{ address, sign(bytes) }`.
+
+`verifyArtemisKitTransaction` reads the signer addresses from the message bytes, in order, and checks each signature against the address in its slot. The labels of the signature map are not trusted: a valid signature by another key, under its own name or a signer's, is reported as invalid.
+
+With `ARTEMIS_DEVNET_LIVE=1` the pinned script signs a transfer with a key generated for that run and asks a devnet node to simulate it with signature verification on. On December 13, 2026 the node (4.5.0) answered `InvalidAccountForFee` for the signed transaction, which is the answer for a good signature from an unfunded payer, and `SignatureFailure` for the same bytes with one bit of the signature changed. The faucet RPC was closed on devnet that day, so no funded transaction was landed.
+
+### Key benchmark against Kit
+
+bench-keys.cjs asserts that both sides produce the same keys, signatures, addresses and signed transaction bytes, then times them. Kit's calls are awaited one at a time. One run per Node version on an Intel Core i9-13900K (Windows 11), microseconds per call, medians of 15 samples, Artemis / Kit 8.6.0:
+
+| Operation | Node 26.15.0 | Node 22.16.0 |
+| --- | ---: | ---: |
+| Key pair from a 32-byte seed | 57.6 / 67.9 | 59.1 / 607 |
+| Signer from a 64-byte secret key | 56.3 / 186 | 58.4 / 539 |
+| Sign 200 bytes | 60.5 / 39.2 | 62.7 / 42.4 |
+| Sign 1,200 bytes | 75.4 / 40.2 | 76.5 / 45.5 |
+| Verify 200 bytes | 202 / 90.3 | 206 / 111 |
+| Find an associated token address | 30.6 / 216 | 30.5 / 407 |
+| Compile and sign a transfer message | 62.9 / 141 | 64.4 / 209 |
+
+Kit signs and verifies through the platform's native Ed25519, and for a single signature or verification that is faster than this JavaScript: about 1.5 to 1.9 times for signing and 1.9 to 2.2 times for verification here. Artemis is ahead where Kit's cost is the route to the primitive instead of the primitive: importing a key (several WebCrypto calls per key in Kit), deriving an address (one awaited digest and a bigint curve test per bump) and signing a transaction message (Kit compiles the message first, and compiling dominates). Key import shows how much this depends on the runtime: Kit's took 607 µs on Node 22 and 67.9 µs on Node 26. Where WebCrypto Ed25519 is missing, as on Hermes, Kit needs a polyfill and none of Kit's figures apply; that configuration was not measured. One machine, one run per Node version; [raw samples](bench-kit-results.json).
+
 ## Upstream-neutral Artemis Core package
 
 Stage a separate private @selenus/artemis-core package with no runtime, optional or peer dependencies and no upstream SDK imports in its declarations:
@@ -325,7 +421,7 @@ node tools/artemis-kit-adapter/stage.cjs --core
 npm pack --dry-run ./build/artemis-core
 ```
 
-Both packages use identical implementations for the address, legacy, transaction, V1, RPC, JSON and realtime subpaths. The standalone RPC transport exposes a neutral createArtemisRpcTransport spelling and returns a structural generic interface matching the Kit transport shape, without importing its types. The existing adapter retains its optional Kit peer for signer types and backward-compatible RPC spelling. The core omits the Kit signer adapter; cryptographic signing, subscriptions and upstream API mapping are separate capabilities, not implied by the package name.
+Both packages use identical implementations for the address, keys, legacy, transaction, signers, V1, RPC, JSON and realtime subpaths. The standalone RPC transport exposes a neutral createArtemisRpcTransport spelling and returns a structural generic interface matching the Kit transport shape, without importing its types. The existing adapter retains its optional Kit peer for signer types and backward-compatible RPC spelling. The core omits the Kit signer adapter for the native bridge. Its own keys and signers are the /keys and /signers entry points described above.
 
 The verification script stages both packages, checks their source equality, CJS/ESM exports and declaration boundaries, installs core into an empty offline consumer and type-checks it separately. The upstream type fixture remains isolated from this consumer. No publication or reduction to Kit's installed graph is implied: replacing Kit's implementation and requalifying its public exports is a separate step.
 

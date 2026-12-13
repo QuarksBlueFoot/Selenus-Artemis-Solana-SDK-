@@ -9,8 +9,10 @@ This private development package is the upstream-neutral boundary. It has no dec
 | /text | Bounded canonical Base58, Base64, Base64url and hex with optional native acceleration for supported formats |
 | /binary | Compiled bounded binary layouts: integers through 256 bits, floats and addresses; selectable length prefixes, dependent lengths and remainder fields; four option forms, including the fixed slots token accounts keep authorities in; tagged unions, enums, tuples, constants and padding; canonical collections, required sentinels, projected fields and a discriminator check that does not decode |
 | /address | Canonical 32-byte Base58 address/lifetime codec |
+| /keys | SHA-256, SHA-512, Ed25519 key pairs, signing and the validator's strict verification, program-derived addresses and Base58 signature text, all synchronous, with no WebCrypto and no bigint arithmetic |
 | /legacy | Prepared legacy/V0 wire compiler, lookup-table selection by wire cost and indexed packet inspection |
 | /transaction | Kit-shaped transaction objects: compile, measure, encode, decode, decompile and compress by wire cost, with results identical to Kit 8.6.0 and no Kit import |
+| /signers | Kit-shaped key pair and no-op signers, synchronous signing of compiled transactions, signing of a transaction message by the signers it carries, and verification of every signature against the message bytes |
 | /v1 | Prepared V1 wire compiler, strict resource migration, indexed inspection and feature-evidence policy |
 | /json | Lossless, bounded JSON codec |
 | /rpc | Structural single-request RPC transport and optional streaming Fetch host |
@@ -30,7 +32,7 @@ const plan = prepareArtemisV1WithBudget({ feePayer: decodeArtemisAddress(walletA
 const unsigned = plan.materialize(decodeArtemisAddress(blockhash), measuredConfig);
 ```
 
-The example expects raw normalized instruction account/program keys and appropriate measured resource limits. Wire preparation produces fresh unsigned bytes; it does not verify signatures, account state, table/lifetime validity or on-chain delivery. Use a trusted host and re-sign after changing a message. Fetch environments must support streaming Fetch and text encoders. The standalone runtime does not automatically replay requests.
+The example expects raw normalized instruction account/program keys and appropriate measured resource limits. Wire preparation produces fresh unsigned bytes; it does not verify signatures, account state, table/lifetime validity or on-chain delivery. Use a trusted host and re-sign after changing a message. The key and signing code is JavaScript: it takes care over secret-dependent memory access but cannot promise constant time, and it has had no independent audit. Fetch environments must support streaming Fetch and text encoders. The standalone runtime does not automatically replay requests.
 
 This is an unpublished component set, not a drop-in replacement for all Kit exports, the complete generic codec API, wallet APIs or the complete upstream subscription API. Pinned fixture, isolated oracle, and package-isolation evidence does not substitute for upstream API, validator and device qualification. See the repository's adapter guide and parity matrix.
 
