@@ -1,9 +1,9 @@
 package com.selenus.artemis.vtx
 
 import com.selenus.artemis.rpc.RpcApi
+import com.selenus.artemis.runtime.Base58
 import com.selenus.artemis.runtime.Pubkey
 import com.selenus.artemis.runtime.Signer
-import com.selenus.artemis.tx.AccountMeta
 import com.selenus.artemis.tx.Instruction
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -18,7 +18,7 @@ import kotlinx.serialization.json.JsonNull
  * - SIZE_AND_COMPUTE: uses simulateTransaction(replaceRecentBlockhash=true) to also minimize compute units.
  *
  * Note:
- * - Compute simulation requires an RpcApi and does a small number of RPC calls.
+ * - Search considers up to four tables. Simulation makes one RPC call per subset.
  */
 object AltOptimizer {
 
@@ -86,79 +86,91 @@ object AltOptimizer {
     maxTablesToTry: Int,
     topCandidates: Int
   ): Result {
-    val allMetas: List<AccountMeta> = instructions.flatMap { it.accounts }
-    val programIds = instructions.map { it.programId }.toSet()
-    val exclude = mutableSetOf<Pubkey>()
-    exclude.add(feePayerKey)
-    exclude.addAll(programIds)
+    require(maxTablesToTry >= 0 && topCandidates >= 0) { "Lookup table limits must be nonnegative" }
+    val signer = DummySigner(feePayerKey)
+    val base = V0MessageCompiler.compile(signer, recentBlockhash, instructions).message
+    require(Base58.decode(recentBlockhash).size == 32) { "Invalid recent blockhash" }
+    val eligible = linkedMapOf<Pubkey, Int>()
+    val excluded = base.staticAccountKeys.take(base.header.numRequiredSignatures).toMutableSet()
+    instructions.mapTo(excluded) { it.programId }
+    for (key in base.staticAccountKeys) {
+      if (key !in excluded) eligible[key] = eligible.size
+    }
 
-    // Coverage score: how many required metas appear in a LUT
-    val required = allMetas.map { it.pubkey }.toSet()
-
-    val ranked = candidates
-      .map { t -> t to t.addresses.count { required.contains(it) } }
-      .sortedByDescending { it.second }
+    data class Candidate(val table: AddressLookupTableAccount, val covered: Set<Int>)
+    val ranked = candidates.map { table ->
+      val covered = table.addresses.asSequence().take(256).mapNotNull { eligible[it] }.toSet()
+      Candidate(table, covered)
+    }.filter { it.covered.isNotEmpty() }
+      .sortedByDescending { it.covered.size }
       .take(topCandidates)
-      .map { it.first }
 
-    suspend fun eval(subset: List<AddressLookupTableAccount>): Result {
-      val compiled = V0MessageCompiler.compile(DummySigner(feePayerKey), recentBlockhash, instructions, subset)
-      val msgSize = compiled.message.serialize().size
-      val plan = AltPlanner.plan(allMetas, subset, exclude)
-      val loadedCount = plan.loadedWritable.size + plan.loadedReadonly.size
-
+    suspend fun evaluate(subset: List<AddressLookupTableAccount>, message: MessageV0): Result {
+      val loaded = message.addressTableLookups.sumOf { it.writableIndexes.size + it.readonlyIndexes.size }
       val units = if (mode == Mode.SIZE_AND_COMPUTE && rpc != null) {
-        // Simulation uses replaceRecentBlockhash, so a dummy blockhash works.
-        val vt = VersionedTransaction(
-          signatures = mutableListOf(ByteArray(64)), // dummy sig
-          message = compiled.message
-        )
-        val b64 = vt.toBase64()
-        val sim = rpc.simulateTransaction(base64Tx = b64, sigVerify = false, replaceRecentBlockhash = true)
+        val tx = WireTransaction.unsigned(message)
+        val sim = rpc.simulateTransaction(base64Tx = tx.toBase64(), sigVerify = false, replaceRecentBlockhash = true)
         val value = sim["value"]?.jsonObject
         val err = value?.get("err")
         val consumed = value?.get("unitsConsumed")?.jsonPrimitive?.longOrNull
-        if (value != null && (err == null || err is kotlinx.serialization.json.JsonNull) && consumed != null) consumed else Long.MAX_VALUE
+        if ((err == null || err == JsonNull) && consumed != null) consumed else Long.MAX_VALUE
       } else -1L
-
-      return Result(subset, msgSize, loadedCount, units)
+      return Result(subset, message.serializedSize, loaded, units)
     }
 
-    var best = eval(emptyList())
+    var best = evaluate(emptyList(), base)
+    val limit = minOf(4, maxTablesToTry, ranked.size)
+    if (limit == 0) return best
 
-    fun better(a: Result, b: Result): Boolean {
-      return if (mode == Mode.SIZE) {
-        a.messageSizeBytes < b.messageSizeBytes ||
-          (a.messageSizeBytes == b.messageSizeBytes && a.loadedAddressCount > b.loadedAddressCount)
-      } else {
-        // SIZE_AND_COMPUTE: primary units, then size
-        a.unitsConsumed < b.unitsConsumed ||
-          (a.unitsConsumed == b.unitsConsumed && a.messageSizeBytes < b.messageSizeBytes)
+    // With one-byte counts, each distinct loaded key saves 31 bytes and
+    // each table costs 34. A table adding fewer than two keys cannot help.
+    if (mode == Mode.SIZE && base.staticAccountKeys.size < 128) {
+      val baseSize = base.serializedSize
+      val masks = ranked.map { candidate ->
+        val words = LongArray(2)
+        for (i in candidate.covered) words[i / 64] = words[i / 64] or (1L shl (i % 64))
+        words
+      }
+      val chosen = IntArray(limit)
+      fun search(start: Int, depth: Int, lo: Long, hi: Long, loaded: Int) {
+        for (i in start until ranked.size) {
+          val mask = masks[i]
+          val added = (mask[0] and lo.inv()).countOneBits() + (mask[1] and hi.inv()).countOneBits()
+          if (added < 2) continue
+          chosen[depth] = i
+          val count = loaded + added
+          val size = baseSize + 34 * (depth + 1) - 31 * count
+          if (size < best.messageSizeBytes || (size == best.messageSizeBytes && count > best.loadedAddressCount)) {
+            best = Result(List(depth + 1) { ranked[chosen[it]].table }, size, count, -1L)
+          }
+          if (depth + 1 < limit) search(i + 1, depth + 1, lo or mask[0], hi or mask[1], count)
+        }
+      }
+      search(0, 0, 0L, 0L, 0)
+      return best
+    }
+
+    // Simulation and multi-byte vector lengths depend on the actual layout.
+    val chosen = ArrayList<AddressLookupTableAccount>(limit)
+    suspend fun search(start: Int, remaining: Int) {
+      for (i in start..ranked.size - remaining) {
+        chosen.add(ranked[i].table)
+        if (remaining > 1) {
+          search(i + 1, remaining - 1)
+        } else {
+          val message = V0MessageCompiler.compile(signer, recentBlockhash, instructions, chosen).message
+          val result = evaluate(chosen.toList(), message)
+          if (result.unitsConsumed < best.unitsConsumed ||
+            (result.unitsConsumed == best.unitsConsumed && (result.messageSizeBytes < best.messageSizeBytes ||
+              (result.messageSizeBytes == best.messageSizeBytes && mode == Mode.SIZE &&
+                result.loadedAddressCount > best.loadedAddressCount)))) {
+            best = result
+          }
+        }
+        chosen.removeAt(chosen.lastIndex)
       }
     }
-
-    suspend fun consider(sub: List<AddressLookupTableAccount>) {
-      val r = eval(sub)
-      if (better(r, best)) best = r
-    }
-
-    val n = ranked.size
-    consider(emptyList())
-    for (i in 0 until n) consider(listOf(ranked[i]))
-    if (maxTablesToTry >= 2) {
-      for (i in 0 until n) for (j in i + 1 until n) consider(listOf(ranked[i], ranked[j]))
-    }
-    if (maxTablesToTry >= 3) {
-      for (i in 0 until n) for (j in i + 1 until n) for (k in j + 1 until n) consider(listOf(ranked[i], ranked[j], ranked[k]))
-    }
-    if (maxTablesToTry >= 4) {
-      for (i in 0 until n)
-        for (j in i + 1 until n)
-          for (k in j + 1 until n)
-            for (l in k + 1 until n)
-              consider(listOf(ranked[i], ranked[j], ranked[k], ranked[l]))
-    }
-
+    for (size in 1..limit) search(0, size)
     return best
   }
 }
