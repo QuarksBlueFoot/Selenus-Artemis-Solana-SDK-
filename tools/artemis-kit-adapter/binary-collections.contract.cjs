@@ -147,7 +147,9 @@ test("staging is allocated only for visited sentinel layouts",()=>{
     const vm=require("node:vm"),fs=require("node:fs");
     const source=fs.readFileSync(require.resolve("./binary-core.js"),"utf8");
     const result=allocationContract(Bytes=>{
-        const sandbox={module:{exports:{}},Uint8Array:Bytes,DataView,Map,Set,ArrayBuffer};
+        // The layout engine builds on the address surface and on nothing else.
+        const sibling=name=>{assert.equal(name,"./address-core.js");return require(name);};
+        const sandbox={module:{exports:{}},require:sibling,Uint8Array:Bytes,DataView,Map,Set,ArrayBuffer};
         vm.runInNewContext(source,sandbox);return sandbox.module.exports;
     });
     assert.deepEqual(result,{inactiveStagingAllocations:0,activeStagingAllocations:1,ownedEncodingAllocations:1});

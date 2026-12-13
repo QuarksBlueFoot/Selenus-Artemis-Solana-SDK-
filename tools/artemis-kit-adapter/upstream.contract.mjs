@@ -609,6 +609,256 @@ test('wide integers and floats match Kit at every offset in a mixed record', () 
     }
 });
 
+import { fixCodecSize, getAddressCodec, getArrayCodec, getBooleanCodec, getBytesCodec, getConstantCodec, getDiscriminatedUnionCodec,
+    getI16Codec, getI64Codec, getLiteralUnionCodec, getNullableCodec, getShortU16Codec, getTupleCodec, getU8Codec,
+    getU16Codec, getU64Codec, getUnitCodec, getUtf8Codec, padRightCodec } from '@solana/kit';
+
+test('composed layouts match the equivalent Kit codec compositions byte for byte', () => {
+    let state = 8600;
+    const next = () => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 4294967296;
+    const int = n => Math.floor(next() * n), pick = list => list[int(list.length)];
+    const word = () => BigInt(Math.floor(next() * 4294967296));
+    const widths = { u8: getU8Codec, u16: getU16Codec, u32: getU32Codec, u64: getU64Codec, shortU16: getShortU16Codec };
+    const prefixes = Object.keys(widths), tags = ['u8', 'u16', 'u32'];
+    const random = {
+        u8: () => int(256), u16: () => int(65536), u32: () => Number(word()), u64: () => (word() << 32n) | word(),
+        i16: () => int(65536) - 32768, i64: () => BigInt.asIntN(64, (word() << 32n) | word()),
+        shortU16: () => pick([0, 127, 128, 16383, 16384, 65535, int(65536)]), bool: () => next() < 0.5,
+        // Kit writes the text. One key in four starts with zero bytes.
+        address: () => {
+            const key = bytes(32);
+            for (let zero = int(4) ? 0 : 1 + int(3); zero > 0; zero--) key[zero - 1] = 0;
+            return getAddressCodec().decode(key);
+        }
+    };
+    const numbers = { ...widths, i16: getI16Codec, i64: getI64Codec, bool: getBooleanCodec, address: getAddressCodec };
+    // The first byte is never zero where an all-zero value would mean "absent".
+    const bytes = (n, solid) => Uint8Array.from({ length: n }, (_, i) => solid && !i ? 1 + int(255) : int(256));
+    const glyphs = ['a', 'Z', '7', ' ', 'é', 'π', '€', '😀'], utf8 = new TextEncoder();
+    const text = max => {
+        let out = '';
+        for (let room = int(max + 1); ;) {
+            const glyph = pick(glyphs), cost = utf8.encode(glyph).length;
+            if (cost > room) return out;
+            out += glyph; room -= cost;
+        }
+    };
+    // Every shape is an Artemis schema, the Kit codec it should equal, a value
+    // source, and whether the encoding needs the end of the input to delimit it.
+    const scalar = names => { const name = pick(names); return [name, numbers[name](), random[name], false]; };
+    function fixed(depth) {
+        const roll = int(depth > 1 ? 4 : 8);
+        if (roll < 2) return scalar(['u8', 'u16', 'u32', 'u64', 'i16', 'i64', 'bool', 'address']);
+        if (roll === 2) { const n = 1 + int(6); return [{ kind: 'bytes', length: n }, fixCodecSize(getBytesCodec(), n), () => bytes(n), false]; }
+        if (roll === 3) {
+            const variants = ['idle', 'live', 'frozen', 'closed'].slice(0, 2 + int(3)), tag = pick(tags);
+            return [{ kind: 'enum', variants, tag }, getLiteralUnionCodec(variants, { size: widths[tag]() }), () => pick(variants), false];
+        }
+        if (roll === 4) { const n = 4 + int(12); return [{ kind: 'utf8', length: n }, fixCodecSize(getUtf8Codec(), n), () => text(n), false]; }
+        const a = fixed(depth + 1), b = fixed(depth + 1);
+        if (roll === 5) return [{ kind: 'tuple', items: [a[0], b[0]] }, getTupleCodec([a[1], b[1]]), () => [a[2](), b[2]()], false];
+        if (roll === 6) {
+            const tag = pick(tags);
+            return [{ kind: 'option', item: a[0], tag, fixed: true },
+                getNullableCodec(a[1], { prefix: widths[tag](), noneValue: 'zeroes' }), () => next() < 0.4 ? null : a[2](), false];
+        }
+        const gap = 1 + int(3);
+        return [{ kind: 'struct', fields: [['a', a[0]], ['gap', { kind: 'padding', length: gap }], ['b', b[0]]] },
+            getStructCodec([['a', a[1]], ['gap', padRightCodec(getUnitCodec(), gap)], ['b', b[1]]]), () => ({ a: a[2](), b: b[2]() }), false];
+    }
+    function shape(depth, tail) {
+        const roll = int(depth > 2 ? 6 : 16), rest = tail && next() < 0.5;
+        if (roll < 2) return scalar(Object.keys(numbers));
+        if (roll === 2) return fixed(depth);
+        if (roll === 3 || roll === 4) {
+            const [kind, kit, value] = roll === 3 ? ['bytes', getBytesCodec(), () => bytes(int(41))] : ['utf8', getUtf8Codec(), () => text(40)];
+            if (rest) return [{ kind, maxLength: 40, remainder: true }, kit, value, true];
+            const prefix = pick(prefixes);
+            return [{ kind, maxLength: 40, prefix }, addCodecSizePrefix(kit, widths[prefix]()), value, false];
+        }
+        if (roll === 5) {
+            const n = 2 + int(6);
+            if (next() < 0.3) return [{ kind: 'option', item: 'address', tag: 'none' },
+                getNullableCodec(getAddressCodec(), { prefix: null, noneValue: 'zeroes' }),
+                () => next() < 0.4 ? null : getAddressCodec().decode(bytes(32, true)), false];
+            return [{ kind: 'option', item: { kind: 'bytes', length: n }, tag: 'none' },
+                getNullableCodec(fixCodecSize(getBytesCodec(), n), { prefix: null, noneValue: 'zeroes' }), () => next() < 0.4 ? null : bytes(n, true), false];
+        }
+        if (roll === 6 && rest) {
+            // A trailing value that is present when bytes remain.
+            const a = fixed(depth + 1);
+            return [{ kind: 'option', item: a[0], remainder: true }, getNullableCodec(a[1], { prefix: null }), () => next() < 0.4 ? null : a[2](), true];
+        }
+        if (roll === 6) {
+            const a = shape(depth + 1, tail), tag = pick(tags);
+            return [{ kind: 'option', item: a[0], tag }, getNullableCodec(a[1], { prefix: widths[tag]() }), () => next() < 0.4 ? null : a[2](), a[3]];
+        }
+        if (roll === 7) {
+            if (rest) {
+                const a = fixed(depth + 1);
+                return [{ kind: 'array', item: a[0], maxLength: 6, remainder: true }, getArrayCodec(a[1], { size: 'remainder' }),
+                    () => Array.from({ length: int(7) }, a[2]), true];
+            }
+            const a = shape(depth + 1, false), prefix = pick(prefixes);
+            return [{ kind: 'array', item: a[0], maxLength: 6, prefix }, getArrayCodec(a[1], { size: widths[prefix]() }),
+                () => Array.from({ length: int(7) }, a[2]), false];
+        }
+        if (roll === 8) {
+            const a = shape(depth + 1, false), n = int(4);
+            return [{ kind: 'array', item: a[0], length: n }, getArrayCodec(a[1], { size: n }), () => Array.from({ length: n }, a[2]), false];
+        }
+        if (roll === 9) {
+            // Kit writes the position of a variant, so the tags here count from zero.
+            const tag = pick(tags), variants = Array.from({ length: 2 + int(3) }, () => shape(depth + 1, tail));
+            return [{ kind: 'union', tag, variants: variants.map((v, i) => [i, v[0]]) },
+                getDiscriminatedUnionCodec(variants.map((v, i) => [i, getStructCodec([['value', v[1]]])]), { discriminator: 'tag', size: widths[tag]() }),
+                () => { const i = int(variants.length); return { tag: i, value: variants[i][2]() }; }, variants.some(v => v[3])];
+        }
+        if (roll === 10) {
+            const a = shape(depth + 1, false), b = shape(depth + 1, tail);
+            return [{ kind: 'tuple', items: [a[0], b[0]] }, getTupleCodec([a[1], b[1]]), () => [a[2](), b[2]()], b[3]];
+        }
+        const magic = bytes(1 + int(8)), count = 1 + int(4);
+        const members = Array.from({ length: count }, (_, i) => ['f' + i, shape(depth + 1, tail && i === count - 1)]);
+        return [{ kind: 'struct', fields: [['magic', { kind: 'constant', bytes: magic }], ...members.map(([name, m]) => [name, m[0]])] },
+            getStructCodec([['magic', getConstantCodec(magic)], ...members.map(([name, m]) => [name, m[1]])]),
+            () => Object.fromEntries(members.map(([name, m]) => [name, m[2]()])), members.some(([, m]) => m[3])];
+    }
+    // Kit returns a key holding undefined for a constant or padding member.
+    const clean = value => Array.isArray(value) ? value.map(clean)
+        : value && typeof value === 'object' && !(value instanceof Uint8Array)
+            ? Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined).map(([k, v]) => [k, clean(v)])) : value;
+    let delimited = 0, open = 0;
+    for (let round = 0; round < 1200; round++) {
+        const [schema, kit, value, needsEnd] = shape(0, true), layout = compileArtemisLayout(schema);
+        assert.equal(layout.fixedSize, kit.fixedSize);
+        for (let sample = 0; sample < 3; sample++) {
+            const input = value(), expected = kit.encode(input);
+            assert.deepEqual(layout.encode(input), expected);
+            assert.equal(layout.getSizeFromValue(input), expected.length);
+            assert.deepEqual(layout.decode(expected), input);
+            assert.deepEqual(clean(kit.decode(expected)), input);
+            const at = int(6), framed = bytes(at + expected.length);
+            framed.set(expected, at);
+            const [theirs, end] = kit.read(framed, at);
+            assert.deepEqual(layout.read(framed, at), [clean(theirs), end]);
+            if (needsEnd) { open++; continue; }
+            // A self-delimiting layout is also a drop-in member of a Kit codec.
+            const frame = member => getStructCodec([['head', getU8Codec()], ['body', member], ['tail', getU16Codec()]]);
+            const record = { head: 7, body: input, tail: 513 }, wrapped = frame(kit).encode(record);
+            assert.deepEqual(frame(asArtemisCodec(layout)).encode(record), wrapped);
+            assert.deepEqual(frame(asArtemisCodec(layout)).decode(wrapped), record);
+            delimited++;
+        }
+    }
+    assert.ok(delimited > 1500 && open > 300);
+});
+
+// The token program's Mint and Account records as one schema each, beside the Kit composition they should equal.
+function tokenLayouts() {
+    const slot = item => ({ kind: 'option', item, tag: 'u32', fixed: true });
+    const kitSlot = item => getNullableCodec(item, { prefix: getU32Codec(), noneValue: 'zeroes' });
+    const states = ['uninitialized', 'initialized', 'frozen'], key = getAddressCodec;
+    return {
+        account: compileArtemisLayout({ kind: 'struct', fields: [
+            ['mint', 'address'], ['owner', 'address'], ['amount', 'u64'], ['delegate', slot('address')],
+            ['state', { kind: 'enum', variants: states }], ['isNative', slot('u64')], ['delegatedAmount', 'u64'],
+            ['closeAuthority', slot('address')]] }),
+        kitAccount: getStructCodec([['mint', key()], ['owner', key()], ['amount', getU64Codec()], ['delegate', kitSlot(key())],
+            ['state', getLiteralUnionCodec(states)], ['isNative', kitSlot(getU64Codec())], ['delegatedAmount', getU64Codec()],
+            ['closeAuthority', kitSlot(key())]]),
+        mint: compileArtemisLayout({ kind: 'struct', fields: [['mintAuthority', slot('address')], ['supply', 'u64'], ['decimals', 'u8'],
+            ['isInitialized', 'bool'], ['freezeAuthority', slot('address')]] }),
+        kitMint: getStructCodec([['mintAuthority', kitSlot(key())], ['supply', getU64Codec()], ['decimals', getU8Codec()],
+            ['isInitialized', getBooleanCodec()], ['freezeAuthority', kitSlot(key())]])
+    };
+}
+
+test('token account authority slots agree with Kit, including stale bytes behind a cleared tag', () => {
+    const { account: layout, kitAccount: kit, mint, kitMint } = tokenLayouts();
+    assert.deepEqual([layout.fixedSize, kit.fixedSize, mint.fixedSize, kitMint.fixedSize], [165, 165, 82, 82]);
+    const fill = n => getAddressCodec().decode(new Uint8Array(32).fill(n));
+    for (const record of [
+        { mint: fill(1), owner: fill(2), amount: 18446744073709551615n, delegate: fill(3), state: 'initialized', isNative: null, delegatedAmount: 9n, closeAuthority: null },
+        { mint: fill(4), owner: fill(5), amount: 0n, delegate: null, state: 'frozen', isNative: 2039280n, delegatedAmount: 0n, closeAuthority: fill(6) }
+    ]) {
+        const bytes = kit.encode(record);
+        assert.deepEqual(layout.encode(record), bytes);
+        const stale = Uint8Array.from(bytes);
+        if (record.delegate === null) stale.fill(0xee, 76, 108);
+        if (record.closeAuthority === null) stale.fill(0xee, 133, 165);
+        if (record.isNative === null) stale.fill(0xee, 113, 121);
+        assert.deepEqual(layout.decode(stale), record);
+        assert.deepEqual(kit.decode(stale), record);
+        assert.equal(layout.readField(stale, 'amount'), record.amount);
+        assert.equal(layout.readField(stale, 'state'), record.state);
+        assert.deepEqual(layout.readField(stale, 'closeAuthority'), record.closeAuthority);
+    }
+});
+
+test('live token accounts found through layout offsets decode to what the node itself reports', { skip: !live }, async () => {
+    const endpoint = process.env.ARTEMIS_DEVNET_RPC || 'https://api.devnet.solana.com';
+    let id = 0;
+    const call = async (method, params) => {
+        const response = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }) });
+        const body = JSON.parse(await response.text());
+        assert.equal(body.error, undefined, method + ' failed: ' + JSON.stringify(body.error));
+        return body.result;
+    };
+    const TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', WRAPPED = 'So11111111111111111111111111111111111111112';
+    const STABLE = '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU';
+    const { account, kitAccount, mint, kitMint } = tokenLayouts();
+    const text = createArtemisTextCodec('base64', { maxBytes: 4096 });
+    // Filters are positioned by the layout, so a wrong offset finds the wrong accounts.
+    const at = name => account.fieldOffsets[name].offset, present = text.decode(Uint8Array.of(1, 0, 0, 0));
+    const find = async filters => (await call('getProgramAccounts', [TOKEN, { encoding: 'base64', dataSlice: { offset: 0, length: 0 },
+        filters: [{ dataSize: account.fixedSize }, ...filters] }])).slice(0, 20).map(entry => entry.pubkey);
+    const delegated = await find([{ memcmp: { offset: at('mint'), bytes: WRAPPED } },
+        { memcmp: { offset: at('delegate'), bytes: present, encoding: 'base64' } },
+        { memcmp: { offset: at('closeAuthority'), bytes: present, encoding: 'base64' } }]);
+    const frozen = await find([{ memcmp: { offset: at('mint'), bytes: STABLE } },
+        { memcmp: { offset: at('state'), bytes: text.decode(Uint8Array.of(2)), encoding: 'base64' } }]);
+    assert.ok(delegated.length + frozen.length > 0, 'the cluster has no matching token accounts');
+    const keys = [...delegated, ...frozen];
+    const both = async list => [await call('getMultipleAccounts', [list, { encoding: 'base64' }]),
+        await call('getMultipleAccounts', [list, { encoding: 'jsonParsed' }])];
+    // A balance can move between the two reads, so a difference is read again before it counts.
+    for (let attempt = 0; ; attempt++) {
+        try {
+            const [binary, parsed] = await both(keys);
+            keys.forEach((key, i) => {
+                assert.equal(binary.value[i].owner, TOKEN);
+                const data = text.encode(binary.value[i].data[0]), info = parsed.value[i].data.parsed.info;
+                const ours = account.decode(data);
+                assert.deepEqual(kitAccount.decode(data), ours);
+                assert.deepEqual(account.encode(ours).subarray(0, at('delegate')), data.subarray(0, at('delegate')));
+                assert.deepEqual([ours.mint, ours.owner, String(ours.amount), ours.state, ours.delegate, ours.closeAuthority, ours.isNative !== null],
+                    [info.mint, info.owner, info.tokenAmount.amount, info.state, info.delegate ?? null, info.closeAuthority ?? null, info.isNative]);
+                if (info.isNative) assert.equal(String(ours.isNative), info.rentExemptReserve.amount);
+                if (info.delegate) assert.equal(String(ours.delegatedAmount), info.delegatedAmount.amount);
+                for (const name of ['mint', 'owner', 'amount', 'delegate', 'state', 'isNative', 'closeAuthority']) {
+                    assert.deepEqual(account.readField(data, name), ours[name]);
+                }
+                // Each account is one the filter was meant to find.
+                if (i < delegated.length) assert.ok(ours.mint === WRAPPED && ours.delegate !== null && ours.closeAuthority !== null && ours.isNative !== null);
+                else assert.ok(ours.mint === STABLE && ours.state === 'frozen');
+            });
+            const [mintBinary, mintParsed] = await both([WRAPPED, STABLE]);
+            [WRAPPED, STABLE].forEach((key, i) => {
+                const data = text.encode(mintBinary.value[i].data[0]), info = mintParsed.value[i].data.parsed.info;
+                const ours = mint.decode(data);
+                assert.deepEqual(kitMint.decode(data), ours);
+                assert.deepEqual([ours.mintAuthority, String(ours.supply), ours.decimals, ours.isInitialized, ours.freezeAuthority],
+                    [info.mintAuthority, info.supply, info.decimals, info.isInitialized, info.freezeAuthority]);
+            });
+            break;
+        } catch (error) {
+            if (attempt === 2 || !(error instanceof assert.AssertionError)) throw error;
+        }
+    }
+});
+
 import { getTransactionEncoder, getTransactionDecoder, getCompiledTransactionMessageDecoder,
     getCompiledTransactionMessageEncoder } from '@solana/kit';
 import { compileArtemisLegacy, inspectArtemisLegacyTransaction } from '@selenus/artemis-kit-adapter/legacy';

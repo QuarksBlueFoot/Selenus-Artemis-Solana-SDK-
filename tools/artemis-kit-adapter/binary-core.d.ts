@@ -1,22 +1,49 @@
-export type ArtemisWireScalar = "bool" | "shortU16" | "u8" | "i8" | "u16" | "i16" | "u32" | "i32" | "u64" | "i64" | "u128" | "i128" | "u256" | "i256" | "f32" | "f64";
+/** "address" is 32 bytes on the wire and canonical Base58 text in the value. */
+export type ArtemisWireScalar = "bool" | "shortU16" | "address" | "u8" | "i8" | "u16" | "i16" | "u32" | "i32" | "u64" | "i64" | "u128" | "i128" | "u256" | "i256" | "f32" | "f64";
+/** Width of a length or count prefix. The default is "u32". A "u64" count must stay within the safe integer range. */
+export type ArtemisWireLengthPrefix = "u8" | "u16" | "u32" | "u64" | "shortU16";
+/** Width of an option, union or enum tag. The default is "u8". */
+export type ArtemisWireTag = "u8" | "u16" | "u32";
+/** How a byte string, text or array finds its length: fixed, behind a prefix, or the rest of the window. */
+export type ArtemisWireExtent =
+    | { readonly length: number; readonly maxLength?: never; readonly prefix?: never; readonly countFrom?: never; readonly remainder?: never }
+    | { readonly maxLength: number; readonly length?: never; readonly prefix?: ArtemisWireLengthPrefix; readonly countFrom?: never; readonly remainder?: never }
+    /** No length on the wire. Only valid as the last thing in the layout. */
+    | { readonly maxLength: number; readonly length?: never; readonly remainder: true; readonly prefix?: never; readonly countFrom?: never };
+/** A length taken from an earlier unsigned count field of the same struct. */
+export type ArtemisWireCounted = { readonly maxLength: number; readonly countFrom: string; readonly length?: never; readonly prefix?: never; readonly remainder?: never };
 export type ArtemisWireKeySchema = Exclude<ArtemisWireScalar, "f32" | "f64">
     | { readonly kind: "bytes"; readonly length: number; readonly maxLength?: never }
-    | { readonly kind: "bytes"; readonly maxLength: number; readonly length?: never; readonly countFrom?: never }
-    | { readonly kind: "utf8"; readonly maxLength: number; readonly length?: never };
+    | { readonly kind: "bytes"; readonly maxLength: number; readonly length?: never; readonly prefix?: ArtemisWireLengthPrefix; readonly countFrom?: never }
+    | { readonly kind: "utf8"; readonly maxLength: number; readonly length?: never; readonly prefix?: ArtemisWireLengthPrefix };
 export type ArtemisWireSchema = ArtemisWireScalar
-    | { readonly kind: "bytes"; readonly length: number; readonly maxLength?: never }
-    | { readonly kind: "bytes"; readonly maxLength: number; readonly length?: never; readonly countFrom?: string }
-    | { readonly kind: "utf8"; readonly maxLength: number; readonly length?: never }
-    | { readonly kind: "option"; readonly item: ArtemisWireSchema }
-    | { readonly kind: "array"; readonly item: ArtemisWireSchema; readonly length: number; readonly maxLength?: never }
-    | { readonly kind: "array"; readonly item: ArtemisWireSchema; readonly maxLength: number; readonly length?: never; readonly countFrom?: string }
-    | { readonly kind: "map"; readonly key: ArtemisWireKeySchema; readonly value: ArtemisWireSchema; readonly maxLength: number }
-    | { readonly kind: "set"; readonly item: ArtemisWireKeySchema; readonly maxLength: number }
+    | ({ readonly kind: "bytes" } & (ArtemisWireExtent | ArtemisWireCounted))
+    /** A fixed-length string is NUL padded and cannot contain NUL. */
+    | ({ readonly kind: "utf8" } & ArtemisWireExtent)
+    /**
+     * Default: a tag, then the item when present. `fixed`: a tag, then a slot of the
+     * item's width that is zero-filled when absent and not inspected on read.
+     * `tag: "none"`: no tag, and a zero-filled slot means absent.
+     */
+    | { readonly kind: "option"; readonly item: ArtemisWireSchema; readonly tag?: ArtemisWireTag | "none"; readonly fixed?: true; readonly remainder?: never }
+    /** No tag: present when bytes remain. Only valid as the last thing in the layout. */
+    | { readonly kind: "option"; readonly item: ArtemisWireSchema; readonly remainder: true; readonly tag?: never; readonly fixed?: never }
+    | ({ readonly kind: "array"; readonly item: ArtemisWireSchema } & (ArtemisWireExtent | ArtemisWireCounted))
+    | { readonly kind: "map"; readonly key: ArtemisWireKeySchema; readonly value: ArtemisWireSchema; readonly maxLength: number; readonly prefix?: ArtemisWireLengthPrefix }
+    | { readonly kind: "set"; readonly item: ArtemisWireKeySchema; readonly maxLength: number; readonly prefix?: ArtemisWireLengthPrefix }
     | { readonly kind: "sentinelArray"; readonly item: ArtemisWireSchema; readonly sentinel: Uint8Array; readonly maxLength: number }
-    | { readonly kind: "union"; readonly variants: readonly (readonly [number, ArtemisWireSchema])[] }
+    | { readonly kind: "union"; readonly variants: readonly (readonly [number, ArtemisWireSchema])[]; readonly tag?: ArtemisWireTag }
+    /** Named variants, written as their position in the list. */
+    | { readonly kind: "enum"; readonly variants: readonly string[]; readonly tag?: ArtemisWireTag }
+    | { readonly kind: "tuple"; readonly items: readonly ArtemisWireSchema[] }
+    /** Fixed bytes such as a discriminator. Written by the layout, verified on read, absent from records. */
+    | { readonly kind: "constant"; readonly bytes: Uint8Array }
+    /** Zero bytes on write, skipped without inspection on read, absent from records. */
+    | { readonly kind: "padding"; readonly length: number }
     | { readonly kind: "struct"; readonly fields: readonly (readonly [string, ArtemisWireSchema])[] };
 export type ArtemisWireValue<S extends ArtemisWireSchema> =
     S extends "bool" ? boolean :
+    S extends "address" ? string :
     S extends "u64" | "i64" | "u128" | "i128" | "u256" | "i256" ? bigint :
     S extends ArtemisWireScalar ? number :
     S extends { kind: "bytes" } ? Uint8Array :
@@ -27,12 +54,16 @@ export type ArtemisWireValue<S extends ArtemisWireSchema> =
     S extends { kind: "set"; item: infer I extends ArtemisWireKeySchema } ? ReadonlySet<ArtemisWireValue<I>> :
     S extends { kind: "union"; variants: infer V extends readonly (readonly [number, ArtemisWireSchema])[] } ?
         { [P in V[number] as P[0]]: { tag: P[0]; value: ArtemisWireValue<P[1]> } }[V[number][0]] :
+    S extends { kind: "enum"; variants: infer V extends readonly string[] } ? V[number] :
+    S extends { kind: "tuple"; items: infer I extends readonly ArtemisWireSchema[] } ?
+        { readonly [K in keyof I]: I[K] extends ArtemisWireSchema ? ArtemisWireValue<I[K]> : never } :
+    S extends { kind: "constant" | "padding" } ? undefined :
     S extends { kind: "struct"; fields: infer F extends readonly (readonly [string, ArtemisWireSchema])[] } ?
-        { [P in F[number] as P[0]]: ArtemisWireValue<P[1]> } : never;
+        { [P in F[number] as P[1] extends { kind: "constant" | "padding" } ? never : P[0]]: ArtemisWireValue<P[1]> } : never;
 export interface ArtemisLayoutOptions {
     /** Per-value byte limit, at most 16 MiB. */
     readonly maxBytes?: number;
-    /** Aggregate array elements, collection entries and struct fields, at most 1,000,000. */
+    /** Aggregate array elements, collection entries, tuple items and struct fields, at most 1,000,000. */
     readonly maxItems?: number;
 }
 export interface ArtemisLayoutReadOptions {
@@ -44,16 +75,22 @@ export interface ArtemisBinaryLayout<T> {
     readonly fixedSize: number | undefined;
     readonly maxSize: number;
     readonly fieldOffsets: Readonly<Record<string, ArtemisFieldRange | undefined>>;
-    /** Structural size; sentinel prefix collisions are checked during actual encoding. */
+    /** Structural size; sentinel prefix collisions and untagged option values that encode as the empty slot are checked during actual encoding. */
     getSizeFromValue(value: T): number;
     encode(value: T): Uint8Array<ArrayBuffer>;
-    /** Validate size before writing; byte fields must not share the destination backing store. Sentinel layouts validate in one private staging region. */
+    /** Validate size before writing; byte fields must not share the destination backing store. Sentinel layouts and untagged options validate in one private staging region. */
     write(value: T, bytes: Uint8Array, offset?: number): number;
     read(bytes: Uint8Array, offset?: number, end?: number, options?: ArtemisLayoutReadOptions): [T, number];
     /** Require exact input consumption. */
     decode(bytes: Uint8Array, options?: ArtemisLayoutReadOptions): T;
     /** Project a statically positioned fixed-width field; does not validate unrelated fields. */
     readField<K extends keyof T & string>(bytes: Uint8Array, name: K, offset?: number, end?: number, options?: ArtemisLayoutReadOptions): T[K];
+    /**
+     * Compare the statically positioned constant fields of a root struct, such as an
+     * account discriminator, without decoding or throwing on a mismatch. True when
+     * the layout has none.
+     */
+    matchesConstants(bytes: Uint8Array, offset?: number, end?: number): boolean;
 }
 /** Compile a trusted schema once. No runtime imports, code generation or user codec callbacks. */
 export function compileArtemisLayout<const S extends ArtemisWireSchema>(schema: S, options?: ArtemisLayoutOptions): ArtemisBinaryLayout<ArtemisWireValue<S>>;

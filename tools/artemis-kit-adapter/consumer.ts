@@ -78,6 +78,17 @@ const mixedRecord = getStructCodec([["tag",getU8Codec()],["amount",artemisU64],[
 const mixedBytes = mixedRecord.encode({tag:1,amount:18446744073709551615n,name:"Artemis"});
 const mixedDecoded:bigint = mixedRecord.decode(mixedBytes).amount;
 void mixedDecoded;
+// A token-program style record with fixed authority slots, used as a member of a Kit codec.
+const artemisMint = asArtemisCodec(compileArtemisLayout({kind:"struct",fields:[
+    ["mintAuthority",{kind:"option",item:{kind:"bytes",length:32},tag:"u32",fixed:true}],
+    ["supply","u64"],["decimals","u8"],["isInitialized","bool"],
+    ["freezeAuthority",{kind:"option",item:{kind:"bytes",length:32},tag:"u32",fixed:true}]]}));
+const mintCodec: Codec<{ mintAuthority: Uint8Array | null; supply: bigint; decimals: number; isInitialized: boolean; freezeAuthority: Uint8Array | null }> = artemisMint;
+const wrappedMint = getStructCodec([["version",getU8Codec()],["mint",artemisMint]]);
+const wrappedSupply:bigint = wrappedMint.decode(wrappedMint.encode({version:1,mint:{mintAuthority:null,supply:1n,decimals:9,isInitialized:true,freezeAuthority:null}})).mint.supply;
+const artemisState: Codec<"uninitialized"|"initialized"|"frozen"> = asArtemisCodec(compileArtemisLayout({kind:"enum",variants:["uninitialized","initialized","frozen"]}));
+const artemisOwner: Codec<string> = asArtemisCodec(compileArtemisLayout("address"));
+void [mintCodec, wrappedSupply, artemisState, artemisOwner];
 
 import { type VariableSizeCodec, addCodecSizePrefix, getU32Codec } from "@solana/kit";
 import { createArtemisTextCodec } from "@selenus/artemis-kit-adapter/text";

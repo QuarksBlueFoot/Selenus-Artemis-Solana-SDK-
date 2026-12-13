@@ -65,6 +65,56 @@ void [canonicalAmount,canonicalSet.encode(new Set([1,2])),sentinelItems.encode([
 // @ts-expect-error numeric key has a bigint payload
 canonicalMap.encode(new Map([[1,2]]));
 
+const vaultLayout=compileArtemisLayout({kind:"struct",fields:[
+    ["discriminator",{kind:"constant",bytes:Uint8Array.of(1,2,3,4,5,6,7,8)}],
+    ["owner",{kind:"bytes",length:32}],
+    ["delegate",{kind:"option",item:{kind:"bytes",length:32},tag:"u32",fixed:true}],
+    ["closeAuthority",{kind:"option",item:{kind:"bytes",length:32},tag:"none"}],
+    ["state",{kind:"enum",variants:["uninitialized","initialized","frozen"]}],
+    ["reserved",{kind:"padding",length:7}],
+    ["range",{kind:"tuple",items:["u8","u64"]}],
+    ["label",{kind:"utf8",length:16}],
+    ["memo",{kind:"utf8",maxLength:64,prefix:"shortU16"}],
+    ["action",{kind:"union",tag:"u32",variants:[[2,"u64"],[8,"bool"]]}],
+    ["rest",{kind:"bytes",maxLength:128,remainder:true}]]});
+const vaultBytes=vaultLayout.encode({owner:new Uint8Array(32),delegate:null,closeAuthority:null,state:"frozen",
+    range:[1,2n],label:"main",memo:"",action:{tag:8,value:true},rest:new Uint8Array(0)});
+const vaultState:"uninitialized"|"initialized"|"frozen"=vaultLayout.readField(vaultBytes,"state");
+const vaultRange:readonly [number,bigint]=vaultLayout.decode(vaultBytes).range;
+const vaultDelegate:Uint8Array|null=vaultLayout.readField(vaultBytes,"delegate");
+const vaultMatches:boolean=vaultLayout.matchesConstants(vaultBytes);
+const ownerOffset:number|undefined=vaultLayout.fieldOffsets.owner?.offset;
+void [vaultState,vaultRange,vaultDelegate,vaultMatches,ownerOffset];
+const holders=compileArtemisLayout({kind:"struct",fields:[["mint","address"],["authority",{kind:"option",item:"address",tag:"none"}],
+    ["balances",{kind:"map",key:"address",value:"u64",maxLength:32}]]});
+const holderBytes=holders.encode({mint:"1".repeat(32),authority:null,balances:new Map([["1".repeat(32),5n]])});
+const holderMint:string=holders.readField(holderBytes,"mint");
+const holderAuthority:string|null=holders.decode(holderBytes).authority;
+void [holderMint,holderAuthority];
+// @ts-expect-error an address is Base58 text, not bytes
+holders.encode({mint:new Uint8Array(32),authority:null,balances:new Map()});
+// @ts-expect-error a constant is written by the layout and has no place in the record
+vaultLayout.encode({discriminator:new Uint8Array(8),owner:new Uint8Array(32),delegate:null,closeAuthority:null,state:"frozen",range:[1,2n],label:"main",memo:"",action:{tag:8,value:true},rest:new Uint8Array(0)});
+// @ts-expect-error "closed" is not one of the named variants
+vaultLayout.encode({owner:new Uint8Array(32),delegate:null,closeAuthority:null,state:"closed",range:[1,2n],label:"main",memo:"",action:{tag:8,value:true},rest:new Uint8Array(0)});
+// @ts-expect-error the second tuple item is a u64
+vaultLayout.encode({owner:new Uint8Array(32),delegate:null,closeAuthority:null,state:"frozen",range:[1,2],label:"main",memo:"",action:{tag:8,value:true},rest:new Uint8Array(0)});
+// @ts-expect-error padding has no value to project
+vaultLayout.readField(vaultBytes,"reserved");
+// @ts-expect-error a fixed length has no prefix
+compileArtemisLayout({kind:"bytes",length:4,prefix:"u8"});
+// @ts-expect-error a remainder takes no prefix
+compileArtemisLayout({kind:"array",item:"u8",maxLength:4,remainder:true,prefix:"u8"});
+// @ts-expect-error tags are at most four bytes wide
+compileArtemisLayout({kind:"enum",variants:["a","b"],tag:"u64"});
+const transferArgs=compileArtemisLayout({kind:"struct",fields:[["amount","u64"],["memo",{kind:"option",item:{kind:"utf8",maxLength:32,prefix:"u8"},remainder:true}]]});
+const transferMemo:string|null=transferArgs.decode(transferArgs.encode({amount:1n,memo:null})).memo;
+void transferMemo;
+// @ts-expect-error a trailing option has no tag
+compileArtemisLayout({kind:"option",item:"u8",remainder:true,tag:"u8"});
+// @ts-expect-error only a tagged union selects by number
+compileArtemisLayout({kind:"union",tag:"none",variants:[[0,"u8"]]});
+
 import { inspectArtemisV1Transaction } from "@selenus/artemis-core/v1";
 const inspectedV1 = inspectArtemisV1Transaction(prepareArtemisV1(input).materialize(key).transactionBytes);
 const inspectedFee: bigint | undefined = inspectedV1.config.priorityFeeLamports;

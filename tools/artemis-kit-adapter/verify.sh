@@ -32,6 +32,7 @@ node --test ${ARTEMIS_TEST_CONCURRENCY:+--test-concurrency="$ARTEMIS_TEST_CONCUR
   tools/artemis-kit-adapter/text-runtime.contract.cjs \
   tools/artemis-kit-adapter/binary-dependent.contract.cjs \
   tools/artemis-kit-adapter/binary-collections.contract.cjs \
+  tools/artemis-kit-adapter/binary-forms.contract.cjs \
   tools/artemis-kit-adapter/realtime.contract.cjs
 
 work="$(mktemp -d)"
@@ -108,4 +109,5 @@ if [[ "${ARTEMIS_BENCHMARK:-0}" == 1 ]]; then
   node tools/artemis-kit-adapter/bench-text.cjs --kit "$work/adapter"
   node tools/artemis-kit-adapter/bench-realtime.cjs --kit "$work/adapter"
   node --expose-gc tools/artemis-kit-adapter/bench-transaction.cjs --kit "$work/adapter"
+  node --expose-gc tools/artemis-kit-adapter/bench-layout.cjs --kit "$work/adapter"
 fi
