@@ -26,11 +26,13 @@ jobs:
             ~/.gradle/wrapper
           key: ${{ runner.os }}-gradle-nightly-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
 
+      # The action's default package list still names the retired "tools"
+      # package, which sdkmanager can no longer find. Name the packages, as
+      # ci.yml does.
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
-
-      - name: Install Android platforms
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" || true
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
       - name: Devnet integration tests
         env:
