@@ -304,3 +304,112 @@ async function rpcFixture(wire: Base64EncodedWireTransaction, messageBytes: Tran
         projectedSupply, foundSupply, wholeDecimals, wrong, wrongData];
 }
 void rpcFixture;
+
+// Program clients from definitions: instructions are Kit instructions, and every name is typed from the definition.
+import { defineArtemisProgram, ArtemisProgramError, type ArtemisProgram, type ArtemisProgramInstruction } from "@selenus/artemis-kit-adapter/programs";
+import { artemisProgramFromCodama, artemisProgramDefinitionFromCodama, ArtemisCodamaError } from "@selenus/artemis-kit-adapter/codama";
+import {
+    artemisSystemProgram, artemisTokenProgram, artemisAssociatedTokenProgram, artemisComputeBudgetProgram, artemisStakeProgram, artemisAddressLookupTableProgram
+} from "@selenus/artemis-kit-adapter/solana-programs";
+import { createArtemisRpc as createProgramRpc } from "@selenus/artemis-kit-adapter/rpc-api";
+import {
+    address as kitProgramAddress, appendTransactionMessageInstruction as appendKitInstruction, createNoopSigner as createKitNoopSigner,
+    createTransactionMessage as createKitMessage, type Address as KitProgramAddress, type Instruction as KitProgramInstruction
+} from "@solana/kit";
+
+const programSystem = artemisSystemProgram(), programToken = artemisTokenProgram(), programAta = artemisAssociatedTokenProgram();
+const programSigner = createKitNoopSigner(kitProgramAddress("11111111111111111111111111111111"));
+const programTransfer = programSystem.instructions.transferSol({ source: programSigner, destination: "destination", amount: 5 });
+// An instruction is a Kit instruction, with no cast.
+const programAsKit: KitProgramInstruction = programTransfer;
+const programMessage = appendKitInstruction(programTransfer, createKitMessage({ version: 0 }));
+const programBudget: KitProgramInstruction = artemisComputeBudgetProgram().instructions.setComputeUnitLimit({ units: 200_000 });
+const programParsed = programSystem.instructions.transferSol.parse(programTransfer);
+const programAmount: bigint = programParsed.data.amount;
+const programSource: KitProgramAddress = programParsed.accounts.source.address;
+const programWhich: "transferSol" | "createAccount" | undefined = programSystem.identifyInstruction(programTransfer) as "transferSol" | "createAccount" | undefined;
+const programAny = programSystem.parseInstruction(programTransfer);
+if (programAny.name === "createAccount") void (programAny.data.space satisfies bigint);
+if (programAny.name === "createAccountAllowPrefund") void (programAny.accounts.payer satisfies { readonly address: string } | undefined);
+// @ts-expect-error an account that must sign takes a signer, not an address
+programSystem.instructions.transferSol({ source: "address", destination: "destination", amount: 1n });
+// @ts-expect-error the amount is required
+programSystem.instructions.transferSol({ source: programSigner, destination: "destination" });
+// @ts-expect-error the instruction is not part of the program
+programSystem.instructions.transferTokens;
+// @ts-expect-error an instruction with required inputs cannot be called bare
+programSystem.instructions.transferSol();
+// @ts-expect-error a discriminator is written by the client, not passed
+programSystem.instructions.transferSol({ source: programSigner, destination: "destination", amount: 1n, discriminator: 2 });
+
+// Defaults make an input optional: the rent sysvar, the freeze authority, the derived token account.
+const programMint = programToken.instructions.initializeMint({ mint: "mint", decimals: 6, mintAuthority: "authority" });
+const programCreate = programAta.instructions.createAssociatedTokenIdempotent({ payer: programSigner, owner: "owner", mint: "mint" });
+const programPda: readonly [KitProgramAddress, number] = programAta.pdas.associatedToken({ owner: programSigner, tokenProgram: programToken.address, mint: "mint" });
+// @ts-expect-error a seed is named by the definition
+programAta.pdas.associatedToken({ owner: "owner", mint: "mint" });
+const programMulti = programToken.instructions.transfer({ source: "a", destination: "b", authority: "multisig", amount: 1n, multiSigners: [programSigner] });
+// @ts-expect-error the signers of a multisig are signers
+programToken.instructions.transfer({ source: "a", destination: "b", authority: "multisig", amount: 1n, multiSigners: ["address"] });
+// An enum is its name, or its position as Kit's generated enums are.
+programToken.instructions.setAuthority({ owned: "mint", owner: programSigner, authorityType: "mintTokens", newAuthority: null });
+programToken.instructions.setAuthority({ owned: "mint", owner: programSigner, authorityType: 0 });
+// @ts-expect-error not an authority type
+programToken.instructions.setAuthority({ owned: "mint", owner: programSigner, authorityType: "mint" });
+
+const programRpc = createProgramRpc("https://rpc.invalid");
+async function programAccountFixture(): Promise<bigint> {
+    const mint = await programToken.accounts.mint.fetch(programRpc, "mint");
+    const authority: string | null = mint.data.mintAuthority;
+    const maybe = await programToken.accounts.token.fetchMaybe(programRpc, "account");
+    const state: "uninitialized" | "initialized" | "frozen" | undefined = maybe.exists ? maybe.data.state : undefined;
+    const frozen = await programToken.accounts.token.find(programRpc, { where: { mint: "mint", state: "frozen" }, fields: ["owner", "amount"] });
+    const owner: string | undefined = frozen[0]?.data.owner;
+    // @ts-expect-error a projected read holds the named fields only
+    void frozen[0]?.data.delegate;
+    const stake = artemisStakeProgram().accounts.stakeStateAccount.decode(new Uint8Array(200));
+    // A data enum reads as Kit's generated clients read it.
+    const staked: bigint = stake.state.__kind === "Stake" ? stake.state.fields[1].delegation.stake : 0n;
+    const encoded: Uint8Array = programToken.accounts.mint.encode({ mintAuthority: null, supply: 5, decimals: 6, isInitialized: true, freezeAuthority: null });
+    void [authority, state, owner, encoded, programToken.identifyAccount(encoded) satisfies "mint" | "token" | "multisig" | undefined];
+    return mint.data.supply + staked;
+}
+const programFailure = programSystem.findError({ InstructionError: [0, { Custom: 1 }] }, programMessage);
+const programFailureName: "accountAlreadyInUse" | "resultWithNegativeLamports" | undefined = programFailure?.name as "accountAlreadyInUse" | "resultWithNegativeLamports" | undefined;
+const programErrorCode: number = programSystem.errors.accountAlreadyInUse.code;
+// @ts-expect-error the program has no such error
+programSystem.errors.notAnError;
+
+// A definition written inline is typed the same way.
+const programVault = defineArtemisProgram({
+    name: "vault",
+    address: "11111111111111111111111111111111",
+    instructions: {
+        deposit: {
+            accounts: [
+                { name: "owner", signer: true, writable: true },
+                { name: "vault", writable: true, default: { pda: "vault", seeds: { owner: { account: "owner" } } } },
+                { name: "systemProgram", default: { address: "11111111111111111111111111111111" } }
+            ],
+            args: [{ name: "discriminator", type: { kind: "bytes", length: 8 }, value: Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8) }, { name: "amount", type: "u64" }, { name: "memo", type: { kind: "option", item: { kind: "utf8", maxLength: 32 } } }]
+        }
+    },
+    accounts: { vault: { type: { kind: "struct", fields: [["owner", "address"], ["total", "u64"], ["bump", "u8"]] }, size: 41 } },
+    pdas: { vault: { seeds: [{ type: { kind: "utf8", maxLength: 32, remainder: true }, value: "vault" }, { name: "owner", type: "address" }] } },
+    errors: { vaultFrozen: { code: 6000, message: "The vault is frozen" } }
+});
+const programDeposit: ArtemisProgramInstruction = programVault.instructions.deposit({ owner: programSigner, amount: 5n });
+const programVaultTotal: bigint = programVault.accounts.vault.decode(new Uint8Array(41)).total;
+const programVaultAddress: string = programVault.pdas.vault({ owner: "owner" })[0];
+// @ts-expect-error the amount is a number or a bigint
+programVault.instructions.deposit({ owner: programSigner, amount: "5" });
+void (programVault.errors.vaultFrozen.code satisfies number);
+
+// A client read from an IDL at run time is looked up by name.
+const programLoose: ArtemisProgram = artemisProgramFromCodama({}, { program: "token", skipUnsupported: true, maxLength: 1232 });
+const programLooseInstruction: KitProgramInstruction | undefined = programLoose.instructions.anything?.({ source: "a", amount: 1n });
+const programLooseData: unknown = programLoose.parseInstruction(programTransfer).data.amount;
+const programLooseSkipped: string | undefined = artemisProgramDefinitionFromCodama({}).unsupported?.[0]?.reason;
+const programLookup: KitProgramInstruction = artemisAddressLookupTableProgram({ identity: programSigner }).instructions.extendLookupTable({ address: "table", payer: programSigner, addresses: ["a"] });
+void [programAsKit, programBudget, programAmount, programSource, programWhich, programMint, programCreate, programPda, programMulti, programAccountFixture, programFailureName, programErrorCode,
+    programDeposit, programVaultTotal, programVaultAddress, programLooseInstruction, programLooseData, programLooseSkipped, programLookup, ArtemisProgramError, ArtemisCodamaError];

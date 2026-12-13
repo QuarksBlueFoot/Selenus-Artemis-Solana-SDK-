@@ -251,3 +251,46 @@ structuralRpc.getBalance("address", { commitment: "recent" });
 artemisAccountFilters(balanceLayout, { missing: 1 });
 // @ts-expect-error a slot is a bigint
 structuralRpc.getBlockTime(5);
+
+// Program clients need no upstream package: a definition types its own instructions, accounts, derived addresses and errors.
+import { defineArtemisProgram, ArtemisProgramError, type ArtemisProgram, type ArtemisProgramInstruction, type ArtemisProgramDefinition } from "@selenus/artemis-core/programs";
+import { artemisProgramFromCodama, artemisProgramDefinitionFromCodama, ArtemisCodamaError } from "@selenus/artemis-core/codama";
+import { artemisSystemProgram, artemisTokenProgram, artemisAssociatedTokenProgram, artemisComputeBudgetProgram, artemisMemoProgram, artemisStakeProgram, artemisSolanaProgramDefinition } from "@selenus/artemis-core/solana-programs";
+const coreSigner = { address: "11111111111111111111111111111111", signTransactions: async () => [] };
+const coreSystem = artemisSystemProgram({ payer: coreSigner }), coreToken = artemisTokenProgram();
+const coreTransfer: ArtemisProgramInstruction = coreSystem.instructions.transferSol({ source: coreSigner, destination: "destination", amount: 5 });
+const coreRole: 0 | 1 | 2 | 3 | undefined = coreTransfer.accounts?.[0]?.role;
+const coreCreate = coreSystem.instructions.createAccount({ newAccount: coreSigner, lamports: 1n, space: 165, programAddress: coreToken.address });
+const coreDelta: number | undefined = coreCreate.byteDelta;
+const coreParsed = coreSystem.parseInstruction(coreTransfer);
+if (coreParsed.name === "transferSol") void (coreParsed.data.amount satisfies bigint);
+const coreAta: readonly [string, number] = artemisAssociatedTokenProgram().pdas.associatedToken({ owner: "owner", tokenProgram: coreToken.address, mint: "mint" });
+const coreMemo = artemisMemoProgram().instructions.addMemo({ memo: "gm", signers: [coreSigner] });
+const coreUnits = artemisComputeBudgetProgram().instructions.setComputeUnitPrice({ microLamports: 5000 });
+async function coreProgramFixture(): Promise<bigint> {
+    const account = await coreToken.accounts.token.fetch(structuralRpc, "account", { commitment: "confirmed" });
+    const owned = await coreToken.accounts.token.find(structuralRpc, { where: { owner: "owner" }, fields: ["mint", "amount"] });
+    const mint: string | undefined = owned[0]?.data.mint;
+    const state = artemisStakeProgram().accounts.stakeStateAccount.decode(new Uint8Array(200)).state;
+    void [mint, state.__kind satisfies "Uninitialized" | "Initialized" | "Stake" | "RewardsPool"];
+    return account.data.amount;
+}
+const coreVault = defineArtemisProgram({
+    address: "11111111111111111111111111111111",
+    instructions: { close: { accounts: [{ name: "vault", writable: true }, { name: "receiver", writable: true, optional: true }], args: [{ name: "discriminator", type: "u8", value: 2 }, { name: "mode", type: { kind: "enum", variants: ["keep", "sweep"] } }] } },
+    errors: { vaultFrozen: { code: 6000 } }
+});
+const coreClose = coreVault.instructions.close({ vault: "vault", mode: "sweep" });
+const coreReceiver: string | undefined = coreVault.instructions.close.parse(coreClose).accounts.receiver?.address;
+const coreLoose: ArtemisProgram = artemisProgramFromCodama({}, { skipUnsupported: true });
+const coreDefinition: ArtemisProgramDefinition = artemisSolanaProgramDefinition("token");
+const coreSkipped = artemisProgramDefinitionFromCodama({}, { maxLength: 1232 }).unsupported;
+void [coreRole, coreDelta, coreAta, coreMemo, coreUnits, coreProgramFixture, coreReceiver, coreLoose, coreDefinition, coreSkipped, coreVault.errors.vaultFrozen.code, ArtemisProgramError, ArtemisCodamaError];
+// @ts-expect-error an account that must sign takes a signer
+coreSystem.instructions.transferSol({ source: "address", destination: "destination", amount: 1n });
+// @ts-expect-error a mode is one of the definition's names or its position
+coreVault.instructions.close({ vault: "vault", mode: "burn" });
+// @ts-expect-error the vault account is required
+coreVault.instructions.close({ mode: "keep" });
+// @ts-expect-error only bundled programs have a bundled definition
+artemisSolanaProgramDefinition("token2022");

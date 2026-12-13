@@ -19,6 +19,9 @@ node --test ${ARTEMIS_TEST_CONCURRENCY:+--test-concurrency="$ARTEMIS_TEST_CONCUR
   tools/artemis-kit-adapter/rpc-http.test.cjs \
   tools/artemis-kit-adapter/rpc-api.contract.cjs \
   tools/artemis-kit-adapter/accounts.contract.cjs \
+  tools/artemis-kit-adapter/programs.contract.cjs \
+  tools/artemis-kit-adapter/codama.contract.cjs \
+  tools/artemis-kit-adapter/solana-programs.contract.cjs \
   tools/artemis-kit-adapter/v1.contract.cjs \
   tools/artemis-kit-adapter/v1-prepared.contract.cjs \
   tools/artemis-kit-adapter/v1-budget.contract.cjs \
@@ -65,6 +68,8 @@ printf '{"name":"artemis-local-consumer","version":"1.0.0","private":true}\n' > 
   node -e 'const { createArtemisRpc }=require("@selenus/artemis-kit-adapter/rpc-api");const rpc=createArtemisRpc({request:async body=>JSON.stringify({jsonrpc:"2.0",id:JSON.parse(body).id,result:{context:{slot:5},value:18446744073709551615n.toString()}}).replace(/"(\d{20})"/,"$1")});rpc.getBalance("1".repeat(32)).send().then(r=>{if(r.value!==18446744073709551615n||r.context.slot!==5n)process.exit(1)})'
   node --input-type=module -e 'import { artemisAccountFilters } from "@selenus/artemis-kit-adapter/accounts";import { compileArtemisLayout } from "@selenus/artemis-kit-adapter/binary";const filters=artemisAccountFilters(compileArtemisLayout({kind:"struct",fields:[["owner","address"],["amount","u64"]]}),{amount:1n});if(filters.length!==2||filters[0].dataSize!==40n||filters[1].memcmp.offset!==32n||filters[1].memcmp.bytes!=="AQAAAAAAAAA=")process.exit(1)'
   node --input-type=module -e 'import { stringifyArtemisRpcJson } from "@selenus/artemis-kit-adapter/json";if(stringifyArtemisRpcJson(18446744073709551615n)!=="18446744073709551615")process.exit(1)'
+  node -e 'const { artemisSystemProgram, artemisAssociatedTokenProgram }=require("@selenus/artemis-kit-adapter/solana-programs");const payer={address:"1".repeat(32),signTransactions:async()=>[]};const i=artemisSystemProgram().instructions.transferSol({source:payer,destination:"1".repeat(32),amount:5});if(i.data.length!==12||i.data[0]!==2||i.accounts[0].role!==3||artemisSystemProgram().parseInstruction(i).data.amount!==5n)process.exit(1);if(artemisAssociatedTokenProgram().pdas.associatedToken({owner:"1".repeat(32),tokenProgram:"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",mint:"So11111111111111111111111111111111111111112"})[0]!==artemisAssociatedTokenProgram().instructions.createAssociatedTokenIdempotent({payer,owner:"1".repeat(32),mint:"So11111111111111111111111111111111111111112"}).accounts[1].address)process.exit(1)'
+  node --input-type=module -e 'import { defineArtemisProgram } from "@selenus/artemis-kit-adapter/programs";import { artemisProgramFromCodama } from "@selenus/artemis-kit-adapter/codama";const idl={kind:"rootNode",standard:"codama",version:"1.0.0",program:{kind:"programNode",name:"ping",publicKey:"1".repeat(32),instructions:[{kind:"instructionNode",name:"ping",accounts:[],arguments:[{kind:"instructionArgumentNode",name:"discriminator",type:{kind:"numberTypeNode",format:"u8",endian:"le"},defaultValue:{kind:"numberValueNode",number:9},defaultValueStrategy:"omitted"}],discriminators:[{kind:"fieldDiscriminatorNode",name:"discriminator",offset:0}]}]}};const read=artemisProgramFromCodama(idl),own=defineArtemisProgram({address:"1".repeat(32),instructions:{ping:{args:[{name:"discriminator",type:"u8",value:9}]}}});if(read.instructions.ping().data[0]!==9||own.identifyInstruction(read.instructions.ping())!=="ping")process.exit(1)'
 )
 # The upstream-neutral core is installed into a separate, empty consumer.
 node tools/artemis-kit-adapter/stage.cjs --core "$work/core"
@@ -78,6 +83,7 @@ cp tools/artemis-kit-adapter/core-consumer.ts "$work/core-consumer/consumer.cts"
   npm install --offline --ignore-scripts --no-audit --no-fund "$work/$core_tarball"
   node -e 'const fs=require("node:fs");const assert=require("node:assert/strict");assert.deepEqual(fs.readdirSync("node_modules").filter(x=>!x.startsWith(".")),["@selenus"]);assert.deepEqual(fs.readdirSync("node_modules/@selenus"),["artemis-core"]);const core=require("@selenus/artemis-core");assert.equal(core.encodeArtemisAddress(new Uint8Array(32)),"1".repeat(32))'
   node --input-type=module -e 'import { prepareArtemisLegacy } from "@selenus/artemis-core/legacy";import { createArtemisRpcTransport } from "@selenus/artemis-core/rpc";if(typeof prepareArtemisLegacy!=="function"||typeof createArtemisRpcTransport!=="function")process.exit(1)'
+  node --input-type=module -e 'import { artemisTokenProgram, artemisComputeBudgetProgram } from "@selenus/artemis-core/solana-programs";import { artemisProgramDefinitionFromCodama } from "@selenus/artemis-core/codama";import { defineArtemisProgram } from "@selenus/artemis-core";const limit=artemisComputeBudgetProgram().instructions.setComputeUnitLimit({units:200000});if(limit.data.length!==5||"accounts" in limit||artemisTokenProgram().identifyAccount(new Uint8Array(82))!=="mint"||typeof artemisProgramDefinitionFromCodama!=="function"||typeof defineArtemisProgram!=="function")process.exit(1)'
 )
 # The offline gate never contacts a registry or needs Kit declarations.
 if [[ "$mode" == --offline ]]; then
@@ -92,9 +98,18 @@ if [[ "$mode" == --offline ]]; then
   )
   exit 0
 fi
-# Upstream packages are used only in this disposable type-checking fixture.
+# Upstream packages are used only in this disposable type-checking fixture. They
+# are named in one command: a later install without saving removes the earlier ones.
+# The program clients are the ones generated from the IDLs the bundled programs are read from.
 npm install --prefix "$work/adapter" --no-save --package-lock=false --ignore-scripts --no-audit --no-fund \
-  @solana/kit@8.6.0 @solana/rpc-spec-types@8.6.0 typescript@5.9.3 @types/node@22.15.3
+  @solana/kit@8.6.0 @solana/rpc-spec-types@8.6.0 typescript@5.9.3 @types/node@22.15.3 \
+  @solana-program/system@0.16.0 @solana-program/token@0.18.0 @solana-program/compute-budget@0.20.0 \
+  @solana-program/memo@0.16.0 @solana-program/address-lookup-table@0.16.0 @solana-program/stake@0.11.0 \
+  @solana-program/record@0.6.0 @solana-program/token-2022@0.20.2
+# The IDLs are fetched at fixed commits and checked against recorded hashes; the
+# bundled programs must be exactly what the reader makes of them.
+node tools/artemis-kit-adapter/build-solana-programs.cjs --fetch "$work/idl"
+node tools/artemis-kit-adapter/build-solana-programs.cjs --check "$work/idl"
 cp tools/artemis-kit-adapter/consumer.ts "$work/adapter/consumer.mts"
 cp tools/artemis-kit-adapter/consumer.ts "$work/adapter/consumer.cts"
 cp tools/artemis-kit-adapter/upstream.contract.mjs "$work/adapter/upstream.contract.mjs"
@@ -104,7 +119,7 @@ cp advanced/artemis-react-native/raw-rpc.d.ts "$work/adapter/native-raw-rpc.d.ct
   cd "$work/adapter"
   ./node_modules/.bin/tsc --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext \
     consumer.mts consumer.cts
-  node --test upstream.contract.mjs
+  ARTEMIS_IDL_DIR="$work/idl" node --test upstream.contract.mjs
 )
 (
   cd "$work/core-consumer"
@@ -120,4 +135,5 @@ if [[ "${ARTEMIS_BENCHMARK:-0}" == 1 ]]; then
   node --expose-gc tools/artemis-kit-adapter/bench-layout.cjs --kit "$work/adapter"
   node tools/artemis-kit-adapter/bench-keys.cjs --kit "$work/adapter"
   node tools/artemis-kit-adapter/bench-rpc-api.cjs --kit "$work/adapter"
+  node tools/artemis-kit-adapter/bench-programs.cjs --kit "$work/adapter" --idl "$work/idl"
 fi

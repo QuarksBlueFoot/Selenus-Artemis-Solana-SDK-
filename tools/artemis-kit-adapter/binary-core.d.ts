@@ -32,7 +32,8 @@ export type ArtemisWireSchema = ArtemisWireScalar
     | { readonly kind: "map"; readonly key: ArtemisWireKeySchema; readonly value: ArtemisWireSchema; readonly maxLength: number; readonly prefix?: ArtemisWireLengthPrefix }
     | { readonly kind: "set"; readonly item: ArtemisWireKeySchema; readonly maxLength: number; readonly prefix?: ArtemisWireLengthPrefix }
     | { readonly kind: "sentinelArray"; readonly item: ArtemisWireSchema; readonly sentinel: Uint8Array; readonly maxLength: number }
-    | { readonly kind: "union"; readonly variants: readonly (readonly [number, ArtemisWireSchema])[]; readonly tag?: ArtemisWireTag }
+    /** `names`, one per variant in order, are not used by the layout: a program client reads and writes a named union as { __kind: "Name", ... }. */
+    | { readonly kind: "union"; readonly variants: readonly (readonly [number, ArtemisWireSchema])[]; readonly tag?: ArtemisWireTag; readonly names?: readonly string[] }
     /** Named variants, written as their position in the list. */
     | { readonly kind: "enum"; readonly variants: readonly string[]; readonly tag?: ArtemisWireTag }
     | { readonly kind: "tuple"; readonly items: readonly ArtemisWireSchema[] }

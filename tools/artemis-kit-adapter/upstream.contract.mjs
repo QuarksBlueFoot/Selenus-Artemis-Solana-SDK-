@@ -1570,3 +1570,359 @@ test('a devnet node answers the same through Kit and through the Artemis RPC API
     });
     t.diagnostic(frozen.length + ' frozen accounts selected on the node; ' + keys.length + ' read whole and compared with the parsed view');
 });
+
+import * as kitNs from '@solana/kit';
+import * as kitSystemClient from '@solana-program/system';
+import * as kitTokenClient from '@solana-program/token';
+import * as kitComputeBudgetClient from '@solana-program/compute-budget';
+import * as kitMemoClient from '@solana-program/memo';
+import * as kitLookupTableClient from '@solana-program/address-lookup-table';
+import * as kitStakeClient from '@solana-program/stake';
+import * as kitRecordClient from '@solana-program/record';
+import * as kitToken2022Client from '@solana-program/token-2022';
+import { defineArtemisProgram } from '@selenus/artemis-kit-adapter/programs';
+import { artemisProgramDefinitionFromCodama, artemisProgramFromCodama } from '@selenus/artemis-kit-adapter/codama';
+import { artemisSystemProgram, artemisTokenProgram, artemisAssociatedTokenProgram, artemisComputeBudgetProgram, artemisMemoProgram,
+    artemisAddressLookupTableProgram, artemisStakeProgram, artemisSolanaProgramDefinition } from '@selenus/artemis-kit-adapter/solana-programs';
+
+// The generated clients, by the name each bundled program has here: the package, the prefix of its exports, the client.
+const GENERATED_PROGRAMS = {
+    system: [kitSystemClient, 'System', artemisSystemProgram],
+    token: [kitTokenClient, 'Token', artemisTokenProgram],
+    associatedToken: [kitTokenClient, 'AssociatedToken', artemisAssociatedTokenProgram],
+    computeBudget: [kitComputeBudgetClient, 'ComputeBudget', artemisComputeBudgetProgram],
+    memo: [kitMemoClient, 'Memo', artemisMemoProgram],
+    addressLookupTable: [kitLookupTableClient, 'AddressLookupTable', artemisAddressLookupTableProgram],
+    stake: [kitStakeClient, 'Stake', artemisStakeProgram]
+};
+
+/**
+ * Runs one program client against the generated client for the same program:
+ * every instruction on generated inputs, every account type, derived address
+ * and error message. Returns what was compared.
+ */
+async function compareWithGeneratedClient(definition, program, client, title, payer, seed) {
+    let state = seed >>> 0;
+    const next = n => { state ^= state << 13; state >>>= 0; state ^= state >>> 17; state ^= state << 5; state >>>= 0; return state % n; };
+    const bytes = n => Uint8Array.from({ length: n }, () => next(256));
+    const key = () => kitNs.address(encodeArtemisAddress(bytes(32)));
+    const pascal = name => name[0].toUpperCase() + name.slice(1);
+    const text = n => Array.from({ length: n }, () => 'abcdefghijklmnopqrstuvwxyz0123456789 \u00e9'[next(38)]).join('');
+    const hidden = type => type.kind === 'constant' || type.kind === 'padding';
+    // A value for a schema, in the shape Kit's generated functions accept: an enum is its position.
+    const valueFor = schema => {
+        if (typeof schema === 'string') {
+            switch (schema) {
+                case 'bool': return next(2) === 1;
+                case 'address': return key();
+                case 'u8': return next(256);
+                case 'i8': return next(256) - 128;
+                case 'u16': case 'shortU16': return next(65536);
+                case 'i16': return next(65536) - 32768;
+                case 'u32': return next(2 ** 32);
+                case 'i32': return next(2 ** 32) - 2 ** 31;
+                case 'u64': return next(3) === 0 ? next(1000) : BigInt(next(2 ** 32)) * BigInt(next(2 ** 32));
+                case 'i64': return BigInt(next(2 ** 32)) * BigInt(next(2 ** 31)) * (next(2) ? 1n : -1n);
+                case 'u128': return BigInt(next(2 ** 32)) ** 3n;
+                case 'f32': return Math.fround(next(1000) / 8);
+                case 'f64': return next(100000) / 64;
+                default: throw new Error('no generator for ' + schema);
+            }
+        }
+        switch (schema.kind) {
+            case 'utf8': return text(schema.length !== undefined ? next(schema.length) : next(Math.min(schema.maxLength, 24)));
+            case 'bytes': return bytes(schema.length ?? next(Math.min(schema.maxLength, 40)));
+            case 'option': return next(3) === 0 ? null : valueFor(schema.item);
+            case 'enum': return next(schema.variants.length);
+            case 'array': return Array.from({ length: schema.length ?? next(Math.min(schema.maxLength, 4)) }, () => valueFor(schema.item));
+            case 'tuple': return schema.items.map(valueFor);
+            case 'struct': return Object.fromEntries(schema.fields.filter(([, type]) => !hidden(type)).map(([name, type]) => [name, valueFor(type)]));
+            case 'union': {
+                const i = next(schema.variants.length), item = schema.variants[i][1], inner = valueFor(item), __kind = pascal(schema.names[i]);
+                return item.kind === 'struct' ? { __kind, ...inner } : { __kind, fields: inner };
+            }
+            case 'map': return new Map(Array.from({ length: next(4) }, () => [valueFor(schema.key), valueFor(schema.value)]));
+            default: throw new Error('no generator for ' + schema.kind);
+        }
+    };
+    // What Kit's decoders return, in the shape a program client returns.
+    const fromKit = (value, schema) => {
+        if (typeof schema === 'string') return value;
+        switch (schema.kind) {
+            case 'option': return value.__option === 'None' ? null : fromKit(value.value, schema.item);
+            case 'enum': return schema.variants[value];
+            case 'array': return value.map(item => fromKit(item, schema.item));
+            case 'tuple': return value.map((item, i) => fromKit(item, schema.items[i]));
+            case 'struct': return Object.fromEntries(schema.fields.filter(([, type]) => !hidden(type)).map(([name, type]) => [name, fromKit(value[name], type)]));
+            case 'bytes': return Uint8Array.from(value);
+            case 'union': {
+                const item = schema.variants[schema.names.findIndex(entry => pascal(entry) === value.__kind)][1];
+                return item.kind === 'struct' ? { __kind: value.__kind, ...fromKit(value, item) } : { __kind: value.__kind, fields: fromKit(value.fields, item) };
+            }
+            default: return value;
+        }
+    };
+    const seen = { instructions: 0, built: 0, refused: 0, accounts: 0, pdas: 0, errors: 0 };
+    const kinds = client[title + 'Instruction'], identify = client['identify' + title + 'Instruction'];
+    for (const [name, spec] of Object.entries(definition.instructions ?? {})) {
+        seen.instructions++;
+        let build = client['get' + pascal(name) + 'InstructionAsync'] ?? client['get' + pascal(name) + 'Instruction'];
+        let parse = client['parse' + pascal(name) + 'Instruction'];
+        if (name === 'batch' && client.getBatchInstructionDataCodec) {
+            // The token packages export a hand-written helper under the generated name, so the generated data codec stands in.
+            const codec = client.getBatchInstructionDataCodec();
+            build = input => ({ data: Uint8Array.from(codec.encode(input)), programAddress: definition.address });
+            parse = instruction => ({ programAddress: instruction.programAddress, data: codec.decode(instruction.data) });
+        }
+        assert.ok(build && parse, title + ' has no generated ' + name);
+        const schema = { kind: 'struct', fields: spec.args.map(argument => [argument.name, argument.type]) };
+        for (let round = 0; round < 60; round++) {
+            const input = {};
+            for (const account of spec.accounts) {
+                // The generated functions leave identity and payer defaults to their plugin wrapper, so those are always given.
+                const leave = (account.optional || account.default) && !account.default?.identity && next(3) === 0;
+                if (leave && !account.default?.payer) continue;
+                const address = key();
+                input[account.name] = account.default?.payer && leave ? payer
+                    : account.default?.pda ? [address, next(256)]
+                    : account.signer === true || (account.signer === 'either' && next(2)) ? kitNs.createNoopSigner(address) : address;
+            }
+            for (const argument of spec.args) {
+                if ('value' in argument || (argument.default && next(3) === 0)) continue;
+                const value = valueFor(argument.type);
+                // The generated functions replace a falsy argument with its default; that difference is pinned in its own test.
+                if (argument.default && !value) continue;
+                input[argument.name] = value;
+            }
+            for (const group of spec.remainingAccounts ?? []) {
+                input[group.arg] = Array.from({ length: next(4) }, () => group.signer ? kitNs.createNoopSigner(key()) : key());
+            }
+            let expected;
+            try { expected = await build(input); } catch (error) {
+                // What the generated client refuses, this one refuses.
+                assert.throws(() => program.instructions[name](input), undefined, title + '.' + name + ' accepted what the generated client refused: ' + error.message);
+                seen.refused++;
+                continue;
+            }
+            assert.deepStrictEqual(program.instructions[name](input), expected, title + '.' + name);
+            const theirs = parse(expected), ours = program.instructions[name].parse(expected);
+            assert.deepStrictEqual({ ...ours.accounts }, theirs.accounts ?? {}, title + '.' + name + ' accounts');
+            assert.deepStrictEqual(ours.data, fromKit(theirs.data, schema), title + '.' + name + ' data');
+            assert.equal(ours.programAddress, theirs.programAddress);
+            if (kinds && identify) {
+                assert.equal(pascal(program.identifyInstruction(expected)), kinds[identify(expected)], title + '.' + name + ' identify');
+                assert.equal(program.parseInstruction(expected).name, name);
+            }
+            seen.built++;
+        }
+    }
+    const which = client['identify' + title + 'Account'];
+    for (const [name, spec] of Object.entries(definition.accounts ?? {})) {
+        const codec = client['get' + pascal(name) + 'Codec']();
+        for (let round = 0; round < 200; round++) {
+            const value = valueFor(spec.type);
+            for (const field of Object.keys(spec.fixed ?? {})) delete value[field];
+            let untouched = true;
+            for (const field of Object.keys(spec.defaults ?? {})) if (next(2)) delete value[field]; else untouched = false;
+            // The same record goes to both: an enum by position, a safe integer where a 64-bit value is expected.
+            const data = program.accounts[name].encode(value);
+            assert.deepStrictEqual(data, Uint8Array.from(codec.encode(value)), title + '.' + name + ' encode');
+            assert.deepStrictEqual(program.accounts[name].decode(data), fromKit(codec.decode(data), spec.type), title + '.' + name + ' decode');
+            if (untouched) {
+                assert.ok(program.accounts[name].matches(data));
+                if (which) assert.equal(pascal(program.identifyAccount(data)), client[title + 'Account'][which(data)]);
+            }
+            seen.accounts++;
+        }
+    }
+    for (const [name, spec] of Object.entries(definition.pdas ?? {})) {
+        const find = client['find' + pascal(name) + 'Pda'];
+        for (let round = 0; round < 50; round++) {
+            const seeds = Object.fromEntries(spec.seeds.filter(entry => entry.name).map(entry => [entry.name, valueFor(entry.type)]));
+            assert.deepStrictEqual([...program.pdas[name](seeds)], [...await find(seeds)], title + '.' + name);
+            seen.pdas++;
+        }
+    }
+    const message = client['get' + title + 'ErrorMessage'];
+    for (const [name, spec] of Object.entries(definition.errors ?? {})) {
+        assert.deepStrictEqual(program.getError(spec.code), { code: spec.code, name, message: message(spec.code) }, title + ' error ' + name);
+        seen.errors++;
+    }
+    return seen;
+}
+
+test('the bundled program clients build, read and identify what the generated clients do', async () => {
+    const payer = kitNs.createNoopSigner(kitNs.address(encodeArtemisAddress(new Uint8Array(32).fill(9))));
+    const totals = { instructions: 0, built: 0, refused: 0, accounts: 0, pdas: 0, errors: 0 }, per = {};
+    let seed = 0x9e3779b9;
+    for (const [name, [client, title, bundled]] of Object.entries(GENERATED_PROGRAMS)) {
+        const seen = await compareWithGeneratedClient(artemisSolanaProgramDefinition(name), bundled({ payer }), client, title, payer, seed += 0x1000193);
+        for (const part of Object.keys(totals)) totals[part] += seen[part];
+        per[name] = seen.instructions;
+        assert.equal(bundled().address, client[title.replace(/[A-Z]/g, (letter, at) => (at ? '_' : '') + letter).toUpperCase() + '_PROGRAM_ADDRESS']);
+    }
+    assert.deepStrictEqual(per, { system: 14, token: 28, associatedToken: 3, computeBudget: 5, memo: 1, addressLookupTable: 5, stake: 17 });
+    // Every instruction of every program, sixty inputs each, none skipped.
+    assert.deepStrictEqual(totals, { instructions: 73, built: 73 * 60, refused: 0, accounts: 6 * 200, pdas: 2 * 50, errors: 47 });
+});
+
+const idlDirectory = process.env.ARTEMIS_IDL_DIR;
+test('clients read from the published IDLs match the bundled data and the generated clients, Token-2022 included', { skip: !idlDirectory }, async () => {
+    const idl = file => JSON.parse(readFileSync(idlDirectory + '/' + file + '.json', 'utf8'));
+    // The bundled definitions are these IDLs, read by the same interpreter.
+    for (const [file, program, name] of [['system', undefined, 'system'], ['token', undefined, 'token'], ['token', 'associatedToken', 'associatedToken'],
+        ['compute-budget', undefined, 'computeBudget'], ['memo', undefined, 'memo'], ['address-lookup-table', undefined, 'addressLookupTable'], ['stake', undefined, 'stake']]) {
+        // A group the program does not have is left out of the bundled text.
+        const read = Object.fromEntries(Object.entries(artemisProgramDefinitionFromCodama(idl(file), { program })).filter(([, group]) => typeof group === 'string' || Object.keys(group).length > 0));
+        assert.deepStrictEqual(read, artemisSolanaProgramDefinition(name), name);
+    }
+    const payer = kitNs.createNoopSigner(kitNs.address(encodeArtemisAddress(new Uint8Array(32).fill(9))));
+    const record = artemisProgramDefinitionFromCodama(idl('record'));
+    assert.deepStrictEqual(await compareWithGeneratedClient(record, defineArtemisProgram(record, { payer }), kitRecordClient, 'Record', payer, 0x51ed270b),
+        { instructions: 5, built: 300, refused: 0, accounts: 200, pdas: 0, errors: 2 });
+
+    // Token-2022 keeps its mint and token extensions behind an offset type this reader refuses; everything else is read.
+    assert.throws(() => artemisProgramDefinitionFromCodama(idl('token-2022')), error => error.name === 'ArtemisCodamaError' && error.path === 'token2022.accounts.mint.extensions');
+    const token2022 = artemisProgramDefinitionFromCodama(idl('token-2022'), { skipUnsupported: true });
+    assert.deepStrictEqual(token2022.unsupported.map(entry => [entry.group, entry.name, entry.reason]), [
+        ['accounts', 'mint', 'Unsupported type hiddenPrefixTypeNode at token2022.accounts.mint.extensions'],
+        ['accounts', 'token', 'Unsupported type hiddenPrefixTypeNode at token2022.accounts.token.extensions']]);
+    const client = artemisProgramFromCodama(idl('token-2022'), { skipUnsupported: true, payer });
+    assert.deepStrictEqual(await compareWithGeneratedClient(token2022, client, kitToken2022Client, 'Token2022', payer, 0x2545f491),
+        { instructions: 100, built: 6000, refused: 0, accounts: 200, pdas: 0, errors: 20 });
+});
+
+test('Kit compiles and signs instructions from the bundled clients to the bytes it produces from generated ones', async () => {
+    const seed = new Uint8Array(32).fill(7), mint = kitNs.address(encodeArtemisAddress(new Uint8Array(32).fill(5))), owner = kitNs.address(encodeArtemisAddress(new Uint8Array(32).fill(6)));
+    const kitSigner = await createKeyPairSignerFromPrivateKeyBytes(seed), artemisSigner = createArtemisKeyPairSigner(seed);
+    assert.equal(artemisSigner.address, kitSigner.address);
+    const lifetime = { blockhash: kitNs.blockhash(encodeArtemisAddress(new Uint8Array(32).fill(3))), lastValidBlockHeight: 500n };
+    const [ata] = await kitTokenClient.findAssociatedTokenPda({ owner, tokenProgram: kitTokenClient.TOKEN_PROGRAM_ADDRESS, mint });
+    const generated = [
+        kitComputeBudgetClient.getSetComputeUnitLimitInstruction({ units: 200000 }),
+        kitSystemClient.getTransferSolInstruction({ source: kitSigner, destination: owner, amount: 5000n }),
+        await kitTokenClient.getCreateAssociatedTokenIdempotentInstructionAsync({ payer: kitSigner, owner, mint }),
+        kitTokenClient.getTransferCheckedInstruction({ source: ata, mint, destination: ata, authority: kitSigner, amount: 1n, decimals: 6 }),
+        kitMemoClient.getAddMemoInstruction({ memo: 'gm', signers: [kitSigner] })
+    ];
+    const bundled = signer => [
+        artemisComputeBudgetProgram().instructions.setComputeUnitLimit({ units: 200000 }),
+        artemisSystemProgram().instructions.transferSol({ source: signer, destination: owner, amount: 5000 }),
+        artemisAssociatedTokenProgram().instructions.createAssociatedTokenIdempotent({ payer: signer, owner, mint }),
+        artemisTokenProgram().instructions.transferChecked({ source: ata, mint, destination: ata, authority: signer, amount: 1, decimals: 6 }),
+        artemisMemoProgram().instructions.addMemo({ memo: 'gm', signers: [signer] })
+    ];
+    assert.deepStrictEqual(bundled(kitSigner), generated);
+    // Kit finds the signers on the account metas and signs; so does the Artemis signer, with no Kit code in the path.
+    const viaKit = async (payer, instructions) => kitNs.getBase64EncodedWireTransaction(await signTransactionMessageWithSigners(kitNs.pipe(
+        kitNs.createTransactionMessage({ version: 0 }), message => kitNs.setTransactionMessageFeePayerSigner(payer, message),
+        message => kitNs.setTransactionMessageLifetimeUsingBlockhash(lifetime, message), message => kitNs.appendTransactionMessageInstructions(instructions, message))));
+    const expected = await viaKit(kitSigner, generated);
+    assert.equal(await viaKit(kitSigner, bundled(kitSigner)), expected);
+    assert.equal(await viaKit(artemisSigner, bundled(artemisSigner)), expected);
+    const own = await signArtemisKitTransactionMessage({ version: 0, feePayer: artemisSigner, lifetimeConstraint: lifetime, instructions: bundled(artemisSigner) });
+    assert.equal(Buffer.from(encodeWithoutKit(own)).toString('base64'), expected);
+});
+
+test('an argument given as zero is kept, where the generated client replaces it with the default', async () => {
+    const table = kitNs.address(encodeArtemisAddress(new Uint8Array(32).fill(4))), authority = kitNs.createNoopSigner(kitNs.address(encodeArtemisAddress(new Uint8Array(32).fill(3))));
+    const program = artemisAddressLookupTableProgram();
+    const given = bump => ({ address: [table, 168], authority, payer: authority, recentSlot: 5n, ...(bump === undefined ? {} : { bump }) });
+    const last = instruction => instruction.data[instruction.data.length - 1];
+    // Left out, the bump comes from the derived address on both sides; given as 7, both write 7.
+    for (const bump of [undefined, 7]) {
+        assert.deepStrictEqual(program.instructions.createLookupTable(given(bump)), await kitLookupTableClient.getCreateLookupTableInstructionAsync(given(bump)));
+    }
+    // Given as 0, the generated code's `if (!args.bump)` discards it. Here the caller's value stands.
+    assert.equal(last(await kitLookupTableClient.getCreateLookupTableInstructionAsync(given(0))), 168);
+    assert.equal(last(program.instructions.createLookupTable(given(0))), 0);
+
+    // Built for a deployment at another address, both derive the token account under that address.
+    const elsewhere = kitNs.address(encodeArtemisAddress(new Uint8Array(32).fill(8))), owner = kitNs.address(encodeArtemisAddress(new Uint8Array(32).fill(6)));
+    const mint = kitNs.address(encodeArtemisAddress(new Uint8Array(32).fill(5))), input = { payer: authority, owner, mint };
+    const generated = await kitTokenClient.getCreateAssociatedTokenIdempotentInstructionAsync(input, { programAddress: elsewhere });
+    const bundled = artemisAssociatedTokenProgram().instructions.createAssociatedTokenIdempotent(input, { programAddress: elsewhere });
+    assert.deepStrictEqual(bundled, generated);
+    assert.equal(bundled.accounts[1].address, (await kitTokenClient.findAssociatedTokenPda({ owner, tokenProgram: kitTokenClient.TOKEN_PROGRAM_ADDRESS, mint }, { programAddress: elsewhere }))[0]);
+    assert.notEqual(bundled.accounts[1].address, artemisAssociatedTokenProgram().instructions.createAssociatedTokenIdempotent(input).accounts[1].address);
+});
+
+test('a missing account and another instruction\'s data are refused, where the generated clients build and read them', () => {
+    const where = kitNs.address(encodeArtemisAddress(new Uint8Array(32).fill(4))), authority = kitNs.createNoopSigner(kitNs.address(encodeArtemisAddress(new Uint8Array(32).fill(3))));
+    const token = artemisTokenProgram(), refuses = (run, reason) => assert.throws(run, error => error.name === 'ArtemisProgramError' && error.reason === reason);
+    // Where a missing account is padded, the generated code puts the program itself in the destination's place.
+    assert.equal(kitTokenClient.getTransferInstruction({ source: where, authority, amount: 1n }).accounts[1].address, kitTokenClient.TOKEN_PROGRAM_ADDRESS);
+    refuses(() => token.instructions.transfer({ source: where, authority, amount: 1n }), 'missing-account');
+    // Where it is omitted, the generated code leaves a hole in the account list.
+    assert.equal(kitSystemClient.getTransferSolInstruction({ destination: where, amount: 1n }).accounts[0], undefined);
+    refuses(() => artemisSystemProgram().instructions.transferSol({ destination: where, amount: 1n }), 'missing-account');
+    // A generated parser decodes whatever it is handed: here a mint is read as a transfer.
+    const mintTo = kitTokenClient.getMintToInstruction({ mint: where, token: where, mintAuthority: authority, amount: 7n });
+    assert.deepStrictEqual(kitTokenClient.parseTransferInstruction(mintTo).data, { discriminator: 7, amount: 7n });
+    refuses(() => token.instructions.transfer.parse(mintTo), 'not-this-instruction');
+    assert.equal(token.parseInstruction(mintTo).name, 'mintTo');
+});
+
+test('a program error is found where Kit finds it, in the errors Kit throws', () => {
+    const token = artemisTokenProgram(), system = artemisSystemProgram();
+    const message = { instructions: [{ programAddress: system.address }, { programAddress: token.address }, { programAddress: system.address }] };
+    const stream = keyStream(0x70726f67);
+    let found = 0;
+    for (let round = 0; round < 400; round++) {
+        const index = stream.int(4), code = stream.int(24), err = { InstructionError: [index, stream.int(8) === 0 ? 'InvalidAccountData' : { Custom: code }] };
+        const thrown = kitNs.getSolanaErrorFromTransactionError(err);
+        const preflight = kitNs.getSolanaErrorFromJsonRpcError({ code: -32002, message: 'Transaction simulation failed', data: { err, logs: [], accounts: null, unitsConsumed: 0, returnData: null } });
+        for (const [program, isError, messageOf] of [[token, kitTokenClient.isTokenError, kitTokenClient.getTokenErrorMessage], [system, kitSystemClient.isSystemError, kitSystemClient.getSystemErrorMessage]]) {
+            // Kit answers whether the failed instruction belongs to the program; a code the program does not define has no name here.
+            const expected = isError(thrown, message) && program.getError(thrown.context.code) !== undefined
+                ? { code: thrown.context.code, name: program.getError(thrown.context.code).name, message: messageOf(thrown.context.code), instructionIndex: index } : undefined;
+            for (const source of [err, thrown, preflight, { context: { slot: 1n }, value: { err, logs: [] } }, new Error('wrapped', { cause: thrown })]) {
+                assert.deepStrictEqual(program.findError(source, message), expected, JSON.stringify(err));
+            }
+            if (expected) { found++; assert.ok(isError(thrown, message, expected.code)); }
+        }
+    }
+    assert.ok(found > 100, String(found));
+});
+
+test('devnet runs instructions built by the bundled clients and reports a program error by name', { skip: !live }, async t => {
+    const rpc = createArtemisRpc(process.env.ARTEMIS_DEVNET_RPC || 'https://api.devnet.solana.com');
+    const WRAPPED = 'So11111111111111111111111111111111111111112';
+    const system = artemisSystemProgram(), token = artemisTokenProgram(), associated = artemisAssociatedTokenProgram();
+    // A validator identity is a funded system account. Nothing is signed or sent: the node simulates without checking signatures.
+    const payer = createArtemisNoopSigner(await rpc.getSlotLeader().send());
+    const owner = encodeArtemisAddress(crypto.getRandomValues(new Uint8Array(32)));
+    const [ata] = associated.pdas.associatedToken({ owner, tokenProgram: token.address, mint: WRAPPED });
+    const { value: lifetime } = await rpc.getLatestBlockhash({ commitment: 'confirmed' }).send();
+    const simulate = async instructions => {
+        const message = { version: 0, feePayer: payer, lifetimeConstraint: lifetime, instructions };
+        const wire = Buffer.from(encodeWithoutKit(compileWithoutKit(message))).toString('base64');
+        const { value } = await rpc.simulateTransaction(wire, { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed',
+            accounts: { encoding: 'base64', addresses: [ata] } }).send();
+        return [value, message];
+    };
+    const setup = [
+        artemisComputeBudgetProgram().instructions.setComputeUnitLimit({ units: 400000 }),
+        artemisMemoProgram().instructions.addMemo({ memo: 'artemis program clients', signers: [payer] }),
+        associated.instructions.createAssociatedTokenIdempotent({ payer, owner, mint: WRAPPED }),
+        system.instructions.transferSol({ source: payer, destination: ata, amount: 1000000 }),
+        token.instructions.syncNative({ account: ata })
+    ];
+    const [created] = await simulate(setup);
+    assert.equal(created.err, null, JSON.stringify(created.err) + '\n' + (created.logs ?? []).join('\n'));
+    // The token program wrote this account in the simulation; the bundled layout reads it.
+    const account = token.accounts.token.decode(Buffer.from(created.accounts[0].data[0], 'base64'));
+    assert.deepStrictEqual([created.accounts[0].owner, account.mint, account.owner, account.amount, account.state, account.delegate, account.closeAuthority],
+        [token.address, WRAPPED, owner, 1000000n, 'initialized', null, null]);
+    assert.equal(token.identifyAccount(Buffer.from(created.accounts[0].data[0], 'base64')), 'token');
+    assert.ok(created.logs.some(line => line.includes(artemisMemoProgram().address)), 'the memo program did not run');
+
+    // More lamports than the payer holds: the System program's own error, at the instruction that raised it.
+    const [failed, message] = await simulate([...setup, system.instructions.transferSol({ source: payer, destination: owner, amount: 2n ** 62n })]);
+    // The Artemis RPC keeps these two as the integers Kit keeps them as.
+    assert.deepStrictEqual(failed.err, { InstructionError: [5n, { Custom: 1n }] });
+    assert.deepStrictEqual(system.findError(failed, message), { code: 1, name: 'resultWithNegativeLamports', message: 'account does not have enough SOL to perform the operation', instructionIndex: 5 });
+    // The Token program defines code 1 as well; the message says the instruction was not one of its own.
+    assert.equal(token.findError(failed, message), undefined);
+    t.diagnostic('simulated ' + setup.length + ' instructions from ' + payer.address + '; token account ' + ata + ' created and read back');
+});
