@@ -9,6 +9,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  ANDROID_SDK_PACKAGES: 'platform-tools platforms;android-35 build-tools;35.0.0'
+
 jobs:
   kit-adoption:
     name: Kit adapter package and upstream types (Node ${{ matrix.node }})
@@ -50,10 +53,8 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
-
-      - name: Install Android platforms
-        run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" || true
+        with:
+          packages: ${{ env.ANDROID_SDK_PACKAGES }}
 
       - name: Verify generated Kotlin client fixtures
         working-directory: tools/artemis-codegen
@@ -108,8 +109,8 @@ jobs:
             ~/.gradle/wrapper
           key: ${{ runner.os }}-gradle-mwa-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
       - uses: android-actions/setup-android@v3
-      - name: Install Android platforms
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" || true
+        with:
+          packages: ${{ env.ANDROID_SDK_PACKAGES }}
       - name: MWA walletlib 2.0 behavior tests
         # Runs the `*BehaviorTest` suite in the MWA module. These drive a
         # fake MwaClient through every walletlib-2.0-sensitive flow
@@ -142,8 +143,8 @@ jobs:
             ~/.gradle/wrapper
           key: ${{ runner.os }}-gradle-sv-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
       - uses: android-actions/setup-android@v3
-      - name: Install Android platforms
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" || true
+        with:
+          packages: ${{ env.ANDROID_SDK_PACKAGES }}
       - name: Seed Vault unit + contract/provider tests
         run: ./gradlew --no-daemon :artemis-seed-vault:testDebugUnitTest
       - name: Upload Seed Vault report on failure
@@ -170,8 +171,8 @@ jobs:
             ~/.gradle/wrapper
           key: ${{ runner.os }}-gradle-compat-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
       - uses: android-actions/setup-android@v3
-      - name: Install Android platforms
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" || true
+        with:
+          packages: ${{ env.ANDROID_SDK_PACKAGES }}
       - name: Client SDK compat runtime parity tests
         run: |
           ./gradlew --no-daemon \
@@ -209,8 +210,8 @@ jobs:
             ~/.gradle/wrapper
           key: ${{ runner.os }}-gradle-api-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
       - uses: android-actions/setup-android@v3
-      - name: Install Android platforms
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" || true
+        with:
+          packages: ${{ env.ANDROID_SDK_PACKAGES }}
       - name: Regenerate compat API snapshots
         run: ./gradlew --no-daemon dumpApi
       - name: Diff against committed snapshots
@@ -255,7 +256,7 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: android-actions/setup-android@v3
-      - name: Install Android platforms
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" || true
+        with:
+          packages: ${{ env.ANDROID_SDK_PACKAGES }}
       - name: Kotlin compile check
         run: ./gradlew --no-daemon compileDebugKotlin || ./gradlew --no-daemon compileKotlinJvm
