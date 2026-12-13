@@ -616,7 +616,8 @@ The package remains private and unpublished. CommonJS and ESM entry points are g
 | --- | --- |
 | `/transaction` | Compile, measure, encode, decode, decompile and compress Kit transaction message objects; same results as Kit for legacy, V0 and V1 |
 | `/legacy`, `/v1` | Prepared wire compilers, packet inspection and lookup-table selection by wire cost |
-| `/address`, `/text`, `/binary` | 32-byte Base58, bounded Base58/Base64/hex, and compiled binary layouts |
+| `/address`, `/text` | 32-byte Base58 and bounded Base58/Base64/hex |
+| `/binary` | Account and instruction layouts compiled from one schema: addresses, the fixed authority slots of token accounts, discriminators, enums, remainder fields, and reading one field at its offset without decoding the rest |
 | `/json`, `/rpc` | Lossless JSON and a structural RPC transport |
 | `/realtime` | Pooled WebSocket subscriptions with heartbeat, explicit gaps and a transport for Kit's subscriptions API |
 
@@ -627,7 +628,21 @@ const { transactionBytes } = measureArtemisKitTransaction(message); // no sortin
 const transaction = compileArtemisKitTransaction(message);          // the bytes Kit's compileTransaction returns
 ```
 
-Measured on one desktop (Intel Core i9-13900K, Node 26.15.0, one run), compiling a legacy transfer took 1.85 µs against 157.9 µs for Kit 8.6.0, a V0 swap with three lookup tables 9.15 µs against 490.2 µs, and a twelve-instruction V1 batch 23.2 µs against 1178.8 µs, with 2.8 KB, 16 KB and 23 KB of heap allocated per call against 185 KB, 537 KB and 1.4 MB. JSON parsing was 3.5 to 7.5 times faster, Base58 3.9 to 38 times, and subscription delivery 1.9 to 4.2 times in the same environment. These are desktop Node figures with wide run-to-run variation on Kit's side, not phone or React Native results. Scope, method and raw samples are in [the benchmark notes](docs/PERFORMANCE_BENCHMARKS.md#recorded-javascript-results-against-solana-kit-860).
+```ts
+import { compileArtemisLayout } from '@selenus/artemis-core/binary';
+
+const authority = { kind: 'option', item: 'address', tag: 'u32', fixed: true } as const;
+const tokenAccount = compileArtemisLayout({ kind: 'struct', fields: [
+    ['mint', 'address'], ['owner', 'address'], ['amount', 'u64'], ['delegate', authority],
+    ['state', { kind: 'enum', variants: ['uninitialized', 'initialized', 'frozen'] }],
+    ['isNative', { kind: 'option', item: 'u64', tag: 'u32', fixed: true }],
+    ['delegatedAmount', 'u64'], ['closeAuthority', authority]
+] });
+const amount = tokenAccount.readField(accountData, 'amount');   // one u64 at byte 64
+const account = tokenAccount.decode(accountData);               // the record Kit's codecs produce for the same bytes
+```
+
+Measured on one desktop (Intel Core i9-13900K, Node 26.15.0, one run), compiling a legacy transfer took 1.85 µs against 157.9 µs for Kit 8.6.0, a V0 swap with three lookup tables 9.15 µs against 490.2 µs, and a twelve-instruction V1 batch 23.2 µs against 1178.8 µs, with 2.8 KB, 16 KB and 23 KB of heap allocated per call against 185 KB, 537 KB and 1.4 MB. Decoding a 165-byte token account took 1.86 µs against 25.1 µs for the equivalent Kit codec composition, or 0.65 µs against 4.37 µs with raw keys and no Base58 on either side. JSON parsing was 3.5 to 7.5 times faster, Base58 3.9 to 38 times, and subscription delivery 1.9 to 4.2 times in the same environment. These are desktop Node figures with wide run-to-run variation on Kit's side, not phone or React Native results. Scope, method and raw samples are in [the benchmark notes](docs/PERFORMANCE_BENCHMARKS.md#recorded-javascript-results-against-solana-kit-860).
 
 It does not sign, derive keys, provide Kit's typed RPC methods or generate program clients, and it is not published. The full list of what is and is not covered is in [the adapter guide](tools/artemis-kit-adapter/README.md) and [the parity matrix](docs/PARITY_MATRIX.md#kit-transaction-object-mapping).
 

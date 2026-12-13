@@ -369,7 +369,7 @@ const amount = record.readField(accountData, 'amount');
 
 Projected reads visit only the selected statically positioned fixed-width field. They do not validate unrelated fields or account owner/discriminator; validate the full account when those invariants matter. Bytes are copied by default; explicit borrowBytes returns views into caller storage. Write inputs must remain stable and must not share the destination backing store. UTF-8 requires standard TextEncoder.encodeInto and fatal TextDecoder. No runtime imports, generated code, or external codec callbacks.
 
-The first subset uses Borsh-shaped count and byte prefixes but does not claim complete Borsh or Kit API/error compatibility. Later sections cover unions, map/set ordering, sentinel arrays and dependent lengths. Offset transforms and generic composition remain open. The pinned Kit 8.6.0 script compares u256, i256, f32 and f64 with Kit's codecs at every offset of a mixed record. Kit already has composable codecs and dependent decoding; Artemis's distinct design is a compiled bounded schema with direct field projection, not a claim of industry-first binary serialization.
+The first subset uses Borsh-shaped count and byte prefixes but does not claim complete Borsh or Kit API/error compatibility. Later sections cover unions, map/set ordering, sentinel arrays, dependent lengths, and the [program account and instruction forms](#program-account-and-instruction-forms): addresses, selectable length prefixes, remainder fields, fixed option slots, enums, tuples, constants and padding. Offset transforms and generic composition remain open. The pinned Kit 8.6.0 script compares u256, i256, f32 and f64 with Kit's codecs at every offset of a mixed record. Kit already has composable codecs and dependent decoding; Artemis's distinct design is a compiled bounded schema with direct field projection, not a claim of industry-first binary serialization.
 
 Node 22.16.0 passed four local contract groups, including all 65,536 compact-u16 values, 20,000 independent DataView byte comparisons, integer boundaries, UTF-8, bounded nested structures, prototype names and ownership. The isolated TypeScript 5.8.3 fixture passed. Run node tools/artemis-kit-adapter/bench-binary.cjs for the warmed projected-read comparison. The broader Kit differential, full package installation and Codama generator integration remain gates.
 
@@ -377,7 +377,7 @@ Node 22.16.0 passed four local contract groups, including all 65,536 compact-u16
 
 The asArtemisCodec facade adapts a trusted compiled layout to the offset-based shape used by Kit codecs: encode, write, read, decode, and either fixedSize or getSizeFromValue/maxSize. Variable codecs omit fixedSize entirely, including when a schema has a fixed prefix. The facade decodes one value at an offset and allows following bytes, while the original layout.decode continues to require exact consumption. It intentionally retains Artemis's strict scalar, size, and tag validation and does not emulate Kit error codes or all permissive numeric/collection semantics.
 
-Five local Node contract groups and the isolated TypeScript structural consumer passed. The upstream type fixture composes Artemis u64 and UTF-8 codecs with Kit's getStructCodec and getU8Codec. Actual pinned Kit type and runtime integration are still pending. This is a consumer-facing structural seam, not a replacement of every Kit codec export.
+Five local Node contract groups and the isolated TypeScript structural consumer passed. The upstream type fixture composes Artemis u64, UTF-8, enum, address and token Mint codecs with Kit's getStructCodec and getU8Codec, and the pinned runtime contract places generated layouts inside Kit struct codecs through the facade and compares the bytes with Kit's own. This is a consumer-facing structural seam, not a replacement of every Kit codec export.
 
 ### Recorded projected-read benchmark
 
@@ -449,7 +449,7 @@ const packet = compileArtemisLayout({ kind: 'struct', fields: [
 ] });
 ```
 
-The union schema uses explicit unique u8 tags and a discriminated {tag, value} record, with unknown tags rejected. Equal fixed-width payloads retain a static encoded width, so a subsequent field remains directly projectable. This supports Borsh-shaped enum payloads and dependent wire layouts without code generation or callbacks.
+The union schema uses explicit unique tags, one byte wide unless tag selects u16 or u32, and a discriminated {tag, value} record, with unknown tags rejected. Equal fixed-width payloads retain a static encoded width, so a subsequent field remains directly projectable. This supports Borsh-shaped enum payloads and dependent wire layouts without code generation or callbacks.
 
 Isolated JavaScript qualification compared 10,000 dependent records and 10,000 tagged variants against independent DataView byte references; 10,000 existing fixed records matched the preceding implementation. Negative tests cover malformed counts, strict tags, truncated windows, explicit borrowing, inherited field names, exact offsets, zero-width item budget enforcement and invalid-write preflight. The checked-in regression suite and strict TypeScript consumer are part of offline qualification. The baseline comparison was against the previous source in the development run; the persisted fixture uses the current fixed-layout API. Full Codama v2 and Kit dependent-codec compatibility, native runtime and performance comparisons remain separate gates.
 
@@ -457,7 +457,7 @@ Ordinary structs select a separate dependency-free traversal at schema compilati
 
 ## Canonical collections and required sentinel arrays
 
-Map and set layouts use a u32 element count, bounded cardinality and a compiled semantic comparator for a restricted key subset: integer/boolean scalars, fixed or prefixed byte arrays and bounded UTF-8 strings. Numeric values sort numerically; byte keys sort lexicographically and valid strings compare Unicode scalar order (equivalent to UTF-8 byte order). This avoids treating little-endian integer encodings as a sortable key. Encode rejects duplicate content keys, decode rejects duplicates and nonascending keys; decoded byte keys remain owned even in borrowing mode. Compound keys, float ordering, insertion-order Kit maps and broader Borsh/Codama collection parity are not claimed.
+Map and set layouts use a u32 element count unless prefix selects another width, bounded cardinality and a compiled semantic comparator for a restricted key subset: integer/boolean scalars, addresses, fixed or prefixed byte arrays and bounded UTF-8 strings. Numeric values sort numerically; byte keys sort lexicographically, addresses sort by their 32 bytes and not by their text, and valid strings compare Unicode scalar order (equivalent to UTF-8 byte order). This avoids treating little-endian integer encodings as a sortable key. Encode rejects duplicate content keys, decode rejects duplicates and nonascending keys; decoded byte keys remain owned even in borrowing mode. Compound keys, float ordering, insertion-order Kit maps and broader Borsh/Codama collection parity are not claimed.
 
 The encoder prepares a sorted entry schedule once per value before writing. Nested map values consume their schedules in canonical traversal order, with no duplicate sorting during materialization. The shared aggregate item and byte budgets bound the work. As with other layouts, inputs must be ordinary stable values, not concurrently mutated storage or hostile getters/proxies.
 
@@ -473,6 +473,107 @@ Isolated JavaScript qualification passed 10,000 independent numeric map vectors,
 Collection schedules and sentinel staging are activated by the visited value during preflight, rather than by all possible schema branches. An absent option or an unselected sentinel variant does not allocate a staging region. The instrumented constructor contract observed no staging allocation for a scalar or map variant, one exact-size staging allocation for a selected sentinel write, and one output allocation for owned sentinel encoding. This is allocation-event coverage, not heap or latency measurement.
 
 The existing integer, compact-u16, fixed-layout, dependent and collection contracts passed again against the revised implementation in the isolated JavaScript runtime. Unicode reference checks in that environment used a test-only UTF-8 adapter, not the platform TextEncoder/TextDecoder. The expanded declaration fixture (hash 48eaa27b4e7a3e086ece1e64673b0ca8d6196e3f) passed strict local TypeScript 5.8.3 checking, including nested map/set/union types and expected negative cases. GitHub Actions is not required for this local evidence; full offline package and pinned upstream qualification remain outstanding.
+
+## Program account and instruction forms
+
+Account data and instruction data use shapes that count-prefixed records cannot describe: authorities kept in fixed slots, discriminators, reserved bytes, lengths written in something other than four bytes, and a last field that runs to the end of the data. The layout compiler describes these directly. Each form below is compared with the Kit 8.6.0 composition next to it in the pinned upstream contract.
+
+| Form | Schema | On the wire | Kit 8.6.0 composition |
+| --- | --- | --- | --- |
+| Address | `'address'` | 32 bytes. The record holds canonical Base58 text | `getAddressCodec()` |
+| Length prefix | `prefix` on bytes, utf8, array, map or set | u8, u16, u32 (default), u64 or shortU16 count | `addCodecSizePrefix(codec, prefix)`, `getArrayCodec(item, { size: prefix })` |
+| Remainder | `remainder: true` on bytes, utf8 or array | No length. The field runs to the end of the window | `getBytesCodec()`, `getUtf8Codec()`, `getArrayCodec(item, { size: 'remainder' })` |
+| Fixed text | `{ kind: 'utf8', length }` | Padded with NUL bytes to the length | `fixCodecSize(getUtf8Codec(), length)` |
+| Option, tagged | `{ kind: 'option', item, tag }` | u8 (default), u16 or u32 tag, then the item when present | `getNullableCodec(item, { prefix })` |
+| Option, fixed slot | `tag` and `fixed: true` | Tag, then a slot of the item's width, zero-filled when absent | `getNullableCodec(item, { prefix, noneValue: 'zeroes' })` |
+| Option, zero means absent | `tag: 'none'` | A slot of the item's width. All zero bytes mean absent | `getNullableCodec(item, { prefix: null, noneValue: 'zeroes' })` |
+| Option, trailing | `remainder: true` | The item when present, nothing otherwise | `getNullableCodec(item, { prefix: null })` |
+| Union tag width | `tag` on a union | u8 (default), u16 or u32 tag | `getDiscriminatedUnionCodec(variants, { size })` |
+| Enum | `{ kind: 'enum', variants: [names], tag }` | The position of the name | `getLiteralUnionCodec(names, { size })` |
+| Tuple | `{ kind: 'tuple', items }` | The items in order | `getTupleCodec(items)` |
+| Constant | `{ kind: 'constant', bytes }` | Those bytes. No entry in the record | `getConstantCodec(bytes)` |
+| Padding | `{ kind: 'padding', length }` | Zero bytes. No entry in the record | `padRightCodec(getUnitCodec(), length)` |
+
+The token program's 165-byte account is one schema. Every field has a static offset because an absent authority still occupies its slot:
+
+```ts
+import { compileArtemisLayout } from '@selenus/artemis-core/binary';
+
+const authority = { kind: 'option', item: 'address', tag: 'u32', fixed: true } as const;
+const tokenAccount = compileArtemisLayout({ kind: 'struct', fields: [
+    ['mint', 'address'], ['owner', 'address'], ['amount', 'u64'],
+    ['delegate', authority],
+    ['state', { kind: 'enum', variants: ['uninitialized', 'initialized', 'frozen'] }],
+    ['isNative', { kind: 'option', item: 'u64', tag: 'u32', fixed: true }],
+    ['delegatedAmount', 'u64'], ['closeAuthority', authority]
+] });
+
+tokenAccount.fixedSize;                   // 165
+tokenAccount.fieldOffsets.owner;          // { offset: 32, size: 32 }, the offset a memcmp filter needs
+tokenAccount.readField(data, 'amount');   // the u64 at byte 64, without decoding anything else
+tokenAccount.decode(data).delegate;       // Base58 text, or null
+```
+
+An account that starts with a discriminator can be recognized before anything is decoded. matchesConstants compares the constant fields of the root struct that have a static position and returns a boolean. It does not throw on a mismatch:
+
+```ts
+const vault = compileArtemisLayout({ kind: 'struct', fields: [
+    ['discriminator', { kind: 'constant', bytes: VAULT_DISCRIMINATOR }],
+    ['authority', 'address'], ['bump', 'u8'],
+    ['reserved', { kind: 'padding', length: 7 }], ['total', 'u64']
+] });
+if (vault.matchesConstants(data)) total = vault.readField(data, 'total');
+```
+
+Where the behavior differs from Kit, it is stricter on purpose:
+
+- An absent fixed slot is skipped without inspection, in both libraries. The token program clears the tag and leaves the previous key in place, so a reader that validated the slot would reject live accounts.
+- With `tag: 'none'`, a value that encodes as all zero bytes would read back as absent. Artemis refuses to write it; Kit writes it. The check runs on a private copy, so a refused write leaves the caller's buffer untouched. The all-zero address (32 `1` digits) is such a value.
+- Fixed text refuses a string that contains NUL, a string longer than the field, and bytes after the terminator. Kit truncates a long string on write and removes every NUL on read.
+- A remainder field is accepted only where nothing can follow it: the root, the last field of a struct, the last item of a tuple, a union variant, or the item of a tagged or trailing option, in last position all the way up. Anywhere else the schema fails to compile. A remainder array needs items at least one byte wide, and a trailing option needs the same of its item, so an empty value cannot be mistaken for an absent one.
+- Every variable-length field still declares maxLength, and a bound its prefix cannot express fails when the schema is compiled. A u64 count above the safe integer range is refused on read.
+- An address is checked while the value is sized, before any byte is written: wrong length, a character outside the alphabet, a value above 32 bytes and non-canonical leading `1` digits are all refused.
+- Union tags are the numbers the schema gives. Kit's discriminated union writes the position of the variant, so the two agree when variants are numbered from zero in order, which is what the comparison uses.
+
+The comparison also found two places where Kit was more precise, and Artemis now matches it: a fixed array of length zero is zero bytes wide whatever its item, and a tagged option around a zero-width item is exactly its tag. Both keep static offsets for the fields that follow.
+
+Not covered: Kit's custom noneValue byte patterns, offset and pre/post-offset codecs, bit arrays, `getEnumCodec` over TypeScript enums, the `Option<T>` object form (Artemis uses null), big-endian numbers and Kit's error codes. Behavior on malformed input is not compared; the lists above name the known differences.
+
+Evidence. The local contract binary-forms.contract.cjs compiles 4,500 generated schemas over three seeds and checks 13,500 values against an encoder written in the test from plain arrays and BigInt arithmetic, with Base58 by long division: encoded bytes, measured size, decode, a write at an offset that must leave neighboring bytes alone, and rejection of truncated and over-long input. It also holds hand-built Mint (82 bytes) and token account (165 bytes) fixtures with stale bytes in absent slots, every prefix at its boundary lengths, and address keys ordered against a byte sort. The upstream contract builds 1,200 schema pairs and compares 3,600 values with Kit 8.6.0 for encoded bytes, size, decode, read at an offset and fixed size, then places each self-delimiting layout inside a Kit struct through asArtemisCodec and compares again. Both passed on Node 22.16.0 and Node 26.15.0; the type fixtures passed TypeScript 5.9.3 with their expected rejections.
+
+With ARTEMIS_DEVNET_LIVE=1 the upstream contract also reads real accounts. It asks devnet for token accounts through getProgramAccounts filters whose offsets come from the layout's own fieldOffsets: wrapped SOL accounts that have both a delegate and a close authority, and frozen accounts of a second mint. It then decodes each account and both mints three ways and requires the layout, Kit's codec and the node's jsonParsed view to agree, with every projected field equal to the full decode. A wrong offset would return the wrong accounts, and the test checks that each one matches the filter that found it. This passed against the public devnet endpoint on December 13, 2026 on both Node versions; it depends on those accounts existing and on that endpoint answering getProgramAccounts.
+
+### Layout benchmark against Kit
+
+bench-layout.cjs compares compiled layouts with the equivalent Kit 8.6.0 codec compositions and asserts equal bytes and equal decoded values before any timing. Three fixtures: the token account above (165 bytes, three addresses present), the same record with raw 32-byte keys so that no Base58 runs on either side, and a 271-byte metadata record with a discriminator, two addresses, three length-prefixed strings and a list of two creators. Each cell is the median of 15 samples in µs per call, Artemis / Kit.
+
+| Fixture | Operation | Node 26.15.0 | Node 22.16.0 |
+| --- | --- | ---: | ---: |
+| Token account | decode | 1.86 / 25.1 | 1.80 / 43.5 |
+| Token account | encode | 1.64 / 43.3 | 1.75 / 66.0 |
+| Token account | write into a caller's buffer | 1.28 / 51.2 | 1.70 / 77.8 |
+| Token account, raw keys | decode | 0.650 / 4.37 | 0.569 / 6.59 |
+| Token account, raw keys | encode | 1.02 / 2.39 | 1.34 / 3.16 |
+| Token account, raw keys | write into a caller's buffer | 0.902 / 2.12 | 0.753 / 2.44 |
+| Metadata | decode | 3.44 / 30.9 | 3.03 / 46.6 |
+| Metadata | encode | 3.07 / 57.3 | 3.65 / 97.5 |
+| Metadata | write into a caller's buffer | 3.31 / 80.4 | 3.48 / 108.8 |
+
+Reading one field out of the token account:
+
+| Read `amount` | Node 26.15.0 | Node 22.16.0 |
+| --- | ---: | ---: |
+| Artemis readField | 0.042 | 0.066 |
+| Kit u64 decoder positioned by hand at byte 64 | 0.324 | 0.539 |
+| Kit full decode, then select | 27.4 | 28.5 |
+
+V8 heap bytes allocated per call on Node 26.15.0, Artemis / Kit: token account decode 2,376 / 31,347 and encode 2,966 / 94,926; raw keys decode 1,437 / 7,591 and encode 1,941 / 3,727; metadata decode 3,627 / 45,060 and encode 4,864 / 129,181. Decoding the raw-key record with borrowBytes took 0.393 µs and 685 bytes.
+
+Read these with their limits. Most of the gap on the two fixtures with addresses is Base58: Kit converts through BigInt and Artemis through the [table-driven address codec](#fixed-width-solana-address-codec). The raw-key rows are the layout engine on its own, 2.3–6.7x on Node 26 and 2.4–11.6x on Node 22. Kit's rows are the compositions written in the benchmark, not a generated program client, and a client that uses `getOptionCodec` or `getEnumCodec` may time differently. This is one machine and one run per Node version. Kit's Base58 samples spread widely (its token account encode ranged from 35 to 68 µs in a repeat run, which also reversed the order of its encode and write rows), so treat the ratios as ranges and not as constants. No phone, Hermes or browser was measured. The [raw samples](bench-kit-results.json) are retained with source hashes.
+
+```sh
+node --expose-gc tools/artemis-kit-adapter/bench-layout.cjs --kit /path/to/installed/kit/fixture
+```
 
 ## Indexed V1 transaction inspection
 

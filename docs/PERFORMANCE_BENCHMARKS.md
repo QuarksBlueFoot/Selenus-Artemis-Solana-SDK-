@@ -54,6 +54,10 @@ These are desktop Node results for the staged JavaScript packages. They do not f
 | Transaction decode | Same three messages | 2.07 / 23.5 µs; 7.02 / 102.2 µs; 3.67 / 36.2 µs | Node 26.15.0 |
 | Message decompile | Same three messages | 4.83 / 54.1 µs; 13.0 / 189.8 µs; 37.4 / 557.4 µs | Node 26.15.0 |
 | Lookup compression | V0 swap | 5.97 / 14.65 µs; 640 / 643 bytes from 1,068 | Node 26.15.0 |
+| Account layout decode | Token account with addresses, 165 bytes; same with raw keys; metadata record, 271 bytes | 1.86 / 25.1 µs; 0.650 / 4.37 µs; 3.44 / 30.9 µs | Node 26.15.0 |
+| Account layout encode | Same three records | 1.64 / 43.3 µs; 1.02 / 2.39 µs; 3.07 / 57.3 µs | Node 26.15.0 |
+| Account layout decode, heap per call | Same three records | 2.4 KB / 31 KB; 1.4 KB / 7.6 KB; 3.6 KB / 45 KB | Node 26.15.0 |
+| One field from a token account | Artemis projected read; Kit u64 decoder positioned by hand; Kit full decode | 0.042 µs; 0.324 µs; 27.4 µs | Node 26.15.0 |
 | JSON parse | Four RPC responses, 124 to 46,415 bytes | 3.5 to 7.5 times faster | Node 22.16.0 and 26.15.0 |
 | JSON encode | Same responses | 1.06 to 2.2 times faster; the two narrowest margins are a tie | Node 22.16.0 and 26.15.0 |
 | Base58 | 32, 64, 1232 and 4096 bytes, both directions | 3.9 to 38 times faster | Node 22.16.0 and 26.15.0 |
@@ -66,7 +70,8 @@ Conditions and limits:
 - Kit's transaction times varied widely between runs, so ratios are indicative. Transaction encode is dominated by one buffer allocation and is the noisiest figure; it is left out of the table.
 - Heap per call is V8's allocated-bytes counter. It excludes array-buffer backing stores above 64 bytes and is not available on Node 22.
 - Kit's default subscriptions client uses the `ws` package on Node; Artemis uses the runtime's built-in WebSocket. The socket implementation is part of that difference.
-- Raw samples and source hashes: [bench-kit-results.json](../tools/artemis-kit-adapter/bench-kit-results.json). Harnesses: `bench-transaction.cjs`, `bench-rpc-json.cjs`, `bench-text.cjs` and `bench-realtime.cjs` under [tools/artemis-kit-adapter](../tools/artemis-kit-adapter/). Reproduce with `ARTEMIS_BENCHMARK=1 bash tools/artemis-kit-adapter/verify.sh`.
+- The account layout rows were taken later on the same machine, with memory free. Kit's side is the codec composition written in `bench-layout.cjs`, not a generated program client. Most of the gap on records with addresses is Base58; the raw-key record is the layout engine alone. Kit's Base58 samples spread widely (35 to 68 µs for one operation in a repeat run), so these ratios are ranges too. Node 22.16.0 figures are in the [adapter guide](../tools/artemis-kit-adapter/README.md#layout-benchmark-against-kit).
+- Raw samples and source hashes: [bench-kit-results.json](../tools/artemis-kit-adapter/bench-kit-results.json). Harnesses: `bench-transaction.cjs`, `bench-layout.cjs`, `bench-rpc-json.cjs`, `bench-text.cjs` and `bench-realtime.cjs` under [tools/artemis-kit-adapter](../tools/artemis-kit-adapter/). Reproduce with `ARTEMIS_BENCHMARK=1 bash tools/artemis-kit-adapter/verify.sh`.
 
 Acceptable wording from these results: "faster than Kit 8.6.0 in these desktop Node benchmarks". Not acceptable: any statement about phones, React Native, battery, or Kit in general.
 
