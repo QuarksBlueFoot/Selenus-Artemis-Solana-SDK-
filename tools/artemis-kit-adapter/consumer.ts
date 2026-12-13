@@ -82,8 +82,11 @@ const prefixedTextValue: string = prefixedText.decode(prefixedText.encode("Zm9v"
 void prefixedTextValue;
 
 import { createSolanaRpcSubscriptionsFromTransport, type RpcSubscriptionsTransport } from "@solana/kit";
-import { createArtemisKitSubscriptionsTransport, type ArtemisSubscriptionSession } from "@selenus/artemis-kit-adapter/realtime";
+import { createArtemisKitSubscriptionsTransport, type ArtemisSubscriptionSession, type ArtemisSubscriptionPool } from "@selenus/artemis-kit-adapter/realtime";
 declare const subscriptionSession: ArtemisSubscriptionSession;
+declare const subscriptionPool: ArtemisSubscriptionPool;
+const pooledTransport: RpcSubscriptionsTransport = createArtemisKitSubscriptionsTransport(subscriptionPool);
+void pooledTransport;
 const subscriptionsTransport: RpcSubscriptionsTransport = createArtemisKitSubscriptionsTransport(subscriptionSession, { queueCapacity: 64 });
 const kitSubscriptions = createSolanaRpcSubscriptionsFromTransport(subscriptionsTransport);
 async function subscriptionConsumerFixture(abortSignal: AbortSignal) {

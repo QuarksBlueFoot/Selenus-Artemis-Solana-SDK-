@@ -1,4 +1,4 @@
-import type { ArtemisRpcTextCodec } from "./rpc.cjs";
+import type { ArtemisRpcTextCodec, ArtemisRpcTransport } from "./rpc.cjs";
 
 export type ArtemisSubscriptionMethod = "accountSubscribe" | "programSubscribe" | "logsSubscribe" |
     "signatureSubscribe" | "blockSubscribe" | "slotSubscribe" | "slotsUpdatesSubscribe" |
@@ -31,6 +31,9 @@ export interface ArtemisSubscriptionOptions {
     readonly maxBufferedChars?: number;
     readonly maxSeenIds?: number;
     readonly requestTimeoutMs?: number;
+    /** Probe a quiet subscription socket after this interval. Zero disables probes (default).
+     * A matching RPC reply, including a method error, proves liveness. requestTimeoutMs bounds the reply. */
+    readonly heartbeatIntervalMs?: number;
 }
 export interface ArtemisSubscriptionLease extends AsyncIterableIterator<ArtemisSubscriptionValue, undefined> {
     next(): Promise<IteratorResult<ArtemisSubscriptionValue, undefined>>;
@@ -62,6 +65,61 @@ export interface ArtemisSubscriptionSession {
 export function createArtemisSubscriptionSession(
     host: ArtemisSubscriptionHost, codec: ArtemisRpcTextCodec, options?: ArtemisSubscriptionOptions
 ): ArtemisSubscriptionSession;
+export interface ArtemisSubscriptionPoolOptions extends ArtemisSubscriptionOptions {
+    /** Retained sessions, including those opening or draining. Defaults to 4, maximum 32. */
+    readonly maxConnections?: number;
+    /** Release an empty host after this delay. Defaults to 30 seconds. Use 0 for immediate release. */
+    readonly idleTimeoutMs?: number;
+}
+export interface ArtemisSubscriptionPool extends ArtemisSubscriptionSession {
+    stats(): ArtemisSubscriptionStats & {
+        /** Retained session slots, including connections opening or draining completed results. */
+        readonly connections: number;
+        readonly connecting: number;
+    };
+}
+/** Supply a fresh host on the same cluster for each connection. Limits apply per session.
+ * requestTimeoutMs applies separately to opening a host and to each acknowledgement. */
+export function createArtemisSubscriptionPool(
+    connect: (signal: AbortSignal) => Promise<ArtemisSubscriptionHost> | ArtemisSubscriptionHost,
+    codec: ArtemisRpcTextCodec, options?: ArtemisSubscriptionPoolOptions
+): ArtemisSubscriptionPool;
+export type ArtemisFinalizedAccountEvent = {
+    readonly kind: "snapshot" | "update";
+    readonly slot: bigint;
+    readonly value: null | {
+        readonly owner: string;
+        readonly executable: boolean;
+        readonly lamports: bigint;
+        readonly data: readonly [string, "base64"];
+    };
+} | {
+    readonly kind: "gap";
+    readonly reason: "disconnected" | "transport" | "timeout";
+    readonly slot: bigint;
+    readonly attempt: number;
+};
+
+export interface ArtemisAccountWatchOptions {
+    readonly signal?: AbortSignal;
+    readonly queueCapacity?: number;
+    /** Total reconnects for this iterator. Defaults to 3, maximum 20. */
+    readonly maxReconnects?: number;
+    /** Initial delay in ms, doubled per attempt up to 30 seconds. Defaults to 250. */
+    readonly retryDelayMs?: number;
+    readonly snapshotTimeoutMs?: number;
+}
+
+/** Use the same cluster and lossless bigint codec for HTTP and WebSocket traffic.
+ * A gap precedes each reconnect. A new finalized snapshot supersedes earlier state.
+ * Abort or return the iterator to release the subscription. */
+export function watchArtemisFinalizedAccount(
+    pool: ArtemisSubscriptionPool, transport: ArtemisRpcTransport, address: string, options?: ArtemisAccountWatchOptions
+): AsyncIterableIterator<ArtemisFinalizedAccountEvent, undefined>;
+
+/** Take ownership of a connecting or open WebSocket. Abort or opening failure closes the socket. */
+export function openArtemisWebSocketHost(socket: WebSocket, signal: AbortSignal,
+    options?: {readonly maxBufferedBytes?: number}): Promise<ArtemisSubscriptionHost>;
 /** Takes exclusive ownership of a standard, already-open text WebSocket. */
 export function createArtemisWebSocketHost(socket: WebSocket,
     options?: {readonly maxBufferedBytes?: number}): ArtemisSubscriptionHost;
@@ -75,7 +133,7 @@ export interface ArtemisKitSubscriptionsChannel {
     send(message: unknown): Promise<void>;
 }
 /**
- * A Kit RpcSubscriptionsTransport served by one Artemis session. Pass it to
+ * A Kit RpcSubscriptionsTransport served by an Artemis session or pool. Pass it to
  * createSolanaRpcSubscriptionsFromTransport. Kit's own iterator queues
  * notifications once a consumer is attached.
  */

@@ -155,7 +155,7 @@ test('actual Kit Base58 agrees with the independent codec for keys, signatures a
 
 import { createArtemisRpcTransport } from '@selenus/artemis-kit-adapter/rpc';
 import { createArtemisV1CapabilityReader } from '@selenus/artemis-kit-adapter/v1';
-import { createArtemisSubscriptionSession, createArtemisWebSocketHost } from '@selenus/artemis-kit-adapter/realtime';
+import { createArtemisSubscriptionSession, createArtemisSubscriptionPool, watchArtemisFinalizedAccount, createArtemisWebSocketHost, openArtemisWebSocketHost } from '@selenus/artemis-kit-adapter/realtime';
 
 // Opt-in. Gate addresses on real clusters can be funded System accounts that
 // the Feature program does not own yet; fixtures alone never showed that state.
@@ -213,11 +213,14 @@ test('a live cluster streams lossless notifications through one coalesced subscr
 import { createSolanaRpcSubscriptions, createSolanaRpcSubscriptionsFromTransport } from '@solana/kit';
 import { createArtemisKitSubscriptionsTransport, ArtemisSubscriptionGapError } from '@selenus/artemis-kit-adapter/realtime';
 
-function scriptedSession() {
+function scriptedHost() {
     let receiver; const sent = [];
-    const session = createArtemisSubscriptionSession(
-        { send(text) { sent.push(codec.fromJson(text)); }, listen(r) { receiver = r; return () => {}; }, close() {} }, codec);
-    return { sent, session, raw: value => receiver.message(codec.toJson(value)), end: () => receiver.end() };
+    const host = { send(text) { sent.push(codec.fromJson(text)); }, listen(r) { receiver = r; return () => {}; }, close() {} };
+    return { sent, host, raw: value => receiver.message(codec.toJson(value)), end: () => receiver.end() };
+}
+function scriptedSession() {
+    const fixture = scriptedHost();
+    return { ...fixture, session: createArtemisSubscriptionSession(fixture.host, codec) };
 }
 const settle = () => new Promise(resolve => setTimeout(resolve, 5));
 
@@ -348,4 +351,160 @@ test('actual Kit signature confirmation and reactive stores run on the Artemis s
     assert.ok(changes >= 2);
     assert.equal(b.session.stats().leases, 0);
     a.session.close(); b.session.close();
+});
+
+test('actual Kit plans share pooled registrations and isolate a dropped connection', async t => {
+    const hosts = [];
+    const pool = createArtemisSubscriptionPool(async () => {
+        const fixture = scriptedHost();
+        hosts.push(fixture);
+        return fixture.host;
+    }, codec, { maxGroups: 1, maxConnections: 2, idleTimeoutMs: 0 });
+    const subscriptions = createSolanaRpcSubscriptionsFromTransport(createArtemisKitSubscriptionsTransport(pool));
+    const [first, second, third] = [new AbortController(), new AbortController(), new AbortController()];
+    t.after(() => {
+        first.abort();
+        second.abort();
+        third.abort();
+        pool.close();
+    });
+    const a = subscriptions.slotNotifications().subscribe({ abortSignal: first.signal });
+    const b = subscriptions.rootNotifications().subscribe({ abortSignal: second.signal });
+    const c = subscriptions.slotNotifications().subscribe({ abortSignal: third.signal });
+    await settle();
+    assert.equal(hosts.length, 2);
+    assert.equal(pool.stats().leases, 3);
+    const refused = new AbortController();
+    await assert.rejects(
+        subscriptions.accountNotifications(account, { encoding: 'base64' }).subscribe({ abortSignal: refused.signal }),
+        /pool capacity/
+    );
+    refused.abort();
+    await settle();
+    assert.equal(hosts.length, 2);
+    for (const peer of hosts) {
+        assert.equal(peer.sent.length, 1);
+        peer.raw({ jsonrpc: '2.0', id: peer.sent[0].id, result: unsafe });
+    }
+    const [slots, roots, alsoSlots] = (await Promise.all([a, b, c])).map(stream => stream[Symbol.asyncIterator]());
+    const slotHost = hosts.find(peer => peer.sent[0].method === 'slotSubscribe');
+    const rootHost = hosts.find(peer => peer.sent[0].method === 'rootSubscribe');
+    const reads = [slots.next(), alsoSlots.next()];
+    const result = { slot: unsafe, parent: unsafe - 1n, root: 10n };
+    slotHost.raw({ jsonrpc: '2.0', method: 'slotNotification', params: { subscription: unsafe, result } });
+    for (const read of reads) assert.deepEqual((await read).value, result);
+    first.abort();
+    await settle();
+    assert.equal(slotHost.sent.length, 1);
+    const dropped = alsoSlots.next();
+    slotHost.end();
+    await assert.rejects(dropped, error => error instanceof ArtemisSubscriptionGapError && error.reason === 'disconnected');
+    const next = roots.next();
+    rootHost.raw({ jsonrpc: '2.0', method: 'rootNotification', params: { subscription: unsafe, result: maximum } });
+    assert.equal((await next).value, maximum);
+    assert.equal(hosts.length, 2);
+    assert.equal(pool.stats().connections, 1);
+    second.abort();
+    await settle();
+    assert.deepEqual(rootHost.sent.map(request => request.method), ['rootSubscribe', 'rootUnsubscribe']);
+    rootHost.raw({ jsonrpc: '2.0', id: rootHost.sent[1].id, result: true });
+    assert.equal(pool.stats().connections, 0);
+});
+
+test('a live pool shares slots and retires two independent WebSockets', { skip: !live }, async () => {
+    const endpoint = process.env.ARTEMIS_DEVNET_WS ||
+        (process.env.ARTEMIS_DEVNET_RPC || 'https://api.devnet.solana.com').replace(/^http/, 'ws');
+    const pool = createArtemisSubscriptionPool(
+        signal => openArtemisWebSocketHost(new WebSocket(endpoint), signal),
+        codec, { maxConnections: 2, maxGroups: 1, idleTimeoutMs: 0 }
+    );
+    const signal = AbortSignal.timeout(20000);
+    try {
+        const slots = pool.subscribe('slotSubscribe', [], { signal });
+        const roots = pool.subscribe('rootSubscribe', [], { signal });
+        const duplicate = pool.subscribe('slotSubscribe', [], { signal });
+        const [a, b, shared] = await Promise.all([slots.next(), roots.next(), duplicate.next()]);
+        assert.equal(typeof a.value.slot, 'bigint');
+        assert.equal(typeof b.value, 'bigint');
+        assert.equal(shared.value, a.value);
+        assert.equal(pool.stats().connections, 2);
+        assert.equal(pool.stats().requestsSent, 2);
+        slots.close();
+        duplicate.close();
+        roots.close();
+        for (let i = 0; i < 100 && pool.stats().connections; i++) await new Promise(resolve => setTimeout(resolve, 100));
+        assert.equal(pool.stats().connections, 0);
+        assert.equal(pool.stats().requestsSent, 4);
+    } finally {
+        pool.close();
+    }
+});
+
+test('an idle devnet account subscription receives a correlated heartbeat reply', { skip: !live }, async () => {
+    const endpoint = process.env.ARTEMIS_DEVNET_WS ||
+        (process.env.ARTEMIS_DEVNET_RPC || 'https://api.devnet.solana.com').replace(/^http/, 'ws');
+    const pool = createArtemisSubscriptionPool(
+        signal => openArtemisWebSocketHost(new WebSocket(endpoint), signal),
+        codec, { heartbeatIntervalMs: 500, requestTimeoutMs: 8000 }
+    );
+    try {
+        const lease = pool.subscribe('accountSubscribe', [
+            'SysvarRent111111111111111111111111111111111', { commitment: 'finalized', encoding: 'base64' }
+        ]);
+        await lease.ready();
+        for (let i = 0; i < 100; i++) {
+            const stats = pool.stats();
+            if (stats.requestsSent >= 2 && stats.pendingRequests === 0) break;
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        await lease.ready();
+        assert.ok(pool.stats().requestsSent >= 2);
+        assert.equal(pool.stats().pendingRequests, 0);
+        assert.equal(pool.stats().remoteSubscriptions, 1);
+    } finally {
+        pool.close();
+    }
+});
+
+test('a finalized clock watch refreshes its snapshot after a live WebSocket closes', { skip: !live }, async () => {
+    const rpc = process.env.ARTEMIS_DEVNET_RPC || 'https://api.devnet.solana.com';
+    const endpoint = process.env.ARTEMIS_DEVNET_WS || rpc.replace(/^http/, 'ws');
+    const transport = createArtemisRpcTransport(createArtemisFetchRpcHost(rpc), codec);
+    const sockets = [];
+    const pool = createArtemisSubscriptionPool(signal => {
+        const socket = new WebSocket(endpoint);
+        sockets.push(socket);
+        return openArtemisWebSocketHost(socket, signal);
+    }, codec, { maxConnections: 1, idleTimeoutMs: 0 });
+    const signal = AbortSignal.timeout(30000);
+    const watch = watchArtemisFinalizedAccount(pool, transport, 'SysvarC1ock11111111111111111111111111111111',
+        { signal, maxReconnects: 1 });
+    try {
+        const initial = (await watch.next()).value;
+        assert.equal(initial.kind, 'snapshot');
+        assert.equal(initial.value.owner, 'Sysvar1111111111111111111111111111111111111');
+        const update = (await watch.next()).value;
+        assert.equal(update.kind, 'update');
+        assert.ok(update.slot > initial.slot);
+        const socket = sockets[0];
+        const closed = new Promise((resolve, reject) => {
+            socket.addEventListener('close', resolve, { once: true });
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+        socket.close();
+        await closed;
+        const gap = (await watch.next()).value;
+        assert.equal(gap.kind, 'gap');
+        assert.equal(gap.reason, 'disconnected');
+        assert.equal(gap.slot, update.slot);
+        const recovered = (await watch.next()).value;
+        assert.equal(recovered.kind, 'snapshot');
+        assert.ok(recovered.slot >= update.slot);
+        assert.equal(recovered.value.owner, initial.value.owner);
+        assert.equal(sockets.length, 2);
+        assert.equal(pool.stats().leases, 1);
+    } finally {
+        await watch.return();
+        pool.close();
+    }
 });

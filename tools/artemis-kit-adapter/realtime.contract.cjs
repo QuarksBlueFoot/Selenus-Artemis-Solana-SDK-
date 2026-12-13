@@ -298,3 +298,566 @@ test("a Kit-shaped plan is served by one lease with held delivery, readiness and
     await assert.rejects(kit(e.session)({}),TypeError);
     for(const f of [a,b,c,d,e])f.session.close();
 });
+
+function poolHost() {
+    let receiver;
+    const sent = [];
+    const counts = { closed: 0, detached: 0 };
+    const host = {
+        listen(listener) { receiver = listener; return () => { counts.detached++; }; },
+        send(raw) { sent.push(json.fromJson(raw)); },
+        close() { counts.closed++; }
+    };
+    function receive(message) {
+        receiver.message(json.toJson({ jsonrpc: "2.0", ...message }));
+    }
+    return {
+        host, sent, counts,
+        ack(index, result) { receive({ id: sent[index].id, result }); },
+        refuse(index, code = -32602) { receive({ id: sent[index].id, error: { code, message: "Request refused" } }); },
+        notify(subscription, method, result) { receive({ method, params: { subscription, result } }); },
+        end() { receiver.end(); }
+    };
+}
+
+function pooledFixture(t, options) {
+    const hosts = [];
+    const pool = api.createArtemisSubscriptionPool(() => {
+        const fixture = poolHost();
+        hosts.push(fixture);
+        return fixture.host;
+    }, json, options);
+    t.after(() => pool.close());
+    return { pool, hosts };
+}
+
+test("pool packs unique groups and shares canonical registrations before and after connection", async t => {
+    const { pool, hosts } = pooledFixture(t, { maxConnections: 2, maxGroups: 2, maxLeases: 130 });
+    assert.equal(hosts.length, 0);
+    assert.throws(() => pool.subscribe("blockSubscribe", ["all"]), RangeError);
+    assert.throws(() => pool.subscribe("slotSubscribe", [], { signal: {} }), TypeError);
+    assert.equal(hosts.length, 0);
+    const config = { commitment: "confirmed", encoding: "base64" };
+    const first = pool.subscribe("accountSubscribe", ["clock", config]);
+    config.commitment = "finalized";
+    const slots = pool.subscribe("slotSubscribe");
+    const roots = pool.subscribe("rootSubscribe");
+    const equivalent = () => pool.subscribe("accountSubscribe", ["clock", { encoding: "base64", commitment: "confirmed" }]);
+    const consumers = [first, ...Array.from({ length: 126 }, equivalent)];
+    assert.equal(pool.stats().connecting, 2);
+    assert.equal(pool.stats().groups, 3);
+    await Promise.resolve();
+    const [a, b] = hosts;
+    assert.deepEqual(a.sent.map(r => r.method), ["accountSubscribe", "slotSubscribe"]);
+    assert.equal(a.sent[0].params[1].commitment, "confirmed");
+    assert.deepEqual(b.sent.map(r => r.method), ["rootSubscribe"]);
+    const id = 18446744073709551615n;
+    a.ack(0, id);
+    a.ack(1, 2n);
+    b.ack(0, id);
+    consumers.push(equivalent());
+    await Promise.all(consumers.map(lease => lease.ready()));
+    assert.equal(pool.stats().leases, 130);
+    assert.equal(pool.stats().remoteSubscriptions, 3);
+    const event = { context: { slot: id }, value: { lamports: id } };
+    a.notify(id, "accountNotification", event);
+    const values = await Promise.all(consumers.map(lease => lease.next()));
+    assert.deepEqual(values[0].value, event);
+    assert.ok(values.every(v => v.value === values[0].value));
+    assert.equal(pool.stats().bufferedChars, 0);
+    assert.equal(pool.stats().notifications, 1);
+    for (const lease of consumers) lease.close();
+    assert.equal(a.sent.length, 3);
+    assert.deepEqual(a.sent[2].params, [id]);
+    assert.throws(equivalent, /retirement/);
+    a.ack(2, true);
+    const replacement = equivalent();
+    a.ack(3, 4n);
+    await replacement.ready();
+    assert.equal(hosts.length, 2);
+    const dropped = slots.next();
+    a.end();
+    await assert.rejects(dropped, { reason: "disconnected" });
+    await assert.rejects(replacement.next(), { reason: "disconnected" });
+    assert.equal(pool.stats().connections, 1);
+    assert.equal(b.sent.length, 1);
+    b.notify(id, "rootNotification", id);
+    assert.equal((await roots.next()).value, id);
+    const explicit = pool.subscribe("slotSubscribe");
+    b.ack(1, 9n);
+    await explicit.ready();
+    pool.close();
+    pool.close();
+    assert.deepEqual(a.counts, { closed: 1, detached: 1 });
+    assert.deepEqual(b.counts, { closed: 1, detached: 1 });
+    assert.deepEqual(pool.stats(), { closed: true, connections: 0, connecting: 0, groups: 0,
+        remoteSubscriptions: 0, pendingRequests: 0, leases: 0, bufferedChars: 0, requestsSent: 6, notifications: 2 });
+    assert.throws(() => pool.subscribe("rootSubscribe"), { reason: "closed" });
+});
+
+test("pool reserves pending ID capacity and never spills a duplicate across sockets", async t => {
+    const { pool, hosts } = pooledFixture(t, { maxConnections: 2, maxSeenIds: 1, maxLeases: 2 });
+    const one = pool.subscribe("slotSubscribe");
+    const two = pool.subscribe("slotSubscribe");
+    assert.throws(() => pool.subscribe("slotSubscribe"), /lease limit/);
+    assert.equal(hosts.length, 1);
+    two.close();
+    const other = pool.subscribe("rootSubscribe");
+    assert.throws(() => pool.subscribe("voteSubscribe"), /capacity/);
+    assert.equal(hosts.length, 2);
+    await Promise.resolve();
+    hosts[0].ack(0, 1n);
+    hosts[1].refuse(0);
+    await assert.rejects(other.ready(), { code: -32602 });
+    const retry = pool.subscribe("rootSubscribe");
+    hosts[1].ack(1, 1n);
+    await retry.ready();
+    one.close();
+    assert.throws(() => pool.subscribe("slotSubscribe"), /retirement/);
+    hosts[0].ack(1, true);
+    assert.equal(hosts[0].counts.closed, 1);
+    const next = pool.subscribe("slotSubscribe");
+    await Promise.resolve();
+    hosts[2].ack(0, 1n);
+    await next.ready();
+    assert.equal(pool.stats().remoteSubscriptions, 2);
+});
+
+test("pending connections discard abandoned groups and close late results after cancellation", async t => {
+    const attempts = [];
+    const pool = api.createArtemisSubscriptionPool(signal => new Promise(resolve => {
+        attempts.push({ signal, resolve });
+    }), json, { maxConnections: 1 });
+    t.after(() => pool.close());
+    const controller = new AbortController();
+    const gone = pool.subscribe("slotSubscribe", [], { signal: controller.signal });
+    const keep = pool.subscribe("rootSubscribe");
+    const pending = gone.ready();
+    controller.abort(new Error("left"));
+    await assert.rejects(pending, /left/);
+    assert.equal(attempts[0].signal.aborted, false);
+    keep.close();
+    assert.equal(attempts[0].signal.aborted, true);
+    assert.equal(pool.stats().connections, 0);
+    const replacement = pool.subscribe("slotSubscribe");
+    pool.subscribe("voteSubscribe").close();
+    const late = poolHost(), current = poolHost();
+    attempts[0].resolve(late.host);
+    attempts[1].resolve(current.host);
+    await Promise.resolve();
+    assert.deepEqual(late.counts, { closed: 1, detached: 0 });
+    assert.equal(late.sent.length, 0);
+    assert.deepEqual(current.sent.map(r => r.method), ["slotSubscribe"]);
+    current.ack(0, 0n);
+    await replacement.ready();
+    current.end();
+    const last = pool.subscribe("rootSubscribe");
+    pool.close();
+    await assert.rejects(last.ready(), { reason: "closed" });
+    assert.equal(attempts[2].signal.aborted, true);
+    const afterClose = poolHost();
+    attempts[2].resolve(afterClose.host);
+    await Promise.resolve();
+    assert.equal(afterClose.counts.closed, 1);
+    assert.equal(afterClose.sent.length, 0);
+});
+
+test("pool releases failed and timed out dials and bounds idle hosts", async t => {
+    let attempt = 0, timedOut;
+    const live = poolHost();
+    const pool = api.createArtemisSubscriptionPool(signal => {
+        attempt++;
+        if (attempt === 1) throw new Error("offline");
+        if (attempt === 2) return Promise.reject(new Error("offline"));
+        if (attempt === 3) {
+            timedOut = signal;
+            return new Promise(() => {});
+        }
+        return live.host;
+    }, json, { maxConnections: 1, requestTimeoutMs: 15, idleTimeoutMs: 10 });
+    t.after(() => pool.close());
+    for (const reason of ["transport", "transport", "timeout"]) {
+        const lease = pool.subscribe("slotSubscribe");
+        await assert.rejects(lease.ready(), { reason });
+        assert.equal(pool.stats().connections, 0);
+    }
+    assert.equal(timedOut.aborted, true);
+    const first = pool.subscribe("slotSubscribe");
+    await Promise.resolve();
+    live.ack(0, 1n);
+    first.close();
+    live.ack(1, true);
+    const next = pool.subscribe("rootSubscribe");
+    live.ack(2, 2n);
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal(live.counts.closed, 0);
+    assert.equal(attempt, 4);
+    next.close();
+    live.ack(3, true);
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal(live.counts.closed, 1);
+    assert.equal(pool.stats().connections, 0);
+    assert.equal(pool.stats().requestsSent, 4);
+});
+
+test("pool bounds completed signature queues through disconnect and releases on drain", async t => {
+    const { pool, hosts } = pooledFixture(t, { maxConnections: 1, idleTimeoutMs: 0 });
+    const signature = pool.subscribe("signatureSubscribe", ["sig"]);
+    await Promise.resolve();
+    const [a] = hosts;
+    a.ack(0, 3n);
+    a.notify(3n, "signatureNotification", { context: { slot: 12n }, value: { err: null } });
+    a.end();
+    assert.equal(pool.stats().connections, 1);
+    assert.ok(pool.stats().bufferedChars > 0);
+    assert.throws(() => pool.subscribe("rootSubscribe"), /capacity/);
+    assert.equal((await signature.next()).value.context.slot, 12n);
+    assert.equal(pool.stats().connections, 0);
+    assert.equal(pool.stats().bufferedChars, 0);
+    const next = pool.subscribe("rootSubscribe");
+    await Promise.resolve();
+    hosts[1].ack(0, 3n);
+    next.close();
+    assert.equal(hosts[1].counts.closed, 0);
+    hosts[1].ack(1, true);
+    assert.equal(hosts[1].counts.closed, 1);
+    assert.equal(pool.stats().connections, 0);
+});
+
+test("WebSocket opening transfers ownership and detaches handshake listeners on every exit", async () => {
+    function socket(state = 0) {
+        const events = new Map();
+        return {
+            events, readyState: state, bufferedAmount: 0, closes: 0,
+            send() {},
+            close() { this.closes++; this.readyState = 3; },
+            addEventListener(name, listener) { events.set(name, listener); },
+            removeEventListener(name, listener) { if (events.get(name) === listener) events.delete(name); }
+        };
+    }
+    for (const state of [0, 1]) {
+        const controller = new AbortController();
+        const ws = socket(state);
+        const pending = api.openArtemisWebSocketHost(ws, controller.signal);
+        if (state === 0) {
+            ws.readyState = 1;
+            ws.events.get("open")();
+        }
+        const host = await pending;
+        controller.abort();
+        assert.equal(ws.events.size, 0);
+        assert.equal(ws.closes, 0);
+        const session = api.createArtemisSubscriptionSession(host, json);
+        assert.equal(ws.events.size, 3);
+        session.close();
+        assert.equal(ws.closes, 1);
+        assert.equal(ws.events.size, 0);
+    }
+    for (const event of ["close", "error", "abort", "pre-abort"]) {
+        const controller = new AbortController();
+        const ws = socket();
+        if (event === "pre-abort") controller.abort();
+        const pending = api.openArtemisWebSocketHost(ws, controller.signal);
+        if (event === "abort") controller.abort();
+        if (ws.events.has(event)) ws.events.get(event)();
+        await assert.rejects(pending, event.includes("abort") ? { name: "AbortError" } : { reason: "transport" });
+        assert.equal(ws.events.size, 0);
+        assert.equal(ws.closes, 1);
+    }
+    const invalid = socket(1);
+    await assert.rejects(api.openArtemisWebSocketHost(invalid, new AbortController().signal, { maxBufferedBytes: 0 }), RangeError);
+    assert.equal(invalid.closes, 1);
+});
+
+test("a rejected Kit executor releases its pool reservation before the socket opens", async t => {
+    let opening;
+    const pool = api.createArtemisSubscriptionPool(signal => {
+        opening = signal;
+        return new Promise(() => {});
+    }, json, { maxConnections: 1, maxGroups: 1 });
+    t.after(() => pool.close());
+    const transport = api.createArtemisKitSubscriptionsTransport(pool);
+    await assert.rejects(transport({
+        signal: new AbortController().signal,
+        async execute({ channel }) {
+            await channel.send({ jsonrpc: "2.0", id: "one", method: "slotSubscribe", params: [] });
+            throw new Error("plan failed");
+        }
+    }), /plan failed/);
+    assert.equal(pool.stats().leases, 0);
+    assert.equal(pool.stats().connections, 0);
+    assert.equal(opening.aborted, true);
+});
+
+test("one heartbeat covers a quiet socket and yields to normal traffic", async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    const { pool, hosts } = pooledFixture(t, { heartbeatIntervalMs: 100, requestTimeoutMs: 250 });
+    const slots = pool.subscribe("slotSubscribe");
+    const second = pool.subscribe("slotSubscribe");
+    const roots = pool.subscribe("rootSubscribe");
+    await Promise.resolve();
+    const [peer] = hosts;
+    peer.ack(0, 1n);
+    peer.ack(1, 2n);
+    for (let i = 1; i <= 8; i++) {
+        t.mock.timers.tick(90);
+        peer.notify(2n, "rootNotification", i);
+        assert.equal((await roots.next()).value, BigInt(i));
+    }
+    t.mock.timers.tick(99);
+    assert.equal(peer.sent.length, 2);
+    t.mock.timers.tick(1);
+    assert.equal(peer.sent[2].method, "ping");
+    t.mock.timers.tick(200);
+    assert.equal(peer.sent.length, 3);
+    peer.refuse(2, -32601);
+    assert.equal(pool.stats().pendingRequests, 0);
+    t.mock.timers.tick(100);
+    assert.equal(peer.sent[3].method, "ping");
+    peer.ack(3, "pong");
+    assert.equal(pool.stats().notifications, 8);
+    assert.equal(pool.stats().bufferedChars, 0);
+    slots.close();
+    second.close();
+    roots.close();
+    peer.ack(4, true);
+    peer.ack(5, true);
+    t.mock.timers.tick(1000);
+    assert.equal(peer.sent.length, 6);
+    pool.close();
+});
+
+test("a missed heartbeat fails one socket and keeps completed signatures readable", async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    const { pool, hosts } = pooledFixture(t, { maxGroups: 2, heartbeatIntervalMs: 100, requestTimeoutMs: 50 });
+    const quiet = pool.subscribe("rootSubscribe");
+    const completed = pool.subscribe("signatureSubscribe", ["sig"]);
+    const healthy = pool.subscribe("slotSubscribe");
+    await Promise.resolve();
+    const [a, b] = hosts;
+    a.ack(0, 1n);
+    a.ack(1, 2n);
+    b.ack(0, 1n);
+    a.notify(2n, "signatureNotification", { context: { slot: 44n }, value: { err: null } });
+    t.mock.timers.tick(90);
+    b.notify(1n, "slotNotification", { slot: 45n });
+    t.mock.timers.tick(10);
+    assert.equal(a.sent[2].method, "ping");
+    const pending = quiet.next();
+    t.mock.timers.tick(50);
+    await assert.rejects(pending, { reason: "timeout", message: "Subscription heartbeat timed out" });
+    assert.equal(a.counts.closed, 1);
+    assert.equal((await completed.next()).value.context.slot, 44n);
+    assert.equal((await healthy.next()).value.slot, 45n);
+    assert.equal(pool.stats().connections, 1);
+    assert.equal(pool.stats().pendingRequests, 0);
+    pool.close();
+    t.mock.timers.tick(1000);
+    assert.equal(b.sent.length, 1);
+});
+
+test("heartbeats default off and require a well-formed correlated response", async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    const plain = pooledFixture(t, {});
+    plain.pool.subscribe("rootSubscribe");
+    await Promise.resolve();
+    plain.hosts[0].ack(0, 1n);
+    t.mock.timers.tick(60000);
+    assert.equal(plain.hosts[0].sent.length, 1);
+    plain.pool.close();
+    const { pool, hosts } = pooledFixture(t, { heartbeatIntervalMs: 100 });
+    const lease = pool.subscribe("slotSubscribe");
+    await Promise.resolve();
+    hosts[0].ack(0, 1n);
+    t.mock.timers.tick(100);
+    hosts[0].ack(0, "pong");
+    await assert.rejects(lease.next(), { reason: "protocol" });
+    assert.equal(pool.stats().connections, 0);
+});
+
+const { createArtemisRpcTransport } = require("./kit-rpc-core.js");
+const clockAccount = "SysvarC1ock11111111111111111111111111111111";
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+function accountResult(slot, lamports) {
+    const value = lamports === null ? null : {
+        lamports, executable: false, owner: "Sysvar1111111111111111111111111111111111111", data: ["AQ==", "base64"]
+    };
+    return { context: { slot }, value };
+}
+
+function accountFixture(t, options = {}) {
+    const { pool, hosts } = pooledFixture(t, { maxConnections: 1, idleTimeoutMs: 0 });
+    const reads = [];
+    const transport = createArtemisRpcTransport({
+        request(raw, signal) {
+            const payload = json.fromJson(raw);
+            return new Promise(resolve => {
+                const respond = body => resolve(json.toJson({ jsonrpc: "2.0", id: payload.id, ...body }));
+                reads.push({ payload, signal, respond });
+            });
+        }
+    }, json);
+    const watch = api.watchArtemisFinalizedAccount(pool, transport, clockAccount, { retryDelayMs: 1, ...options });
+    t.after(() => watch.return());
+    return { pool, hosts, reads, watch };
+}
+
+test("finalized account snapshots cover queued slots and replace state after a gap", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { pool, hosts, reads, watch } = accountFixture(t);
+    const high = 9007199254740993n;
+    const first = watch.next();
+    await flush();
+    const [a] = hosts;
+    assert.equal(reads.length, 0);
+    assert.deepEqual(a.sent[0].params, [clockAccount, { commitment: "finalized", encoding: "base64" }]);
+    a.ack(0, 1n);
+    await flush();
+    assert.equal(reads[0].payload.method, "getAccountInfo");
+    assert.deepEqual(reads[0].payload.params, [clockAccount, { commitment: "finalized", encoding: "base64", minContextSlot: 0n }]);
+    a.notify(1n, "accountNotification", accountResult(high - 1n, 0n));
+    a.notify(1n, "accountNotification", accountResult(high, 2n));
+    a.notify(1n, "accountNotification", accountResult(high + 1n, high));
+    reads[0].respond({ result: accountResult(high, 2n) });
+    const initial = (await first).value;
+    assert.equal(initial.kind, "snapshot");
+    assert.equal(initial.value.lamports, 2n);
+    assert.ok(Object.isFrozen(initial.value.data));
+    const update = (await watch.next()).value;
+    assert.equal(update.kind, "update");
+    assert.equal(update.slot, high + 1n);
+    assert.equal(update.value.lamports, high);
+    a.end();
+    assert.deepEqual((await watch.next()).value, { kind: "gap", reason: "disconnected", attempt: 1, slot: high + 1n });
+    const recovered = watch.next();
+    await flush();
+    t.mock.timers.tick(1);
+    await flush();
+    const b = hosts[1];
+    assert.equal(b.sent[0].method, "accountSubscribe");
+    b.ack(0, 1n);
+    await flush();
+    assert.equal(reads[1].payload.params[1].minContextSlot, high + 1n);
+    b.notify(1n, "accountNotification", accountResult(high + 3n, 4n));
+    reads[1].respond({ result: accountResult(high + 2n, null) });
+    assert.deepEqual((await recovered).value, { kind: "snapshot", slot: high + 2n, value: null });
+    assert.equal((await watch.next()).value.value.lamports, 4n);
+    const waiting = watch.next();
+    await assert.rejects(watch.next(), /one pending/i);
+    await watch.return();
+    assert.equal((await waiting).done, true);
+    assert.equal(b.sent[1].method, "accountUnsubscribe");
+    b.ack(1, true);
+    assert.equal(pool.stats().connections, 0);
+});
+
+test("a late HTTP response cannot publish across a disconnect or regress the slot", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { hosts, reads, watch } = accountFixture(t);
+    const initial = watch.next();
+    await flush();
+    hosts[0].ack(0, 1n);
+    await flush();
+    reads[0].respond({ result: accountResult(42n, 100n) });
+    await initial;
+    hosts[0].end();
+    assert.equal((await watch.next()).value.kind, "gap");
+    const again = watch.next();
+    await flush();
+    t.mock.timers.tick(1);
+    await flush();
+    hosts[1].ack(0, 1n);
+    await flush();
+    hosts[1].end();
+    reads[1].respond({ result: accountResult(55n, 20n) });
+    assert.deepEqual((await again).value, { kind: "gap", reason: "disconnected", attempt: 2, slot: 42n });
+    const stale = watch.next();
+    await flush();
+    t.mock.timers.tick(2);
+    await flush();
+    hosts[2].ack(0, 1n);
+    await flush();
+    reads[2].respond({ result: accountResult(41n, 20n) });
+    await assert.rejects(stale, { reason: "protocol" });
+    assert.equal(hosts[2].sent[1].method, "accountUnsubscribe");
+});
+
+test("watch cancellation and snapshot deadlines interrupt outstanding HTTP reads", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    for (const action of ["abort", "return", "timeout"]) {
+        const controller = new AbortController();
+        const { hosts, reads, watch, pool } = accountFixture(t, { signal: controller.signal, snapshotTimeoutMs: 100 });
+        const reading = watch.next();
+        await flush();
+        hosts[0].ack(0, 1n);
+        await flush();
+        if (action === "abort") {
+            controller.abort(new Error("stopped"));
+            await assert.rejects(reading, /stopped/);
+        } else if (action === "return") {
+            await watch.return();
+            assert.equal((await reading).done, true);
+        } else {
+            t.mock.timers.tick(100);
+            await assert.rejects(reading, /snapshot timed out/);
+        }
+        assert.equal(reads[0].signal.aborted, true);
+        assert.equal(pool.stats().leases, 0);
+        assert.equal(hosts[0].sent[1].method, "accountUnsubscribe");
+        hosts[0].ack(1, true);
+        reads[0].respond({ result: accountResult(9n, null) });
+        assert.equal((await watch.next()).done, true);
+    }
+});
+
+test("failed connects consume a bounded retry budget and cancellation stops backoff", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let attempts = 0;
+    const pool = api.createArtemisSubscriptionPool(() => { attempts++; throw new Error("offline"); }, json);
+    t.after(() => pool.close());
+    const watch = () => api.watchArtemisFinalizedAccount(pool, assert.fail, clockAccount, { maxReconnects: 1, retryDelayMs: 50 });
+    const first = watch();
+    assert.equal((await first.next()).value.reason, "transport");
+    const retry = first.next();
+    await flush();
+    t.mock.timers.tick(50);
+    await assert.rejects(retry, { reason: "transport" });
+    assert.equal(attempts, 2);
+    const second = watch();
+    await second.next();
+    const waiting = second.next();
+    await flush();
+    await second.return();
+    assert.equal((await waiting).done, true);
+    t.mock.timers.tick(100);
+    assert.equal(attempts, 3);
+});
+
+test("a rejected or overflowing account snapshot terminates without replay", async t => {
+    for (const failure of ["overflow", "rpc", "malformed"]) {
+        const { hosts, reads, watch, pool } = accountFixture(t, { queueCapacity: 1 });
+        const first = watch.next();
+        await flush();
+        const [peer] = hosts;
+        peer.ack(0, 1n);
+        await flush();
+        if (failure === "overflow") {
+            peer.notify(1n, "accountNotification", accountResult(5n, 10n));
+            peer.notify(1n, "accountNotification", accountResult(6n, 11n));
+            reads[0].respond({ result: accountResult(4n, 9n) });
+            await assert.rejects(first, { reason: "overflow" });
+        } else if (failure === "rpc") {
+            reads[0].respond({ error: { code: -32016, message: "Minimum context slot not reached" } });
+            await assert.rejects(first, { code: -32016 });
+        } else {
+            reads[0].respond({ result: accountResult(2n, -1n) });
+            await assert.rejects(first, { reason: "protocol" });
+        }
+        assert.equal(pool.stats().leases, 0);
+        assert.equal(pool.stats().bufferedChars, 0);
+        assert.equal(hosts.length, 1);
+        assert.equal(peer.sent[1].method, "accountUnsubscribe");
+        peer.ack(1, true);
+    }
+});

@@ -100,4 +100,5 @@ cp advanced/artemis-react-native/raw-rpc.d.ts "$work/adapter/native-raw-rpc.d.ct
 if [[ "${ARTEMIS_BENCHMARK:-0}" == 1 ]]; then
   node tools/artemis-kit-adapter/bench-rpc-json.cjs --kit "$work/adapter"
   node tools/artemis-kit-adapter/bench-text.cjs --kit "$work/adapter"
+  node tools/artemis-kit-adapter/bench-realtime.cjs --kit "$work/adapter"
 fi

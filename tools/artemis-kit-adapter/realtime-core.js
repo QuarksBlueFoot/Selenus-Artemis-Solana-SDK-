@@ -54,15 +54,16 @@ class ArtemisSubscriptionRpcError extends Error {
     }
 }
 
-/**
- * One exclusively owned, already connected text transport. Coalesce requests
- * by canonical JSON; decode each notification once and share immutable values.
- * A detected gap is terminal for the affected lease, never a silent replay.
- */
-function createArtemisSubscriptionSession(host,codec,options={}){
-    if(!host||typeof host.send!=="function"||typeof host.listen!=="function"||typeof host.close!=="function"||
-       !codec||typeof codec.toJson!=="function"||typeof codec.fromJson!=="function")
-        throw new TypeError("A connected text host and explicit lossless JSON codec are required");
+function validateHost(host) {
+    if (!host || typeof host.send !== "function" || typeof host.listen !== "function" || typeof host.close !== "function") {
+        throw new TypeError("A connected text host is required");
+    }
+}
+
+function subscriptionLimits(codec, options) {
+    if (!codec || typeof codec.toJson !== "function" || typeof codec.fromJson !== "function") {
+        throw new TypeError("An explicit lossless JSON codec is required");
+    }
     const maxGroups=bounded(options.maxGroups??64,1,1024,"subscription group limit");
     const maxLeases=bounded(options.maxLeases??256,1,4096,"subscription lease limit");
     const defaultQueue=bounded(options.queueCapacity??32,1,256,"queue capacity");
@@ -71,6 +72,106 @@ function createArtemisSubscriptionSession(host,codec,options={}){
     const maxBufferedChars=bounded(options.maxBufferedChars??8_388_608,1,67_108_864,"buffered character limit");
     const maxSeenIds=bounded(options.maxSeenIds??4096,1,65536,"remote identifier limit");
     const requestTimeoutMs=bounded(options.requestTimeoutMs??15000,1,120000,"request timeout");
+    const heartbeatIntervalMs = bounded(options.heartbeatIntervalMs ?? 0, 0, 3_600_000, "heartbeat interval");
+    return { maxGroups, maxLeases, defaultQueue, maxFrameChars, maxRequestChars, maxBufferedChars,
+        maxSeenIds, requestTimeoutMs, heartbeatIntervalMs };
+}
+
+function prepareSubscription(codec, limits, method, params = [], settings = {}) {
+    if (typeof method !== "string" || !own(methods, method) || !Array.isArray(params)) {
+        throw new RangeError("Unsupported subscription method or parameters");
+    }
+    const capacity = bounded(settings.queueCapacity ?? limits.defaultQueue, 1, 256, "lease queue capacity");
+    const signal = settings.signal;
+    if (signal && (typeof signal.addEventListener !== "function" || typeof signal.removeEventListener !== "function")) {
+        throw new TypeError("Expected a subscription abort signal");
+    }
+    if (signal?.aborted) throw signal.reason ?? new ArtemisSubscriptionGapError("aborted", "Subscription lease aborted");
+    const { maxRequestChars } = limits;
+    // Validate and snapshot through the existing lossless codec. Canonical
+    // object order is independent of the caller's insertion order.
+    const raw=codec.toJson(params);
+    if(typeof raw!=="string"||raw.length>maxRequestChars)throw new RangeError("Subscription parameters exceed bound");
+    const captured=canonical(codec.fromJson(raw,undefined));
+    if(!Array.isArray(captured))throw new RangeError("Expected subscription parameter array");
+    if(method==="blockSubscribe"){
+        const version=captured[1]?.maxSupportedTransactionVersion;
+        if(version!==1n&&version!==1)throw new RangeError("Block subscriptions require explicit maxSupportedTransactionVersion: 1");
+    }
+    const key=method+"\0"+codec.toJson(captured);
+    return { method, captured, key, capacity, signal };
+}
+
+function createArtemisSubscriptionSession(host, codec, options = {}) {
+    validateHost(host);
+    return openSession(host, codec, subscriptionLimits(codec, options)).session;
+}
+
+function createArtemisSubscriptionPool(connect, codec, options = {}) {
+    if (typeof connect !== "function") throw new TypeError("A subscription host factory is required");
+    if (typeof AbortController !== "function") throw new TypeError("Subscription pools require AbortController");
+    const limits = subscriptionLimits(codec, options);
+    const maxConnections = bounded(options.maxConnections ?? 4, 1, 32, "connection limit");
+    const idleTimeoutMs = bounded(options.idleTimeoutMs ?? 30000, 0, 3600000, "idle timeout");
+    const sessions = new Set();
+    const routes = new Map();
+    let closed = false;
+    let requestsSent = 0;
+    let notifications = 0;
+
+    function release(owner) {
+        if (!sessions.delete(owner)) return;
+        const stats = owner.session.stats();
+        requestsSent += stats.requestsSent;
+        notifications += stats.notifications;
+    }
+    const pool = { connect, idleTimeoutMs, routes, release };
+
+    function subscribe(method, params, settings) {
+        if (closed) throw new ArtemisSubscriptionGapError("closed", "Subscription pool closed");
+        const request = prepareSubscription(codec, limits, method, params, settings);
+        let owner = routes.get(request.key);
+        if (!owner) {
+            for (const candidate of sessions) {
+                if (candidate.available()) {
+                    owner = candidate;
+                    break;
+                }
+            }
+        }
+        if (!owner) {
+            if (sessions.size >= maxConnections) throw new RangeError("Subscription pool capacity exceeded");
+            owner = openSession(null, codec, limits, pool);
+            sessions.add(owner);
+        }
+        return owner.admit(request);
+    }
+    function stats() {
+        const total = { closed, connections: sessions.size, connecting: 0, groups: 0, remoteSubscriptions: 0,
+            pendingRequests: 0, leases: 0, bufferedChars: 0, requestsSent, notifications };
+        for (const owner of sessions) {
+            const current = owner.session.stats();
+            if (owner.connecting()) total.connecting++;
+            for (const key of Object.keys(current)) {
+                if (key !== "closed") total[key] += current[key];
+            }
+        }
+        return Object.freeze(total);
+    }
+    function close() {
+        closed = true;
+        for (const owner of sessions) owner.session.close();
+    }
+    return Object.freeze({ subscribe, stats, close });
+}
+
+function openSession(host, codec, limits, pool) {
+    const { maxGroups, maxLeases, maxFrameChars, maxRequestChars, maxBufferedChars,
+        maxSeenIds, requestTimeoutMs, heartbeatIntervalMs } = limits;
+    let heartbeatTimer = null;
+    let lastReceived = 0;
+    let dial = null;
+    let idleTimer = null;
     const groups=new Map(),byId=new Map(),pending=new Map(),seen=new Set(),leases=new Set();
     let sequence=0,queuedChars=0,requestsSent=0,notifications=0,terminal=null,detach=()=>{};
     const done=Object.freeze({done:true,value:undefined});
@@ -90,10 +191,45 @@ function createArtemisSubscriptionSession(host,codec,options={}){
             lease.queue=null;lease.head=0;
         }
     }
+    function checkHeartbeat() {
+        heartbeatTimer = null;
+        if (terminal || !byId.size || pending.size) return;
+        const elapsed = Math.max(0, Date.now() - lastReceived);
+        if (elapsed < heartbeatIntervalMs) {
+            heartbeatTimer = setTimeout(checkHeartbeat, heartbeatIntervalMs - elapsed);
+            return;
+        }
+        send(null, "heartbeat", "ping", []);
+    }
+    function recordActivity() {
+        if (terminal || !byId.size) {
+            clearTimeout(heartbeatTimer);
+            heartbeatTimer = null;
+            return;
+        }
+        lastReceived = Date.now();
+        if (heartbeatTimer === null && !pending.size) {
+            heartbeatTimer = setTimeout(checkHeartbeat, heartbeatIntervalMs);
+        }
+    }
+    function checkIdle() {
+        if (!pool || groups.size || leases.size) return;
+        if (terminal) {
+            pool.release(owner);
+        } else if (!host || seen.size >= maxSeenIds || pool.idleTimeoutMs === 0) {
+            terminate("closed", "Subscription session retired");
+        } else if (idleTimer === null) {
+            idleTimer = setTimeout(() => terminate("closed", "Idle subscription session retired"), pool.idleTimeoutMs);
+        }
+    }
     function forgetGroup(group){
         group.phase="dead";
-        if(groups.get(group.key)===group)groups.delete(group.key);
+        if (groups.get(group.key) === group) {
+            groups.delete(group.key);
+            pool?.routes.delete(group.key);
+        }
         if(group.id!==undefined&&byId.get(group.id)===group)byId.delete(group.id);
+        checkIdle();
     }
     function settle(lease,state,error){
         if(lease.state==="closed")return;
@@ -113,7 +249,11 @@ function createArtemisSubscriptionSession(host,codec,options={}){
             const waiter=lease.waiter;lease.waiter=null;
             if(state==="failed")waiter.reject(error);else waiter.resolve(done);
         }
-        if(!terminal&&group&&group.members.size===0&&group.phase==="live")retire(group);
+        if (!terminal && group && !group.members.size) {
+            if (group.phase === "live") retire(group);
+            else if (group.phase === "connecting") forgetGroup(group);
+        }
+        checkIdle();
     }
     // Resolve readiness once the node acknowledges the registration, or
     // settle it with the lease. Promises exist only for callers that ask.
@@ -135,7 +275,12 @@ function createArtemisSubscriptionSession(host,codec,options={}){
         terminal=gap(reason,message);
         for(const request of pending.values())clearTimeout(request.timer);
         pending.clear();
-        for(const group of groups.values())group.phase="dead";
+        clearTimeout(idleTimer);
+        clearTimeout(heartbeatTimer);
+        for (const group of groups.values()) {
+            group.phase = "dead";
+            pool?.routes.delete(group.key);
+        }
         groups.clear();byId.clear();seen.clear();
         // A signature lease that has already received its terminal event
         // needs no further network data. Preserve its bounded queued result.
@@ -144,7 +289,13 @@ function createArtemisSubscriptionSession(host,codec,options={}){
             settle(lease,"failed",terminal);
         }
         try{detach();}catch{}
-        try{host.close();}catch{}
+        if (dial) {
+            clearTimeout(dial.timer);
+            dial.controller.abort(terminal);
+            dial = null;
+        }
+        try { host?.close(); } catch {}
+        checkIdle();
     }
     function send(group,kind,method,params){
         if(terminal)return;
@@ -156,7 +307,9 @@ function createArtemisSubscriptionSession(host,codec,options={}){
             const request={group,kind,timer:null};
             pending.set(id,request);
             request.timer=setTimeout(()=>{
-                if(pending.get(id)===request)terminate("timeout","Subscription acknowledgement timed out");
+                if (pending.get(id) === request) {
+                    terminate("timeout", kind === "heartbeat" ? "Subscription heartbeat timed out" : "Subscription acknowledgement timed out");
+                }
             },requestTimeoutMs);
             requestsSent++;
             host.send(raw);
@@ -220,12 +373,14 @@ function createArtemisSubscriptionSession(host,codec,options={}){
             let code=e.code;
             if(typeof code==="number"&&Number.isSafeInteger(code))code=BigInt(code);
             if(typeof code!=="bigint"||code< -2147483648n||code>2147483647n)throw new RangeError("Invalid RPC error code");
+            if (kind === "heartbeat") return;
             if(kind==="unsubscribe"){
                 terminate("protocol","Unsubscription was not acknowledged");return;
             }
             forgetGroup(group);
             failGroup(group,new ArtemisSubscriptionRpcError(Number(code),e.message));return;
         }
+        if (kind === "heartbeat") return;
         if(kind==="unsubscribe"){
             if(envelope.result!==true&&!(group.terminalSeen&&envelope.result===false))
                 throw new RangeError("Unsubscription was not acknowledged");
@@ -284,28 +439,23 @@ function createArtemisSubscriptionSession(host,codec,options={}){
             const envelope=codec.fromJson(raw,undefined);
             if(!object(envelope)||envelope.jsonrpc!=="2.0")throw new RangeError("Invalid JSON-RPC notification envelope");
             if(own(envelope,"id"))reply(envelope);else notification(envelope,raw.length);
+            if (heartbeatIntervalMs) recordActivity();
         }catch{
             terminate("protocol","Subscription framing, correlation or decoding failed");
         }
     }
-    function subscribe(method,params=[],settings={}){
-        if(terminal)throw terminal;
-        if(!own(methods,method)||!Array.isArray(params))throw new RangeError("Unsupported subscription method or parameters");
-        const capacity=bounded(settings.queueCapacity??defaultQueue,1,256,"lease queue capacity");
-        const signal=settings.signal;
-        if(signal?.aborted)throw signal.reason??gap("aborted","Subscription lease aborted");
-        if(leases.size>=maxLeases)throw new RangeError("Subscription lease limit exceeded");
-        // Validate and snapshot through the existing lossless codec. Canonical
-        // object order is independent of the caller's insertion order.
-        const raw=codec.toJson(params);
-        if(typeof raw!=="string"||raw.length>maxRequestChars)throw new RangeError("Subscription parameters exceed bound");
-        const captured=canonical(codec.fromJson(raw,undefined));
-        if(!Array.isArray(captured))throw new RangeError("Expected subscription parameter array");
-        if(method==="blockSubscribe"){
-            const version=captured[1]?.maxSupportedTransactionVersion;
-            if(version!==1n&&version!==1)throw new RangeError("Block subscriptions require explicit maxSupportedTransactionVersion: 1");
-        }
-        const key=method+"\0"+codec.toJson(captured);
+    function subscribe(method, params, settings) {
+        if (terminal) throw terminal;
+        if (leases.size >= maxLeases) throw new RangeError("Subscription lease limit exceeded");
+        return admit(prepareSubscription(codec, limits, method, params, settings));
+    }
+    function available() {
+        const reservedIds = seen.size + groups.size - byId.size;
+        return !terminal && leases.size < maxLeases && groups.size < maxGroups && reservedIds < maxSeenIds;
+    }
+    function admit({ method, captured, key, capacity, signal }) {
+        if (terminal) throw terminal;
+        if (leases.size >= maxLeases) throw new RangeError("Subscription lease limit exceeded");
         let group=groups.get(key),fresh=false;
         if(group?.phase==="retiring")throw new RangeError("Subscription retirement is awaiting acknowledgement");
         if(!group){
@@ -313,6 +463,15 @@ function createArtemisSubscriptionSession(host,codec,options={}){
             if(seen.size>=maxSeenIds)throw gap("session-limit","Rotate subscription session before allocating another identifier");
             group={key,method,notification:methods[method][0],unsubscribe:methods[method][1],phase:"pending",members:new Set()};
             groups.set(key,group);fresh=true;
+            pool?.routes.set(key, owner);
+            if (!host) {
+                group.phase = "connecting";
+                group.params = captured;
+            }
+        }
+        if (idleTimer !== null) {
+            clearTimeout(idleTimer);
+            idleTimer = null;
         }
         const lease={group,capacity,signal,state:"active",queue:null,head:0,size:0,waiter:null,ready:null};
         lease.abort=()=>settle(lease,"failed",signal.reason??gap("aborted","Subscription lease aborted"));
@@ -326,9 +485,10 @@ function createArtemisSubscriptionSession(host,codec,options={}){
             close(){settle(lease,"closed");},
             [Symbol.asyncIterator](){return this;}
         });
-        if(fresh){
-            if(group.members.size)send(group,"subscribe",method,captured);
-            else forgetGroup(group);
+        if (fresh && group.phase !== "dead") {
+            if (!group.members.size) forgetGroup(group);
+            else if (host) send(group, "subscribe", method, captured);
+            else if (!dial) startDial();
         }
         return handle;
     }
@@ -341,14 +501,232 @@ function createArtemisSubscriptionSession(host,codec,options={}){
         stats(){return Object.freeze({closed:terminal!==null,groups:groups.size,remoteSubscriptions:byId.size,
             pendingRequests:pending.size,leases:leases.size,bufferedChars:queuedChars,requestsSent,notifications});}
     });
-    try{
-        const stop=host.listen({message:receive,end:()=>terminate("disconnected","Subscription connection ended; resynchronize before reconnecting")});
-        if(typeof stop!=="function")throw new TypeError("Subscription host must return a detach function");
-        if(terminal)stop();else detach=stop;
-    }catch{
-        terminate("transport","Subscription transport listener could not be installed");
+    function attach() {
+        try {
+            const stop = host.listen({
+                message: receive,
+                end: () => terminate("disconnected", "Subscription connection ended; resynchronize before reconnecting")
+            });
+            if (typeof stop !== "function") throw new TypeError("Subscription host must return a detach function");
+            if (terminal) stop();
+            else detach = stop;
+        } catch {
+            terminate("transport", "Subscription transport listener could not be installed");
+        }
     }
-    return session;
+    async function startDial() {
+        const controller = new AbortController();
+        const timer = setTimeout(() => terminate("timeout", "Subscription connection timed out"), requestTimeoutMs);
+        dial = { controller, timer };
+        try {
+            const { connect } = pool;
+            const connected = await connect(controller.signal);
+            if (terminal) {
+                connected?.close();
+                return;
+            }
+            clearTimeout(timer);
+            dial = null;
+            host = connected;
+            validateHost(host);
+            attach();
+            for (const group of groups.values()) {
+                if (group.phase !== "connecting") continue;
+                group.phase = "pending";
+                const params = group.params;
+                group.params = undefined;
+                send(group, "subscribe", group.method, params);
+            }
+        } catch {
+            terminate("transport", "Subscription connection failed");
+        }
+    }
+    const owner = { session, admit, available, connecting: () => dial !== null };
+    if (host) attach();
+    return owner;
+}
+
+let accountRequestId = 0n;
+
+function accountState(result) {
+    const slot = result?.context?.slot;
+    const value = result?.value;
+    if (typeof slot !== "bigint" || slot < 0n || slot > 0xffffffffffffffffn ||
+        (value !== null && (!object(value) || typeof value.owner !== "string" ||
+            typeof value.executable !== "boolean" || typeof value.lamports !== "bigint" ||
+            value.lamports < 0n || value.lamports > 0xffffffffffffffffn ||
+            !Array.isArray(value.data) || value.data.length !== 2 ||
+            typeof value.data[0] !== "string" || value.data[1] !== "base64"))) {
+        throw new ArtemisSubscriptionGapError("protocol", "Invalid finalized account state");
+    }
+    return { slot, value };
+}
+
+function waitForReconnect(delay, signal) {
+    return new Promise((resolve, reject) => {
+        if (signal.aborted) return reject(signal.reason);
+        const timer = setTimeout(() => {
+            signal.removeEventListener("abort", abort);
+            resolve();
+        }, delay);
+        function abort() {
+            clearTimeout(timer);
+            reject(signal.reason);
+        }
+        signal.addEventListener("abort", abort, { once: true });
+    });
+}
+
+function watchArtemisFinalizedAccount(pool, transport, address, options = {}) {
+    if (typeof pool?.subscribe !== "function" || typeof transport !== "function" ||
+        typeof address !== "string" || !address.length) {
+        throw new TypeError("Expected a subscription pool, RPC transport and account address");
+    }
+    const maxReconnects = bounded(options.maxReconnects ?? 3, 0, 20, "reconnect limit");
+    const retryDelayMs = bounded(options.retryDelayMs ?? 250, 1, 30000, "retry delay");
+    const snapshotTimeoutMs = bounded(options.snapshotTimeoutMs ?? 15000, 1, 120000, "snapshot timeout");
+    const controller = new AbortController();
+    const { signal } = controller;
+    const caller = options.signal;
+    const settings = { signal, queueCapacity: options.queueCapacity };
+    const config = { commitment: "finalized", encoding: "base64" };
+    const cancel = () => controller.abort(caller.reason);
+    let reading = false;
+    let closed = false;
+
+    async function snapshot(minContextSlot) {
+        const id = "artemis-account-" + (++accountRequestId);
+        const payload = { jsonrpc: "2.0", id, method: "getAccountInfo", params: [address, { ...config, minContextSlot }] };
+        if (signal.aborted) throw signal.reason;
+        const timer = setTimeout(() => controller.abort(new Error("Account snapshot timed out")), snapshotTimeoutMs);
+        let abort;
+        const cancelled = new Promise((_, reject) => {
+            abort = () => reject(signal.reason);
+            signal.addEventListener("abort", abort, { once: true });
+        });
+        try {
+            const response = await Promise.race([transport({ payload, signal }), cancelled]);
+            if (signal.aborted) throw signal.reason;
+            if (response?.jsonrpc !== "2.0" || response.id !== id || own(response, "error") === own(response, "result")) {
+                throw new ArtemisSubscriptionGapError("protocol", "Invalid account snapshot response");
+            }
+            if (own(response, "error")) {
+                throw new ArtemisSubscriptionRpcError(Number(response.error.code), response.error.message);
+            }
+            const state = accountState(response.result);
+            if (state.slot < minContextSlot) {
+                throw new ArtemisSubscriptionGapError("protocol", "Account snapshot predates the last observed slot");
+            }
+            freezeJson(state.value);
+            return state;
+        } finally {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", abort);
+        }
+    }
+
+    async function* events() {
+        if (caller?.aborted) cancel();
+        else caller?.addEventListener("abort", cancel, { once: true });
+        let slot = 0n;
+        let reconnects = 0;
+        try {
+            for (;;) {
+                if (signal.aborted) throw signal.reason;
+                const lease = pool.subscribe("accountSubscribe", [address, config], settings);
+                try {
+                    await lease.ready();
+                    const state = await snapshot(slot);
+                    await lease.ready();
+                    slot = state.slot;
+                    yield { kind: "snapshot", ...state };
+                    for await (const result of lease) {
+                        const update = accountState(result);
+                        if (update.slot <= slot) continue;
+                        slot = update.slot;
+                        yield { kind: "update", ...update };
+                    }
+                    return;
+                } catch (error) {
+                    if (signal.aborted) throw signal.reason;
+                    if (!(error instanceof ArtemisSubscriptionGapError) ||
+                        !["disconnected", "transport", "timeout"].includes(error.reason) ||
+                        reconnects >= maxReconnects) throw error;
+                    reconnects++;
+                    yield { kind: "gap", reason: error.reason, attempt: reconnects, slot };
+                } finally {
+                    lease.close();
+                }
+                await waitForReconnect(Math.min(30000, retryDelayMs * 2 ** (reconnects - 1)), signal);
+            }
+        } finally {
+            caller?.removeEventListener("abort", cancel);
+        }
+    }
+    const stream = events();
+    const done = Object.freeze({ done: true, value: undefined });
+    return Object.freeze({
+        async next() {
+            if (closed) return done;
+            if (reading) throw new TypeError("Only one pending account read");
+            reading = true;
+            try {
+                const step = await stream.next();
+                return closed ? done : step;
+            } catch (error) {
+                if (closed) return done;
+                throw error;
+            } finally {
+                reading = false;
+            }
+        },
+        async return() {
+            closed = true;
+            controller.abort();
+            await stream.return();
+            return done;
+        },
+        [Symbol.asyncIterator]() { return this; }
+    });
+}
+
+function openArtemisWebSocketHost(socket, signal, options) {
+    return new Promise((resolve, reject) => {
+        function detach() {
+            socket.removeEventListener("open", opened);
+            socket.removeEventListener("error", failed);
+            socket.removeEventListener("close", failed);
+            signal.removeEventListener("abort", aborted);
+        }
+        function refuse(error) {
+            detach();
+            try {
+                if (socket.readyState === 0 || socket.readyState === 1) socket.close();
+            } catch {}
+            reject(error);
+        }
+        function failed() {
+            refuse(new ArtemisSubscriptionGapError("transport", "WebSocket connection failed"));
+        }
+        function aborted() {
+            refuse(signal.reason ?? new ArtemisSubscriptionGapError("aborted", "WebSocket connection cancelled"));
+        }
+        function opened() {
+            detach();
+            try {
+                resolve(createArtemisWebSocketHost(socket, options));
+            } catch (error) {
+                refuse(error);
+            }
+        }
+        if (signal.aborted) return aborted();
+        if (socket.readyState === 1) return opened();
+        if (socket.readyState !== 0) return failed();
+        socket.addEventListener("open", opened);
+        socket.addEventListener("error", failed);
+        socket.addEventListener("close", failed);
+        signal.addEventListener("abort", aborted, { once: true });
+    });
 }
 
 /** Own an already-open standard WebSocket without adding a transport package. */
@@ -390,7 +768,7 @@ function createArtemisWebSocketHost(socket,options={}){
 const suffix=(method,ending)=>typeof method==="string"&&method.endsWith(ending)&&method.length>ending.length;
 
 /**
- * Serve Kit's subscription plans from one Artemis session. Kit keeps its
+ * Serve Kit's subscription plans from an Artemis session or pool. Kit keeps its
  * own request and notification transformers, so values have Kit's types;
  * the socket, lossless JSON, coalescing and retirement are the session's.
  * Each plan sees a private channel that speaks Kit's JSON-RPC exchange and
@@ -409,12 +787,12 @@ function createArtemisKitSubscriptionsTransport(session,options={}){
         // here until then; while they wait the bounded lease is not read.
         const held=[];
         let lease=null,failure=null,ended=false,flushing=false,resume=null;
+        function dispatch(message) {
+            for (const subscriber of [...listeners.message]) subscriber(message);
+        }
         function flush(){
             flushing=false;
-            while(held.length&&listeners.message.size){
-                const message=held.shift();
-                for(const subscriber of [...listeners.message])subscriber(message);
-            }
+            while (held.length && listeners.message.size && !ended) dispatch(held.shift());
             if(!held.length&&resume){const wake=resume;resume=null;wake();}
         }
         function schedule(){
@@ -428,7 +806,10 @@ function createArtemisKitSubscriptionsTransport(session,options={}){
             for(const subscriber of [...listeners.error])subscriber(error);
         }
         function end(){
-            ended=true;
+            if (ended) return;
+            ended = true;
+            held.length = 0;
+            signal.removeEventListener?.("abort", end);
             if(lease)lease.close();
             if(resume){const wake=resume;resume=null;wake();}
         }
@@ -437,8 +818,10 @@ function createArtemisKitSubscriptionsTransport(session,options={}){
                 while(!ended&&!failure){
                     if(held.length){await new Promise(resolve=>{resume=resolve;});continue;}
                     const step=await lease.next();
-                    if(step.done)return;
-                    publish({jsonrpc:"2.0",method,params:{subscription:id,result:step.value}});
+                    if (step.done || ended || failure) return;
+                    const message = { jsonrpc: "2.0", method, params: { subscription: id, result: step.value } };
+                    if (listeners.message.size) dispatch(message);
+                    else publish(message);
                 }
             }catch(error){fail(error);}
         }
@@ -463,7 +846,12 @@ function createArtemisKitSubscriptionsTransport(session,options={}){
                 const {id,method,params}=message;
                 if(suffix(method,"Unsubscribe")){end();return;}
                 if(!suffix(method,"Subscribe")||lease||ended||failure)throw new RangeError("One subscription per Kit plan");
-                lease=session.subscribe(method,params,queueCapacity===undefined?{}:{queueCapacity});
+                try {
+                    lease = session.subscribe(method, params, { queueCapacity });
+                } catch (error) {
+                    fail(error);
+                    return;
+                }
                 lease.ready().then(()=>{
                     if(ended||failure)return;
                     // The identifier is private to this channel; the node's
@@ -481,9 +869,15 @@ function createArtemisKitSubscriptionsTransport(session,options={}){
         });
         // Kit sends no unsubscribe when a plan is aborted before its
         // acknowledgement, so the lease is also released here.
-        if(signal.aborted)end();else signal.addEventListener("abort",end,{once:true});
-        return await config.execute({channel,signal});
+        if (signal.aborted) throw signal.reason ?? new ArtemisSubscriptionGapError("aborted", "Subscription aborted");
+        signal.addEventListener("abort", end, { once: true });
+        try {
+            return await config.execute({ channel, signal });
+        } catch (error) {
+            end();
+            throw error;
+        }
     };
 }
 
-module.exports = { createArtemisSubscriptionSession, createArtemisWebSocketHost, createArtemisKitSubscriptionsTransport, ArtemisSubscriptionGapError, ArtemisSubscriptionRpcError };
+module.exports = { createArtemisSubscriptionSession, createArtemisSubscriptionPool, watchArtemisFinalizedAccount, createArtemisWebSocketHost, openArtemisWebSocketHost, createArtemisKitSubscriptionsTransport, ArtemisSubscriptionGapError, ArtemisSubscriptionRpcError };

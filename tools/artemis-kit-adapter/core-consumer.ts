@@ -72,7 +72,7 @@ async function capabilityTypeFixture() {
 }
 void [capabilityTypeFixture,ARTEMIS_V1_FEATURES];
 
-import { createArtemisSubscriptionSession, type ArtemisSubscriptionHost, type ArtemisSubscriptionValue } from "@selenus/artemis-core/realtime";
+import { createArtemisSubscriptionSession, createArtemisSubscriptionPool, watchArtemisFinalizedAccount, openArtemisWebSocketHost, type ArtemisSubscriptionHost, type ArtemisSubscriptionValue } from "@selenus/artemis-core/realtime";
 declare const realtimeHost: ArtemisSubscriptionHost;
 async function realtimeConsumerFixture() {
     const session=createArtemisSubscriptionSession(realtimeHost,artemisRpcJsonCodec);
@@ -83,3 +83,23 @@ async function realtimeConsumerFixture() {
     session.subscribe("getBalance",[]);
 }
 void realtimeConsumerFixture;
+
+async function pooledConsumerFixture(endpoint: string) {
+    const pool = createArtemisSubscriptionPool(
+        signal => openArtemisWebSocketHost(new WebSocket(endpoint), signal),
+        artemisRpcJsonCodec, { maxConnections: 2, maxGroups: 8, idleTimeoutMs: 0, heartbeatIntervalMs: 15000 }
+    );
+    const lease = pool.subscribe("slotSubscribe");
+    const opening: number = pool.stats().connecting;
+    lease.close();
+    const watch = watchArtemisFinalizedAccount(pool, transport, address, { maxReconnects: 2 });
+    for await (const event of watch) {
+        if (event.kind === "gap") continue;
+        const balance: bigint | undefined = event.value?.lamports;
+        void balance;
+        break;
+    }
+    pool.close();
+    return opening;
+}
+void pooledConsumerFixture;
