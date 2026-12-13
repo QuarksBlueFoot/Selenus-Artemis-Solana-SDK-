@@ -623,6 +623,8 @@ The package remains private and unpublished. CommonJS and ESM entry points are g
 | `/json`, `/rpc` | Lossless JSON and a structural RPC transport |
 | `/rpc-api` | The Solana RPC API in Kit's calling shape with Kit's result values, read once from the response text |
 | `/accounts` | Account reads through a layout: decoded records, single fields fetched as a byte range, and filters written from the layout |
+| `/programs`, `/codama` | Program clients compiled from a definition or a Codama IDL at run time, with no generated code: instructions, parsing, accounts, derived addresses and errors |
+| `/solana-programs` | System, Token, Associated Token, Compute Budget, Memo, Address Lookup Table and Stake, building the same instructions as the generated `@solana-program/*` clients |
 | `/realtime` | Pooled WebSocket subscriptions with heartbeat, explicit gaps and a transport for Kit's subscriptions API |
 
 ```ts
@@ -666,9 +668,19 @@ const balances = await fetchArtemisAccountFields(rpc, addresses, tokenAccount, [
 const frozen = await findArtemisProgramAccounts(rpc, TOKEN_PROGRAM, tokenAccount, { where: { mint, state: 'frozen' } });
 ```
 
-Measured on one desktop (Intel Core i9-13900K, Node 26.15.0, one run), compiling a legacy transfer took 1.85 µs against 157.9 µs for Kit 8.6.0, a V0 swap with three lookup tables 9.15 µs against 490.2 µs, and a twelve-instruction V1 batch 23.2 µs against 1178.8 µs, with 2.8 KB, 16 KB and 23 KB of heap allocated per call against 185 KB, 537 KB and 1.4 MB. Decoding a 165-byte token account took 1.86 µs against 25.1 µs for the equivalent Kit codec composition, or 0.65 µs against 4.37 µs with raw keys and no Base58 on either side. Finding an associated token address took 30.6 µs against 216 µs, and compiling and signing a transfer message 62.9 µs against 141 µs; one signature (60.5 µs against 39.2 µs) and one verification (202 µs against 90.3 µs) are slower than Kit's native WebCrypto path. With no socket on either side, a `getMultipleAccounts` call for 100 accounts took 167 µs against 718 µs through Kit's RPC API and a parsed `getProgramAccounts` of 1,000 accounts 3.4 ms against 14.5 ms. JSON parsing was 3.5 to 7.5 times faster, Base58 3.9 to 38 times, and subscription delivery 1.9 to 4.2 times in the same environment. These are desktop Node figures with wide run-to-run variation on Kit's side, not phone or React Native results. Scope, method and raw samples are in [the benchmark notes](docs/PERFORMANCE_BENCHMARKS.md#recorded-javascript-results-against-solana-kit-860).
+```ts
+import { artemisTokenProgram, artemisAssociatedTokenProgram } from '@selenus/artemis-core/solana-programs';
 
-Its keys are JavaScript without a constant-time guarantee or an independent audit, so user funds belong behind a wallet or Seed Vault. It does not generate program clients, and it is not published. The full list of what is and is not covered is in [the adapter guide](tools/artemis-kit-adapter/README.md) and [the parity matrix](docs/PARITY_MATRIX.md#kit-transaction-object-mapping).
+const token = artemisTokenProgram(), associated = artemisAssociatedTokenProgram();
+const [destination] = associated.pdas.associatedToken({ owner: recipient, tokenProgram: token.address, mint });
+const transfer = token.instructions.transferChecked({ source, mint, destination, authority: owner, amount: 250n, decimals: 6 });
+const parsed = token.parseInstruction(transfer);                    // name, accounts by name, decoded arguments
+const account = await token.accounts.token.fetch(rpc, destination);
+```
+
+Measured on one desktop (Intel Core i9-13900K, Node 26.15.0, one run), compiling a legacy transfer took 1.85 µs against 157.9 µs for Kit 8.6.0, a V0 swap with three lookup tables 9.15 µs against 490.2 µs, and a twelve-instruction V1 batch 23.2 µs against 1178.8 µs, with 2.8 KB, 16 KB and 23 KB of heap allocated per call against 185 KB, 537 KB and 1.4 MB. Decoding a 165-byte token account took 1.86 µs against 25.1 µs for the equivalent Kit codec composition, or 0.65 µs against 4.37 µs with raw keys and no Base58 on either side. Finding an associated token address took 30.6 µs against 216 µs, and compiling and signing a transfer message 62.9 µs against 141 µs; one signature (60.5 µs against 39.2 µs) and one verification (202 µs against 90.3 µs) are slower than Kit's native WebCrypto path. With no socket on either side, a `getMultipleAccounts` call for 100 accounts took 167 µs against 718 µs through Kit's RPC API and a parsed `getProgramAccounts` of 1,000 accounts 3.4 ms against 14.5 ms. Reading a Token `transferChecked` instruction back took 0.55 µs against 1.80 µs for the generated client, and identifying and reading 27 Token instructions 14.0 µs against 268 µs. JSON parsing was 3.5 to 7.5 times faster, Base58 3.9 to 38 times, and subscription delivery 1.9 to 4.2 times in the same environment. These are desktop Node figures with wide run-to-run variation on Kit's side, not phone or React Native results. Scope, method and raw samples are in [the benchmark notes](docs/PERFORMANCE_BENCHMARKS.md#recorded-javascript-results-against-solana-kit-860).
+
+Its keys are JavaScript without a constant-time guarantee or an independent audit, so user funds belong behind a wallet or Seed Vault. Its program clients do not read Token-2022's mint and token account types, and it is not published. The full list of what is and is not covered is in [the adapter guide](tools/artemis-kit-adapter/README.md) and [the parity matrix](docs/PARITY_MATRIX.md#kit-transaction-object-mapping).
 
 ### Solana Kit on React Native (development)
 

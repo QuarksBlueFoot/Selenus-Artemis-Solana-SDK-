@@ -18,7 +18,11 @@
     "bench-keys.cjs": "b2bcbfea2da38a6165eb2aa53682f2a0fa4c7eb2",
     "rpc-api-core.js": "23243aa42004dfd374ca2730002f90e5ae547485",
     "accounts-core.js": "84773dd2c910de3f13d98fa737ac0c3bbcfb46eb",
-    "bench-rpc-api.cjs": "bb537839db54733e1718951fa385423581f22904"
+    "bench-rpc-api.cjs": "bb537839db54733e1718951fa385423581f22904",
+    "programs-core.js": "de797f3427b36a2cc775c92d4ec4f3339abcdf22",
+    "codama-core.js": "0161679a81af839b387ed0f289a0029af1046ad1",
+    "solana-programs-core.js": "32097e0144dc6f5f255c418eb309dcc19f0e3c24",
+    "bench-programs.cjs": "0a184dd2af8a027576c06248fd14b8b4c9757c24"
   },
   "cpu": "13th Gen Intel(R) Core(TM) i9-13900K",
   "platform": "win32",
@@ -31,7 +35,8 @@
     "The subscription, JSON and Base58 runs were taken at commit 5e9cb38; their source blobs are unchanged.",
     "The layout runs were taken later on the same machine, with memory free, against Kit 8.6.0 installed from the registry into a separate directory. Kit's rows are the codec compositions written in bench-layout.cjs, not a generated program client.",
     "The key runs were taken later on the same machine with nothing else running, against Kit 8.6.0 installed from the registry into a separate directory. Kit's rows call the platform's native Ed25519 through WebCrypto, awaited one at a time.",
-    "The RPC API runs were taken later on the same machine with nothing else running. A host answers prepared text, so no socket is involved; Kit's rows are createSolanaRpcFromTransport over a transport using Kit's own bigint writer and parser. binary-core.js gained encodeField and getConstants after the layout runs; the code those runs timed is unchanged."
+    "The RPC API runs were taken later on the same machine with nothing else running. A host answers prepared text, so no socket is involved; Kit's rows are createSolanaRpcFromTransport over a transport using Kit's own bigint writer and parser. binary-core.js gained encodeField and getConstants after the layout runs; the code those runs timed is unchanged.",
+    "The program client runs were taken later on the same machine with nothing else running, against @solana-program/system 0.16.0, token 0.18.0 and token-2022 0.20.2 on Kit 8.6.0. The Token-2022 client on the Artemis side is read from the published IDL at run time. Sizes are characters of unminified source for the program layer only. Samples for the two build rows sit at two levels about a factor of two apart on both sides; a repeat of the Node 26 run pinned to one core gave medians of 1.06 / 1.73 and 1.02 / 1.83 microseconds for them."
   ],
   "runs": [
     {
@@ -1338,6 +1343,210 @@
                 "samples": [1547.88, 1519.132, 1546.068, 1484.863, 1683.302, 1611.702, 1479.246, 1503.322, 1496.78, 1512.476, 1486.666, 1478.939, 1494.134, 1507.793, 1475.99]
               }
             ]
+          }
+        ]
+      },
+      "programs": {
+        "unit": "microseconds per call",
+        "rounds": 15,
+        "results": [
+          {
+            "operation": "build System transferSol",
+            "workload": "two accounts, twelve bytes of data",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.686,
+                "iterations": 723,
+                "samples": [4.85, 1.892, 1.773, 2.326, 1.128, 0.74, 0.61, 0.663, 0.678, 0.686, 0.65, 0.641, 0.639, 0.626, 0.848]
+              },
+              {
+                "name": "kit-generated",
+                "median": 2.078,
+                "iterations": 1196,
+                "samples": [5.013, 3.121, 4.009, 2.411, 2.046, 1.98, 2.078, 1.863, 2.003, 1.925, 1.702, 1.656, 2.227, 3.356, 3.907]
+              }
+            ]
+          },
+          {
+            "operation": "build Token transferChecked",
+            "workload": "four accounts and two multisig signers",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1.568,
+                "iterations": 2110,
+                "samples": [2.192, 2.326, 2.099, 1.568, 1.319, 1.026, 1.045, 2.438, 2.125, 1.688, 1.221, 1.344, 1.119, 1.096, 4.46]
+              },
+              {
+                "name": "kit-generated",
+                "median": 4.545,
+                "iterations": 1881,
+                "samples": [6.971, 7.151, 5.972, 5.898, 2.179, 4.545, 4.967, 4.896, 3.864, 3.29, 2.939, 3.37, 3.329, 3.119, 4.576]
+              }
+            ]
+          },
+          {
+            "operation": "build createAssociatedTokenIdempotent",
+            "workload": "derives the token account address, then six accounts",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 88.261,
+                "iterations": 31,
+                "samples": [207.842, 65.316, 64.987, 64.281, 88.261, 88.687, 90.842, 110.271, 62.894, 112.429, 73.752, 59.677, 58.139, 118.361, 110.977]
+              },
+              {
+                "name": "kit-generated",
+                "median": 1047.741,
+                "iterations": 49,
+                "samples": [951.896, 906.184, 1356.943, 1052.124, 951.743, 1320.833, 1184.304, 1047.741, 978.655, 1396.451, 1057.778, 852.527, 937.402, 1006.8, 1215.614]
+              }
+            ]
+          },
+          {
+            "operation": "read Token transferChecked back",
+            "workload": "accounts by name and decoded arguments",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1.438,
+                "iterations": 746,
+                "samples": [3.218, 1.686, 1.801, 1.572, 1.434, 0.582, 0.564, 0.563, 0.554, 1.444, 1.403, 1.436, 1.439, 1.468, 1.438]
+              },
+              {
+                "name": "kit-generated",
+                "median": 4.876,
+                "iterations": 1356,
+                "samples": [7.599, 7.061, 3.216, 6.483, 5.988, 2.397, 2.109, 2.05, 2.217, 7.492, 5.021, 5.031, 4.808, 4.876, 4.706]
+              }
+            ]
+          },
+          {
+            "operation": "identify 27 Token instructions",
+            "workload": "one of each kind",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.747,
+                "iterations": 585,
+                "samples": [0.665, 0.712, 0.712, 1.447, 1.421, 0.747, 0.735, 0.762, 0.724, 0.668, 0.655, 1.418, 1.404, 1.024, 0.937]
+              },
+              {
+                "name": "kit-generated",
+                "median": 310.295,
+                "iterations": 168,
+                "samples": [341.715, 443.882, 283.633, 271.862, 310.683, 326.016, 261.001, 291.805, 220.032, 314.269, 269.663, 390.22, 310.375, 310.295, 281.148]
+              }
+            ]
+          },
+          {
+            "operation": "identify and read 27 Token instructions",
+            "workload": "one of each kind, name not known in advance",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 17.184,
+                "iterations": 250,
+                "samples": [24.722, 19.2, 21.692, 13.283, 31.886, 13.94, 18.199, 13.624, 13.135, 17.118, 17.184, 13.288, 13.901, 27.043, 32.15]
+              },
+              {
+                "name": "kit-generated",
+                "median": 451.212,
+                "iterations": 33,
+                "samples": [379.512, 451.212, 388.148, 326.255, 579.464, 478.467, 673.961, 787.576, 352.973, 551.267, 342.288, 644.179, 333.858, 414.43, 706.1]
+              }
+            ]
+          },
+          {
+            "operation": "decode a token account",
+            "workload": "165 bytes",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1.07,
+                "iterations": 1701,
+                "samples": [1.206, 0.968, 1.013, 1.093, 1.101, 0.968, 0.964, 1.484, 4.492, 0.974, 1.026, 1.208, 1.224, 1.07, 0.976]
+              },
+              {
+                "name": "kit-generated",
+                "median": 21.824,
+                "iterations": 1262,
+                "samples": [19.874, 20.206, 20.619, 19.939, 21.379, 20.828, 27.888, 32.379, 27.788, 30.675, 23.043, 21.824, 20.947, 26.172, 30.44]
+              }
+            ]
+          },
+          {
+            "operation": "compile the Token client from its definition",
+            "workload": "28 instructions, 3 account types, 20 errors; paid once per program",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 190.212,
+                "iterations": 177,
+                "samples": [469.386, 317.977, 184.994, 183.068, 164.861, 219.806, 190.212, 185.498, 281.936, 219.001, 166.825, 264.256, 233.915, 141.25, 150.658]
+              }
+            ]
+          },
+          {
+            "operation": "identify 99 Token-2022 instructions",
+            "workload": "one of each kind, client read from the IDL",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 6.481,
+                "iterations": 443,
+                "samples": [6.351, 6.481, 6.014, 9.204, 5.89, 5.842, 6.44, 6.359, 6.892, 10.25, 12.049, 10.315, 7.544, 7.371, 6.049]
+              },
+              {
+                "name": "kit-generated",
+                "median": 4114.8,
+                "iterations": 10,
+                "samples": [3921.75, 3366.24, 2772.74, 3130.78, 5070.96, 4114.8, 4674.26, 6124.24, 2734.16, 3508.47, 3670.4, 4587.29, 4437.75, 4280.06, 4295]
+              }
+            ]
+          }
+        ],
+        "sizes": [
+          {
+            "what": "seven programs as data",
+            "characters": 37699
+          },
+          {
+            "what": "the engine that compiles any definition",
+            "characters": 43242
+          },
+          {
+            "what": "the IDL reader, needed only to load an IDL at run time",
+            "characters": 25309
+          },
+          {
+            "what": "@solana-program/system generated module",
+            "characters": 57619
+          },
+          {
+            "what": "@solana-program/token generated module",
+            "characters": 141880
+          },
+          {
+            "what": "@solana-program/compute-budget generated module",
+            "characters": 21054
+          },
+          {
+            "what": "@solana-program/memo generated module",
+            "characters": 3530
+          },
+          {
+            "what": "@solana-program/address-lookup-table generated module",
+            "characters": 27842
+          },
+          {
+            "what": "@solana-program/stake generated module",
+            "characters": 72960
+          },
+          {
+            "what": "six generated modules together",
+            "characters": 324885
           }
         ]
       }
@@ -2700,6 +2909,210 @@
                 "samples": [863.289, 827.204, 838.979, 872.677, 845.219, 831.737, 822.14, 850.022, 855.255, 841.655, 845.416, 845.267, 874.138, 878.997, 897.449]
               }
             ]
+          }
+        ]
+      },
+      "programs": {
+        "unit": "microseconds per call",
+        "rounds": 15,
+        "results": [
+          {
+            "operation": "build System transferSol",
+            "workload": "two accounts, twelve bytes of data",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1.509,
+                "iterations": 1462,
+                "samples": [2.944, 1.62, 1.604, 1.706, 1.541, 1.582, 1.531, 0.728, 0.698, 0.834, 1.509, 0.75, 0.634, 0.945, 0.999]
+              },
+              {
+                "name": "kit-generated",
+                "median": 2.665,
+                "iterations": 2013,
+                "samples": [9.462, 3.225, 3.153, 2.792, 2.821, 2.949, 2.996, 2.665, 1.857, 2.119, 1.284, 1.432, 1.458, 2.277, 2.2]
+              }
+            ]
+          },
+          {
+            "operation": "build Token transferChecked",
+            "workload": "four accounts and two multisig signers",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.953,
+                "iterations": 1580,
+                "samples": [1.735, 1.974, 1.702, 1.826, 1.762, 1.628, 1.734, 0.951, 0.81, 0.832, 0.877, 0.918, 0.924, 0.945, 0.953]
+              },
+              {
+                "name": "kit-generated",
+                "median": 3.585,
+                "iterations": 1378,
+                "samples": [3.912, 3.736, 3.755, 3.994, 4.385, 3.983, 3.585, 3.674, 1.889, 2.157, 2.425, 2.034, 2.462, 1.655, 1.613]
+              }
+            ]
+          },
+          {
+            "operation": "build createAssociatedTokenIdempotent",
+            "workload": "derives the token account address, then six accounts",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 68.992,
+                "iterations": 159,
+                "samples": [104.936, 129.704, 88.152, 67.351, 59.599, 76.779, 87.76, 56.393, 68.992, 57.54, 64.547, 132.035, 103.158, 55.477, 64.04]
+              },
+              {
+                "name": "kit-generated",
+                "median": 518.984,
+                "iterations": 83,
+                "samples": [519.682, 518.984, 679.486, 446.442, 513.919, 518.859, 542.584, 559.383, 604.758, 496.19, 591.802, 499.481, 560.723, 464.859, 436.746]
+              }
+            ]
+          },
+          {
+            "operation": "read Token transferChecked back",
+            "workload": "accounts by name and decoded arguments",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.545,
+                "iterations": 1592,
+                "samples": [0.516, 0.63, 0.615, 0.523, 0.546, 0.939, 0.545, 0.432, 0.426, 0.492, 0.422, 0.826, 0.833, 0.565, 0.421]
+              },
+              {
+                "name": "kit-generated",
+                "median": 1.8,
+                "iterations": 2857,
+                "samples": [1.699, 1.715, 2.089, 1.624, 1.8, 2.321, 1.701, 2.442, 1.588, 1.607, 2.356, 2.821, 2.788, 2.335, 1.561]
+              }
+            ]
+          },
+          {
+            "operation": "identify 27 Token instructions",
+            "workload": "one of each kind",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1.35,
+                "iterations": 559,
+                "samples": [1.686, 1.705, 1.96, 0.701, 0.641, 0.746, 0.93, 0.808, 3.408, 1.355, 1.624, 1.397, 1.35, 1.328, 0.638]
+              },
+              {
+                "name": "kit-generated",
+                "median": 223.049,
+                "iterations": 158,
+                "samples": [287.844, 422.958, 255.849, 223.049, 175.467, 221.931, 315.078, 239.176, 283.321, 193.994, 204.376, 238.667, 194.925, 187.358, 159.648]
+              }
+            ]
+          },
+          {
+            "operation": "identify and read 27 Token instructions",
+            "workload": "one of each kind, name not known in advance",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 14.008,
+                "iterations": 281,
+                "samples": [14.008, 15.016, 15.792, 11.852, 11.669, 22.238, 20.564, 28.878, 12.878, 11.398, 13.5, 11.278, 12.898, 23.428, 23.21]
+              },
+              {
+                "name": "kit-generated",
+                "median": 267.618,
+                "iterations": 57,
+                "samples": [229.942, 272.937, 261.474, 275.2, 390.772, 408.74, 409.651, 327.361, 220.14, 205.568, 267.618, 201.256, 210.881, 322.988, 257.423]
+              }
+            ]
+          },
+          {
+            "operation": "decode a token account",
+            "workload": "165 bytes",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1.103,
+                "iterations": 1614,
+                "samples": [1.564, 1.509, 1.072, 1.03, 1.049, 1.157, 1.265, 1.027, 1.103, 1.056, 1.053, 1.682, 1.884, 1.276, 1.103]
+              },
+              {
+                "name": "kit-generated",
+                "median": 14.124,
+                "iterations": 1124,
+                "samples": [15.88, 13.741, 16.04, 13.878, 17.411, 14.921, 15.521, 13.223, 14.079, 13.061, 13.787, 14.124, 17.364, 16.031, 14.122]
+              }
+            ]
+          },
+          {
+            "operation": "compile the Token client from its definition",
+            "workload": "28 instructions, 3 account types, 20 errors; paid once per program",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 146.896,
+                "iterations": 218,
+                "samples": [168.615, 187.798, 134.132, 141.227, 177.356, 198.962, 213.522, 146.896, 177.564, 141.019, 125.798, 150.953, 114.671, 132.65, 126.401]
+              }
+            ]
+          },
+          {
+            "operation": "identify 99 Token-2022 instructions",
+            "workload": "one of each kind, client read from the IDL",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 9.315,
+                "iterations": 379,
+                "samples": [11.316, 6.734, 6.689, 8.799, 9.948, 10.773, 9.955, 6.055, 8.282, 9.092, 10.582, 11.534, 9.315, 15.52, 6.549]
+              },
+              {
+                "name": "kit-generated",
+                "median": 3117.564,
+                "iterations": 14,
+                "samples": [4122.086, 3190.614, 2605.043, 3373.271, 2706.979, 3911.35, 3117.564, 2224.236, 3291.857, 3053.45, 4849.579, 3704.221, 2464.479, 2941.521, 2745.4]
+              }
+            ]
+          }
+        ],
+        "sizes": [
+          {
+            "what": "seven programs as data",
+            "characters": 37699
+          },
+          {
+            "what": "the engine that compiles any definition",
+            "characters": 43242
+          },
+          {
+            "what": "the IDL reader, needed only to load an IDL at run time",
+            "characters": 25309
+          },
+          {
+            "what": "@solana-program/system generated module",
+            "characters": 57619
+          },
+          {
+            "what": "@solana-program/token generated module",
+            "characters": 141880
+          },
+          {
+            "what": "@solana-program/compute-budget generated module",
+            "characters": 21054
+          },
+          {
+            "what": "@solana-program/memo generated module",
+            "characters": 3530
+          },
+          {
+            "what": "@solana-program/address-lookup-table generated module",
+            "characters": 27842
+          },
+          {
+            "what": "@solana-program/stake generated module",
+            "characters": 72960
+          },
+          {
+            "what": "six generated modules together",
+            "characters": 324885
           }
         ]
       }

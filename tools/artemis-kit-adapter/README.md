@@ -499,6 +499,116 @@ bench-rpc-api.cjs times a call from the method to the values the caller receives
 
 Kit took 4.1 to 6.1 times as long on the four larger responses and 2.3 to 3.2 times on the small one; fetching and decoding 100 accounts took Kit 5.8 to 8.2 times as long. The third figure shows where Kit's time goes: keeping Kit's API and replacing only its transport and parser recovers most of the difference, and the rest is its tree rewrite. The Artemis figures are with `coalesce` off, because Kit's coalescing lives in its default HTTP transport and is absent from this comparison too. With it on, the default, a call took 11 to 12 percent longer for `getBalance` (about 0.3 µs) and 0.5 to 4.0 percent longer for the others. On a real request the network usually costs more than any of these figures; the difference matters for large responses, many requests and slow devices. One machine, one run per Node version, no Hermes or device measurement; [raw samples](bench-kit-results.json).
 
+## Program clients without generated code
+
+Kit's program clients are generated source. A Codama IDL is rendered into a package per program, such as `@solana-program/token`, and each package carries a builder, a parser and a set of codecs for every instruction. The /programs entry point takes the same description as data and compiles a client from it when the program is first used: instruction builders, instruction identification and parsing, account types with reads and node-side selection, derived addresses, and the program's errors. Nothing is generated and there is no build step. /codama reads a Codama IDL into that data, and /solana-programs carries seven programs ready to use: System, Token, Associated Token, Compute Budget, Memo, Address Lookup Table and Stake, with 73 instructions, 6 account types, 2 derived addresses and 47 errors between them.
+
+| Generated client for Kit 8.6.0 | Artemis | Result |
+| --- | --- | --- |
+| `getTransferCheckedInstruction(input)` | `token.instructions.transferChecked(input)` | The same instruction: program address, accounts with roles and signers, data and `byteDelta` |
+| `getCreateAssociatedTokenIdempotentInstructionAsync(input)` | `associated.instructions.createAssociatedTokenIdempotent(input)` | The same derived account, without a promise |
+| `parseTransferCheckedInstruction(instruction)` | `token.instructions.transferChecked.parse(instruction)` | The same accounts and arguments; data of another instruction is refused |
+| `identifyTokenInstruction`, then a switch over the parse functions | `token.identifyInstruction`, `token.parseInstruction` | The same answer, from a lookup on the discriminator |
+| `getTokenCodec`, `decodeToken`, `fetchToken`, `fetchAllMaybeToken` | `token.accounts.token.encode`, `decode`, `fetch`, `fetchMaybe`, `fetchAll`, `fetchAllMaybe` | The same bytes and records |
+| none | `token.accounts.token.find(rpc, { where, fields })` | The program's accounts of that type, selected on the node |
+| `findAssociatedTokenPda(seeds)` | `associated.pdas.associatedToken(seeds)` | The same address and bump, without a promise |
+| `getTokenErrorMessage`, `isTokenError` | `token.getError(code)`, `token.findError(source, message)` | The same messages; a failed transaction resolves to the error's name |
+| A Codama renderer run at build time | `artemisProgramFromCodama(idl)`, `defineArtemisProgram(definition)` | A client at run time, from an IDL or from a definition written by hand |
+
+```ts
+import { artemisSystemProgram, artemisTokenProgram, artemisAssociatedTokenProgram } from '@selenus/artemis-core/solana-programs';
+
+const token = artemisTokenProgram(), associated = artemisAssociatedTokenProgram(), system = artemisSystemProgram();
+
+const [destination] = associated.pdas.associatedToken({ owner: recipient, tokenProgram: token.address, mint });
+const instructions = [
+    associated.instructions.createAssociatedTokenIdempotent({ payer, owner: recipient, mint }),   // derives the same address
+    token.instructions.transferChecked({ source, mint, destination, authority: owner, amount: 250n, decimals: 6 })
+];
+
+token.identifyInstruction(instructions[1]);                        // 'transferChecked'
+const parsed = token.parseInstruction(instructions[1]);            // parsed.accounts.destination, parsed.data.amount
+const account = await token.accounts.token.fetch(rpc, destination);          // account.data.amount is a bigint
+const frozen = await token.accounts.token.find(rpc, { where: { mint, state: 'frozen' }, fields: ['owner'] });
+
+// After a failed simulation or send: which error, and of which program.
+const failure = system.findError(simulation.value.err, message);
+// { name: 'resultWithNegativeLamports', code: 1, message: 'account does not have enough SOL to perform the operation', instructionIndex: 0 }
+```
+
+An instruction is a plain object in Kit's shape, so it goes into a Kit transaction message or an Artemis one unchanged. `payer` and `owner` above are signers, from /signers or from Kit; each stays attached to its account, so the message is signed by the signers it carries. `findError` takes the `err` a node reports, a simulation result or signature status holding one, or the error thrown by the Artemis RPC or by Kit. Given the transaction message as well, it answers only when the failed instruction belongs to this program, which matters because every program numbers its errors from zero.
+
+A program of your own is a definition, written by hand or read from its IDL:
+
+```ts
+import { defineArtemisProgram } from '@selenus/artemis-core/programs';
+import { artemisProgramFromCodama } from '@selenus/artemis-core/codama';
+
+const vault = defineArtemisProgram({
+    name: 'vault',
+    address: VAULT_PROGRAM,
+    instructions: {
+        deposit: {
+            accounts: [
+                { name: 'owner', signer: true, writable: true },
+                { name: 'vault', writable: true, default: { pda: 'vault', seeds: { owner: { account: 'owner' } } } },
+                { name: 'systemProgram', default: { address: '11111111111111111111111111111111' } }
+            ],
+            args: [
+                { name: 'discriminator', type: 'u8', value: 1 },
+                { name: 'lamports', type: 'u64' },
+                { name: 'bump', type: 'u8', default: { bump: 'vault' } }
+            ]
+        }
+    },
+    accounts: { vault: { type: { kind: 'struct', fields: [['owner', 'address'], ['lamports', 'u64'], ['bump', 'u8']] }, size: 41 } },
+    pdas: { vault: { seeds: [{ bytes: [118, 97, 117, 108, 116] }, { name: 'owner', type: 'address' }] } },
+    errors: { vaultFrozen: { code: 6000, message: 'The vault is frozen' } }
+});
+vault.instructions.deposit({ owner, lamports: 5n });      // the vault address and its bump are derived
+
+const record = artemisProgramFromCodama(idl);             // the JSON a Codama build wrote
+record.instructions.write({ recordAccount, authority, offset: 0n, data });
+```
+
+A definition is typed where it is written. The bundled programs, and a definition passed inline or declared `as const`, give instruction inputs, parsed results, account records and error names their types by name, with no generated declarations. A client made from an IDL that is loaded at run time is typed loosely, and a wrong name is found when the call runs. `artemisProgramDefinitionFromCodama` returns the definition as plain data, which can be stored, inspected or pasted into source to get the types.
+
+A default says where a missing account or argument comes from: a fixed value or address, the program itself, the payer or identity given once to the client, another account or argument, a derived address or its bump, a condition on any of these, or a function passed under `resolvers`. The reader maps Codama's instruction account and argument defaults, discriminators, byte deltas, remaining accounts, account types, derived addresses and errors onto these. It refuses a node it cannot express with an `ArtemisCodamaError` that names the node and its path. With `skipUnsupported`, the instruction or account type is left out and listed under `unsupported`, and the rest of the program is still usable.
+
+The bundled definitions are not written by hand. build-solana-programs.cjs fetches each program's IDL from its repository at a fixed commit, checks it against a recorded SHA-256, and writes the data; the commits are the ones the compared client packages were released from. The IDLs are not kept in this repository. verify.sh fetches them again and fails if the bundled file is not what they produce. The Memo client targets `Memo4c2pN8afCj432Lb7RMVKi9PbQnnW7ewFFaV3oAH`, as the published IDL and generated client do; for the earlier program pass `{ programAddress: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr' }` as the second argument. Token-2022 is not bundled. Its IDL reads at run time and all 100 of its instructions build what the generated client builds, but its mint and token account types use Codama's hidden-prefix node for extensions, which the reader does not express, so those two account types are refused.
+
+Differences from the generated clients, each pinned by a test against them:
+
+- A required account that is not given is an error with the reason `missing-account`. The generated Token client puts the Token program's address in its place, and the generated System client leaves a hole in the account list.
+- An argument that has a default and is given as zero keeps the caller's value. The generated `createLookupTable` tests `if (!args.bump)`, so a bump of 0 is replaced by the derived one.
+- `instructions.transfer.parse` refuses data that is not a transfer. The generated `parseTransferInstruction` decodes a `mintTo` as a transfer.
+- An option reads as the value or `null`, and an enum as its name. Kit's `{ __option }` objects and an enum's position are accepted as input. Tagged unions use Kit's `{ __kind }` form in both directions.
+- Deriving an address does not return a promise, because /keys hashes synchronously.
+- Failures are `ArtemisProgramError` with a `reason`. Kit's error codes are not mapped.
+- The plugin clients that the generated packages also export, which attach plan and send functions to each instruction, have no counterpart here. An instruction built here goes into a message, and the message is signed and sent as any other.
+
+Evidence. Three local files hold 14 tests with no Kit involved: wire formats written out by hand for instructions of all seven programs, a hand-written program covering every kind of default, 20,000 random byte strings identified by the table and by an in-order walk of the discriminators, and a hand-built IDL whose reading must equal a hand-written definition. Against the installed generated clients, every one of the 73 bundled instructions is built from 60 generated inputs and must be deep-equal, then parsed and identified on both sides: 4,380 instructions, none skipped. 1,200 account records are encoded and decoded through both, 100 addresses derived, and 47 error messages compared. The pinned IDLs are read again and must produce exactly the bundled data. The same comparison runs for two programs that exist only as IDLs here: Record (300 instructions) and Token-2022 (6,000 instructions, with the two refused account types listed). Kit compiles and signs a transaction of five bundled-client instructions to the same bytes as from generated ones, whether signed by Kit's signer, by an Artemis signer through Kit, or by Artemis alone. `findError` agrees with `isTokenError` and `isSystemError` on 400 generated failures for each program, in the five forms a failure arrives in. A seeded-fault check changed the engine and the reader in 169 places and the tests failed for all of them, 167 in the repository's own tests and 2 only against the generated clients. With `ARTEMIS_DEVNET_LIVE=1`, a devnet node (December 13, 2026) simulated five instructions from five bundled clients: a compute limit, a memo, an associated token account for wrapped SOL, a transfer into it and `syncNative`. The token account in the simulation result was read back through the Token client with the amount that was sent, and a sixth instruction that overdrew the payer was reported by name as `resultWithNegativeLamports` at index 5. Signature checking was off for that simulation; nothing was signed or sent.
+
+### Program client benchmark against generated clients
+
+bench-programs.cjs compares the bundled clients with `@solana-program/system` 0.16.0, `@solana-program/token` 0.18.0 and `@solana-program/token-2022` 0.20.2 on Kit 8.6.0, and asserts equal results before any timing. One run per Node version on an Intel Core i9-13900K (Windows 11), microseconds per call, medians of 15 samples, Artemis / generated:
+
+| Workload | Node 26.15.0 | Node 22.16.0 |
+| --- | ---: | ---: |
+| Build System `transferSol` | 1.51 / 2.67 | 0.69 / 2.08 |
+| Build Token `transferChecked` with two multisignature signers | 0.95 / 3.58 | 1.57 / 4.54 |
+| Build `createAssociatedTokenIdempotent`, deriving the token account | 69.0 / 519 | 88.3 / 1,048 |
+| Read a `transferChecked` back into accounts and arguments | 0.55 / 1.80 | 1.44 / 4.88 |
+| Identify 27 Token instructions, one of each kind | 1.35 / 223 | 0.75 / 310 |
+| Identify and read the same 27 | 14.0 / 268 | 17.2 / 451 |
+| Decode a token account, 165 bytes | 1.10 / 14.1 | 1.07 / 21.8 |
+| Identify 99 Token-2022 instructions, client read from the IDL at run time | 9.31 / 3,118 | 6.48 / 4,115 |
+| Compile the Token client from its definition, once per program | 147 | 190 |
+
+Building one of the two instructions without a derived address took the generated client 1.8 to 3.8 times as long in these runs, and reading one back 3.3 to 3.4 times. The samples for those sub-microsecond rows sit at two levels about a factor of two apart, on both sides, and a repeat of the Node 26 run pinned to one core gave 1.6 and 1.8 for the two build rows, so read the build difference as about two. Deriving the associated token account dominates the third row, 7.5 to 11.9 times, and is the difference between hashing in JavaScript and awaiting WebCrypto that the key benchmark shows. Decoding a token account, 12.8 to 20 times, is mostly Base58, as in the layout benchmark. Identification differs most, 165 to 415 times for Token and 335 to 635 times for Token-2022: the generated function compares the data with each discriminator in turn and builds an encoder for each comparison, and the table here does one lookup. A row of 27 or 99 is one pass over all of them, so divide by that for one instruction. The compile row is paid once, the first time a program is asked for.
+
+As staged, the seven programs are 38 KB of data and the engine that compiles any definition is 43 KB; the IDL reader, needed only to load an IDL at run time, is 25 KB. The six generated packages that cover the same programs are 325 KB of module source as published. These are characters of unminified source, not bundle sizes, and they count only the program layer: both sides also need what they build on, the layout, key and account modules here and Kit there. A bundler can drop generated functions an application never calls, and cannot drop parts of a definition, so an application that uses two functions of one program may ship less with the generated client. One machine, one run per Node version, no Hermes or device measurement; [raw samples](bench-kit-results.json).
+
 ## Upstream-neutral Artemis Core package
 
 Stage a separate private @selenus/artemis-core package with no runtime, optional or peer dependencies and no upstream SDK imports in its declarations:
@@ -508,7 +618,7 @@ node tools/artemis-kit-adapter/stage.cjs --core
 npm pack --dry-run ./build/artemis-core
 ```
 
-Both packages use identical implementations for the address, keys, legacy, transaction, signers, V1, RPC, RPC API, accounts, JSON and realtime subpaths. The standalone RPC transport exposes a neutral createArtemisRpcTransport spelling and returns a structural generic interface matching the Kit transport shape, without importing its types. The existing adapter retains its optional Kit peer for signer types and backward-compatible RPC spelling. The core omits the Kit signer adapter for the native bridge. Its own keys and signers are the /keys and /signers entry points described above.
+Both packages use identical implementations for the address, keys, legacy, transaction, signers, V1, RPC, RPC API, accounts, programs, Codama, Solana programs, JSON and realtime subpaths. The standalone RPC transport exposes a neutral createArtemisRpcTransport spelling and returns a structural generic interface matching the Kit transport shape, without importing its types. The existing adapter retains its optional Kit peer for signer types and backward-compatible RPC spelling. The core omits the Kit signer adapter for the native bridge. Its own keys and signers are the /keys and /signers entry points described above.
 
 The verification script stages both packages, checks their source equality, CJS/ESM exports and declaration boundaries, installs core into an empty offline consumer and type-checks it separately. The upstream type fixture remains isolated from this consumer. No publication or reduction to Kit's installed graph is implied: replacing Kit's implementation and requalifying its public exports is a separate step.
 
