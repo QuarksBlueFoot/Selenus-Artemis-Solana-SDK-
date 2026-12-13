@@ -412,6 +412,93 @@ bench-keys.cjs asserts that both sides produce the same keys, signatures, addres
 
 Kit signs and verifies through the platform's native Ed25519, and for a single signature or verification that is faster than this JavaScript: about 1.5 to 1.9 times for signing and 1.9 to 2.2 times for verification here. Artemis is ahead where Kit's cost is the route to the primitive instead of the primitive: importing a key (several WebCrypto calls per key in Kit), deriving an address (one awaited digest and a bigint curve test per bump) and signing a transaction message (Kit compiles the message first, and compiling dominates). Key import shows how much this depends on the runtime: Kit's took 607 µs on Node 22 and 67.9 µs on Node 26. Where WebCrypto Ed25519 is missing, as on Hermes, Kit needs a polyfill and none of Kit's figures apply; that configuration was not measured. One machine, one run per Node version; [raw samples](bench-kit-results.json).
 
+## Solana RPC API without Kit
+
+The /rpc-api entry point is the Solana JSON-RPC API with Kit's calling shape and Kit's result values, without Kit: `rpc.getBalance(address).send()`. It carries the 54 methods Kit declares and a `request()` for any other. Every integer in a result is a bigint except at the members Kit keeps as numbers, such as `decimals`, `uiAmount` and instruction indexes.
+
+Kit reaches those values in three passes. Its parser rewrites the response text so that each integer becomes a small marker object, parses that, and unwraps the markers. Its response transformer then copies the whole tree, building a key path for every node and scanning the method's list of numeric paths at every leaf. Artemis compiles each method's paths into a tree once. A response is then read a single time, straight from its text into the final values, with one lookup per container.
+
+| Kit 8.6.0 | Artemis | Result |
+| --- | --- | --- |
+| `createSolanaRpc(url)` | `createArtemisRpc(url)` | Same requests and results over a streaming Fetch host |
+| `createSolanaRpcFromTransport(transport)` | `createArtemisRpc(transport)` | Accepts Kit's transport or the one from /rpc; a parsed response is rewritten to the same values |
+| none | `createArtemisRpc(host)` | A raw-text host, such as the React Native bridge, read directly from text |
+| Default commitment and the integer overflow check | The same rules | Identical request text for every method |
+| Request coalescing inside the default HTTP transport | `coalesce`, on by default, in the API layer | Applies to every source, not only to HTTP |
+| `createJsonRpcApi` for other methods | `rpc.request(method, params)` | A list, or named values as indexer methods take them |
+| `SolanaError` and its code table | `ArtemisRpcError` with `code`, `method` and `data` | Kit's error codes are not mapped |
+
+```ts
+import { createArtemisRpc, ArtemisRpcError } from '@selenus/artemis-core/rpc-api';
+
+const rpc = createArtemisRpc('https://your-trusted-rpc.example');
+const { value: lamports } = await rpc.getBalance(owner).send();              // bigint
+const { value: supply } = await rpc.getTokenSupply(mint).send();             // supply.decimals is a number
+const assets = await rpc.request<{ total: bigint }>('getAssetsByOwner', { ownerAddress: owner }).send();
+try {
+    await rpc.sendTransaction(wire, { encoding: 'base64' }).send();
+} catch (error) {
+    if (error instanceof ArtemisRpcError && error.code === -32002) console.log(error.data);   // the simulation result
+}
+```
+
+Differences from Kit, all deliberate:
+
+- Addresses, signatures and encoded data are plain strings. The declarations carry no brands, so nothing needs a cast, and nothing stops a signature being passed where an address belongs.
+- A response member named `__proto__` stays an ordinary member. Kit's tree copy assigns it, which replaces the prototype of that object in the result.
+- A number that overflows a double, such as `1e999`, is refused. Kit yields `Infinity`.
+- `reactiveStore()` is not provided, and subscriptions are the /realtime entry point.
+- `ARTEMIS_RPC_NUMBER_PATHS` publishes the numeric members per method as data.
+
+Evidence: the pinned script reads Kit's private table of numeric paths out of the installed source and requires the two tables to be equal, method by method. It sends 1,080 requests (54 methods, 20 parameter shapes) through both and compares the request text. It generates 3,000 responses across 25 methods, biased to follow each method's numeric paths, and requires deep equality with Kit's result three ways: read from text, rewritten from Kit's parsed tree, and rewritten from the lossless parser's tree. The type fixture assigns what Kit declares for 35 method results to what Artemis declares for the same calls, in ESM and CommonJS. A seeded-fault check changed the two sources in 71 places and the tests failed for all of them, 68 in the repository's own tests and 3 only against installed Kit. With `ARTEMIS_DEVNET_LIVE=1`, nine questions put to a devnet node (4.5.0, December 13, 2026) were answered identically through Kit and through this API.
+
+## Account reads from a layout
+
+The /accounts entry point reads accounts through a compiled layout, over any RPC object with Kit's calling shape: the one above, or Kit's own. Kit's account functions fetch bytes and leave the rest to the caller. Here the layout supplies the rest: the decoding, the byte range a field lives in, and the filters that select its accounts on the node.
+
+| Kit 8.6.0 | Artemis | Difference |
+| --- | --- | --- |
+| `fetchEncodedAccount` | `fetchArtemisAccount(rpc, address)` | Same record |
+| `fetchEncodedAccount` + `decodeAccount` | `fetchArtemisAccount(rpc, address, layout)` | Same record; a decoding failure names the account |
+| `fetchEncodedAccounts` | `fetchArtemisAccounts(rpc, addresses, layout)` | Any number of addresses. Kit sends one request, and a node refuses more than 100 |
+| none | `fetchArtemisAccountFields(rpc, addresses, layout, fields)` | Fetches only the byte range holding the named fields |
+| Filters written by hand from offsets | `findArtemisProgramAccounts`, `artemisAccountFilters` | Size, discriminator and field comparisons come from the layout |
+
+```ts
+import { fetchArtemisAccountFields, findArtemisProgramAccounts } from '@selenus/artemis-core/accounts';
+
+// Eight bytes per account on the wire instead of 165.
+const balances = await fetchArtemisAccountFields(rpc, tokenAccountAddresses, tokenAccount, ['amount']);
+
+// Selected on the node by size, mint and state; only the owner field comes back.
+const frozen = await findArtemisProgramAccounts(rpc, TOKEN_PROGRAM, tokenAccount, {
+    where: { mint, state: 'frozen' },
+    fields: ['owner']
+});
+```
+
+Reading more than 100 accounts takes several requests, which cannot share one slot. The first answer fixes a slot, and every later request carries it as `minContextSlot`, so no part of the result is older than the first. Parts may be newer. `maxConcurrentRequests` (default 4) bounds how many run at once.
+
+The filters are the layout's exact size when it has one, each constant such as a discriminator, and each field of `where` encoded as the layout would write it. Adjacent comparisons are joined into one of up to 128 bytes, because nodes cap the number of filters (public devnet refused a fifth). Two layout methods carry this and are usable on their own: `encodeField(name, value)` and `getConstants()`. One caution: an option kept in a fixed slot encodes absence as a zero tag over a zeroed slot, and the token program clears only the tag. `where: { delegate: null }` therefore misses accounts whose slot still holds an old key. To select on absence, pass a `filters` entry that compares the tag alone.
+
+Evidence: against installed Kit, records equal `fetchEncodedAccount`, `fetchEncodedAccounts` and `decodeAccount` with the equivalent Kit codec, on both RPC objects; 230 accounts are read in parts and compared; filters are accepted by Kit's `getProgramAccounts` without a cast. On devnet the same day, the layout's filters selected the two frozen accounts of a stable mint on the node, two fields were fetched as one range, and the whole accounts agreed with the node's own parsed view.
+
+### RPC API benchmark against Kit
+
+bench-rpc-api.cjs times a call from the method to the values the caller receives. A host answers prepared text, so no socket is involved; both sides write the request and read the response as they would around one. Kit's side is `createSolanaRpcFromTransport` over a transport that uses Kit's own bigint writer and parser, as its HTTP transport does. Results are asserted equal first. One run per Node version on an Intel Core i9-13900K (Windows 11), microseconds per call, medians of 15 samples. The first five rows are Artemis / Kit / Kit's API on the Artemis transport and lossless parser:
+
+| Workload | Node 26.15.0 | Node 22.16.0 |
+| --- | ---: | ---: |
+| `getBalance`, 103 characters | 2.32 / 5.29 / 3.58 | 2.97 / 9.35 / 4.36 |
+| `getMultipleAccounts`, 100 token accounts in base64, 36 KB | 167 / 718 / 231 | 220 / 1,309 / 283 |
+| `getTransaction`, a V0 swap with inner instructions, 9.7 KB | 65.9 / 289 / 110 | 86.8 / 526 / 138 |
+| `getSignaturesForAddress`, 1,000 entries, 224 KB | 1,309 / 5,345 / 1,780 | 1,871 / 10,937 / 2,292 |
+| `getProgramAccounts`, 1,000 parsed token accounts, 504 KB | 3,428 / 14,525 / 5,083 | 4,984 / 29,158 / 6,777 |
+| 100 token accounts fetched and decoded into records | 373 / 2,178 | 435 / 3,571 |
+| 100 token balances: projected read / Kit reading whole accounts | 198 / 845 | 239 / 1,503 |
+
+Kit took 4.1 to 6.1 times as long on the four larger responses and 2.3 to 3.2 times on the small one; fetching and decoding 100 accounts took Kit 5.8 to 8.2 times as long. The third figure shows where Kit's time goes: keeping Kit's API and replacing only its transport and parser recovers most of the difference, and the rest is its tree rewrite. The Artemis figures are with `coalesce` off, because Kit's coalescing lives in its default HTTP transport and is absent from this comparison too. With it on, the default, a call took 11 to 12 percent longer for `getBalance` (about 0.3 µs) and 0.5 to 4.0 percent longer for the others. On a real request the network usually costs more than any of these figures; the difference matters for large responses, many requests and slow devices. One machine, one run per Node version, no Hermes or device measurement; [raw samples](bench-kit-results.json).
+
 ## Upstream-neutral Artemis Core package
 
 Stage a separate private @selenus/artemis-core package with no runtime, optional or peer dependencies and no upstream SDK imports in its declarations:
@@ -421,7 +508,7 @@ node tools/artemis-kit-adapter/stage.cjs --core
 npm pack --dry-run ./build/artemis-core
 ```
 
-Both packages use identical implementations for the address, keys, legacy, transaction, signers, V1, RPC, JSON and realtime subpaths. The standalone RPC transport exposes a neutral createArtemisRpcTransport spelling and returns a structural generic interface matching the Kit transport shape, without importing its types. The existing adapter retains its optional Kit peer for signer types and backward-compatible RPC spelling. The core omits the Kit signer adapter for the native bridge. Its own keys and signers are the /keys and /signers entry points described above.
+Both packages use identical implementations for the address, keys, legacy, transaction, signers, V1, RPC, RPC API, accounts, JSON and realtime subpaths. The standalone RPC transport exposes a neutral createArtemisRpcTransport spelling and returns a structural generic interface matching the Kit transport shape, without importing its types. The existing adapter retains its optional Kit peer for signer types and backward-compatible RPC spelling. The core omits the Kit signer adapter for the native bridge. Its own keys and signers are the /keys and /signers entry points described above.
 
 The verification script stages both packages, checks their source equality, CJS/ESM exports and declaration boundaries, installs core into an empty offline consumer and type-checks it separately. The upstream type fixture remains isolated from this consumer. No publication or reduction to Kit's installed graph is implied: replacing Kit's implementation and requalifying its public exports is a separate step.
 

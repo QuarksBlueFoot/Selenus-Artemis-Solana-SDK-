@@ -11,11 +11,14 @@
     "bench-rpc-json.cjs": "7140331496a5d9143dcaa8d000094fff1f6869eb",
     "bench-text.cjs": "89341e8776c9b6e30beaed73b97878a446412e50",
     "bench-realtime.cjs": "74106ca8f1ff18372fcad817719d665c93a578de",
-    "binary-core.js": "81a3f20700f0b9fb62ee1daf471f1b378269d201",
+    "binary-core.js": "3e8d4ba137141cfe2fcd911b9e37e14379a14145",
     "bench-layout.cjs": "2a909dd1ff7f87968e27efca545620803d17def4",
     "keys-core.js": "6a11ea8c6d0da17ef900a0b061611a1cb5799aec",
     "signers-core.js": "8f1941654530111104ed020771638ad9eeb1e954",
-    "bench-keys.cjs": "b2bcbfea2da38a6165eb2aa53682f2a0fa4c7eb2"
+    "bench-keys.cjs": "b2bcbfea2da38a6165eb2aa53682f2a0fa4c7eb2",
+    "rpc-api-core.js": "23243aa42004dfd374ca2730002f90e5ae547485",
+    "accounts-core.js": "84773dd2c910de3f13d98fa737ac0c3bbcfb46eb",
+    "bench-rpc-api.cjs": "bb537839db54733e1718951fa385423581f22904"
   },
   "cpu": "13th Gen Intel(R) Core(TM) i9-13900K",
   "platform": "win32",
@@ -27,7 +30,8 @@
     "Kit's default subscriptions client uses the ws package; the Artemis paths use the runtime's built-in WebSocket against the same loopback server.",
     "The subscription, JSON and Base58 runs were taken at commit 5e9cb38; their source blobs are unchanged.",
     "The layout runs were taken later on the same machine, with memory free, against Kit 8.6.0 installed from the registry into a separate directory. Kit's rows are the codec compositions written in bench-layout.cjs, not a generated program client.",
-    "The key runs were taken later on the same machine with nothing else running, against Kit 8.6.0 installed from the registry into a separate directory. Kit's rows call the platform's native Ed25519 through WebCrypto, awaited one at a time."
+    "The key runs were taken later on the same machine with nothing else running, against Kit 8.6.0 installed from the registry into a separate directory. Kit's rows call the platform's native Ed25519 through WebCrypto, awaited one at a time.",
+    "The RPC API runs were taken later on the same machine with nothing else running. A host answers prepared text, so no socket is involved; Kit's rows are createSolanaRpcFromTransport over a transport using Kit's own bigint writer and parser. binary-core.js gained encodeField and getConstants after the layout runs; the code those runs timed is unchanged."
   ],
   "runs": [
     {
@@ -1135,6 +1139,203 @@
                 "awaited": true,
                 "iterations": 114,
                 "samples": [214.492, 214.917, 214.786, 219.564, 205.905, 199.818, 207.332, 204.129, 202.891, 209.707, 202.552, 188.11, 209.145, 223.248, 234.867]
+              }
+            ]
+          }
+        ]
+      },
+      "rpcApi": {
+        "unit": "microseconds per call",
+        "rounds": 15,
+        "results": [
+          {
+            "operation": "getBalance",
+            "workload": "a balance",
+            "responseChars": 103,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 2.966,
+                "iterations": 3666,
+                "samples": [3.229, 3.212, 3.28, 2.893, 2.882, 3.19, 2.97, 2.885, 2.873, 2.966, 3.323, 2.897, 3.037, 2.942, 2.839]
+              },
+              {
+                "name": "artemis-coalescing",
+                "median": 3.333,
+                "iterations": 3939,
+                "samples": [3.241, 3.333, 3.501, 3.322, 3.334, 3.225, 3.337, 3.333, 3.302, 3.389, 3.49, 3.255, 3.297, 3.435, 3.445]
+              },
+              {
+                "name": "kit",
+                "median": 9.347,
+                "iterations": 1316,
+                "samples": [9.347, 10.32, 9.132, 8.946, 8.743, 9.985, 9.341, 9.138, 8.935, 9.46, 9.372, 9.402, 9.804, 9.244, 9.988]
+              },
+              {
+                "name": "kit-on-artemis-transport",
+                "median": 4.362,
+                "iterations": 4196,
+                "samples": [4.287, 4.921, 4.407, 4.446, 4.44, 4.83, 4.278, 4.344, 4.362, 4.293, 4.309, 4.34, 4.397, 4.347, 4.523]
+              }
+            ]
+          },
+          {
+            "operation": "getMultipleAccounts",
+            "workload": "100 token accounts in base64",
+            "responseChars": 36197,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 220.5,
+                "iterations": 273,
+                "samples": [240.07, 215.119, 217.906, 213.168, 244.337, 220.5, 219.1, 258.181, 221.91, 222.182, 231.308, 237.858, 213.618, 214.649, 215.627]
+              },
+              {
+                "name": "artemis-coalescing",
+                "median": 227.991,
+                "iterations": 275,
+                "samples": [230.935, 224.235, 228.291, 245.04, 220.721, 220.788, 219.484, 227.991, 262.257, 229.167, 222.998, 222.399, 229.809, 221.082, 229.496]
+              },
+              {
+                "name": "kit",
+                "median": 1308.59,
+                "iterations": 50,
+                "samples": [1387.076, 1349.238, 1416.224, 1563.26, 1293.266, 1362.252, 1279.538, 1339.164, 1295.414, 1274.59, 1289.966, 1330.294, 1308.59, 1296.516, 1294.512]
+              },
+              {
+                "name": "kit-on-artemis-transport",
+                "median": 282.887,
+                "iterations": 231,
+                "samples": [279.906, 276.526, 263.393, 282.887, 300.085, 269.491, 273.8, 285.623, 292.147, 268.919, 294.827, 295.537, 287.203, 293.284, 267.582]
+              }
+            ]
+          },
+          {
+            "operation": "getProgramAccounts",
+            "workload": "1,000 parsed token accounts",
+            "responseChars": 503605,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 4984.069,
+                "iterations": 13,
+                "samples": [5255.985, 4984.069, 5065.131, 4804.369, 4902.531, 5229.915, 4895.477, 5162.7, 4900.985, 4907.7, 5021.669, 4858.838, 5092.485, 5057.2, 4808.592]
+              },
+              {
+                "name": "artemis-coalescing",
+                "median": 5158.592,
+                "iterations": 12,
+                "samples": [5130.608, 5271.842, 5367.717, 5047.883, 5158.592, 5322.492, 4774.75, 5371.417, 4940.508, 5472.625, 4914.308, 5160.808, 5407.017, 5156.117, 4950.392]
+              },
+              {
+                "name": "kit",
+                "median": 29157.82,
+                "iterations": 5,
+                "samples": [28582.54, 31461.3, 28076.92, 30598.32, 28232.92, 29947.78, 28276.08, 28761.76, 31704.34, 29409.98, 28446.9, 29470.9, 27813.66, 29756.14, 29157.82]
+              },
+              {
+                "name": "kit-on-artemis-transport",
+                "median": 6776.989,
+                "iterations": 9,
+                "samples": [6776.989, 6711.933, 6727.967, 6448.444, 6951.011, 6400.878, 7766.489, 6732.233, 7137.6, 6304.1, 7026.733, 6994.9, 7081.811, 6492.589, 7021.067]
+              }
+            ]
+          },
+          {
+            "operation": "getTransaction",
+            "workload": "a V0 swap with inner instructions and token balances",
+            "responseChars": 9742,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 86.819,
+                "iterations": 144,
+                "samples": [97.758, 86.751, 92.227, 86.281, 85.822, 88.629, 86.774, 86.524, 84.78, 88.96, 85.85, 94.902, 96.485, 86.819, 98.519]
+              },
+              {
+                "name": "artemis-coalescing",
+                "median": 90.304,
+                "iterations": 405,
+                "samples": [93.499, 97.311, 89.99, 110.603, 87.774, 106.929, 91.896, 95.832, 90.304, 87.883, 90.277, 89.325, 90.217, 89.5, 90.923]
+              },
+              {
+                "name": "kit",
+                "median": 526.277,
+                "iterations": 106,
+                "samples": [518.384, 559.742, 521.092, 510.288, 542.485, 568.939, 524.845, 589.396, 533.46, 523.369, 526.277, 536.102, 523.638, 543.179, 513.345]
+              },
+              {
+                "name": "kit-on-artemis-transport",
+                "median": 138.266,
+                "iterations": 414,
+                "samples": [134.642, 132.732, 152.719, 149.612, 154.157, 134.507, 131.595, 138.266, 133.791, 147.363, 130.572, 150.707, 165.053, 134.598, 149.719]
+              }
+            ]
+          },
+          {
+            "operation": "getSignaturesForAddress",
+            "workload": "1,000 signatures",
+            "responseChars": 223704,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1870.967,
+                "iterations": 21,
+                "samples": [1820.238, 2006.852, 1891.2, 1870.967, 1860.9, 1837.576, 1886.81, 1822.176, 1844.695, 1836.681, 1865.362, 1871.614, 2174.919, 2056.371, 2077.686]
+              },
+              {
+                "name": "artemis-coalescing",
+                "median": 1880.533,
+                "iterations": 33,
+                "samples": [1880.533, 1867.252, 2109.37, 1837.315, 1896.161, 1960.594, 1855.509, 1827.355, 2150.997, 1952.712, 1886.83, 1838.215, 1846.352, 1936.858, 1826.445]
+              },
+              {
+                "name": "kit",
+                "median": 10936.82,
+                "iterations": 5,
+                "samples": [11178.08, 11277.92, 10862.32, 10799.5, 12018.14, 10649.4, 10694.46, 11051.32, 10936.82, 12178.32, 10841.08, 10568.22, 10891.28, 11360.3, 12303.34]
+              },
+              {
+                "name": "kit-on-artemis-transport",
+                "median": 2291.929,
+                "iterations": 24,
+                "samples": [2218.342, 2327.492, 2231.842, 2282.667, 2440.921, 2232.667, 2258.737, 2291.783, 2412.021, 2338.858, 2534.933, 2291.929, 2314.025, 2288.979, 2702.692]
+              }
+            ]
+          },
+          {
+            "operation": "read 100 token accounts into records",
+            "workload": "getMultipleAccounts, base64, decoded by a layout",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 435.334,
+                "iterations": 38,
+                "samples": [611.918, 439.982, 435.334, 441.139, 428.305, 444.511, 433.539, 445.505, 444.621, 427.474, 427.479, 429.926, 422.208, 433.1, 436.511]
+              },
+              {
+                "name": "kit",
+                "median": 3570.971,
+                "iterations": 14,
+                "samples": [3662.036, 3616.929, 3498.779, 3521.743, 3606.3, 3879.8, 3534.807, 3505.714, 3575.8, 3540.679, 3545.371, 3570.971, 3614.007, 3563.107, 3629.014]
+              }
+            ]
+          },
+          {
+            "operation": "read 100 token balances",
+            "workload": "one u64 per account",
+            "measurements": [
+              {
+                "name": "artemis-projected",
+                "median": 239.025,
+                "iterations": 186,
+                "samples": [239.025, 246.102, 233.818, 241.306, 233.974, 245.342, 241.638, 240.696, 237.172, 234.47, 236.746, 243.068, 243.406, 237.205, 233.001]
+              },
+              {
+                "name": "kit-whole-accounts",
+                "median": 1503.322,
+                "iterations": 41,
+                "samples": [1547.88, 1519.132, 1546.068, 1484.863, 1683.302, 1611.702, 1479.246, 1503.322, 1496.78, 1512.476, 1486.666, 1478.939, 1494.134, 1507.793, 1475.99]
               }
             ]
           }
@@ -2300,6 +2501,203 @@
                 "awaited": true,
                 "iterations": 186,
                 "samples": [132.879, 130.184, 155.023, 151.851, 144.969, 141.235, 169.44, 147.675, 145.168, 140.558, 134.765, 136.548, 131.576, 135.318, 149.322]
+              }
+            ]
+          }
+        ]
+      },
+      "rpcApi": {
+        "unit": "microseconds per call",
+        "rounds": 15,
+        "results": [
+          {
+            "operation": "getBalance",
+            "workload": "a balance",
+            "responseChars": 103,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 2.321,
+                "iterations": 4918,
+                "samples": [2.453, 2.458, 2.321, 2.272, 2.416, 2.328, 2.277, 2.309, 2.266, 2.437, 2.464, 2.482, 2.297, 2.261, 2.273]
+              },
+              {
+                "name": "artemis-coalescing",
+                "median": 2.581,
+                "iterations": 4905,
+                "samples": [2.93, 3.098, 2.644, 2.48, 2.578, 2.491, 2.448, 2.622, 2.537, 2.679, 2.489, 2.855, 2.504, 3.079, 2.581]
+              },
+              {
+                "name": "kit",
+                "median": 5.293,
+                "iterations": 2778,
+                "samples": [5.864, 5.491, 5.396, 5.073, 5.203, 5.411, 5.439, 5.47, 5.108, 5.112, 5.162, 5.691, 5.293, 5.258, 5.248]
+              },
+              {
+                "name": "kit-on-artemis-transport",
+                "median": 3.581,
+                "iterations": 4918,
+                "samples": [3.822, 3.942, 3.634, 3.41, 3.551, 3.752, 3.501, 3.554, 3.492, 3.635, 3.581, 3.676, 3.532, 3.42, 3.75]
+              }
+            ]
+          },
+          {
+            "operation": "getMultipleAccounts",
+            "workload": "100 token accounts in base64",
+            "responseChars": 36197,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 167.139,
+                "iterations": 317,
+                "samples": [167.139, 171.988, 167.782, 169.862, 167.518, 166.803, 163.709, 164.414, 166.455, 163.893, 164.549, 175.513, 167.422, 162.306, 172.121]
+              },
+              {
+                "name": "artemis-coalescing",
+                "median": 170.707,
+                "iterations": 269,
+                "samples": [173.921, 168.094, 169.328, 182.011, 171.734, 191.51, 172.466, 171.412, 170.433, 169.082, 168.326, 178.604, 169.63, 169.99, 170.707]
+              },
+              {
+                "name": "kit",
+                "median": 718.141,
+                "iterations": 87,
+                "samples": [787.521, 724.602, 717.563, 736.968, 741.179, 750.22, 743.384, 712.698, 704.311, 718.141, 758.757, 714.346, 715.148, 702.469, 694.068]
+              },
+              {
+                "name": "kit-on-artemis-transport",
+                "median": 230.81,
+                "iterations": 270,
+                "samples": [222.478, 223.707, 243.733, 225.958, 247.053, 230.567, 228.782, 231.881, 246.145, 254.764, 234.864, 224.298, 230.81, 254.86, 224.89]
+              }
+            ]
+          },
+          {
+            "operation": "getProgramAccounts",
+            "workload": "1,000 parsed token accounts",
+            "responseChars": 503605,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 3428.2,
+                "iterations": 18,
+                "samples": [3662.389, 3474.544, 3470.383, 3444.906, 3215.739, 3452.939, 3348.389, 3305.256, 3418.4, 3428.2, 3315.3, 3723.711, 3209.2, 4034.072, 3415.167]
+              },
+              {
+                "name": "artemis-coalescing",
+                "median": 3465.839,
+                "iterations": 18,
+                "samples": [3293.261, 3396.872, 3465.839, 3544.994, 3266.867, 3382.65, 3197.694, 3533.222, 3685.822, 3418.561, 3393.778, 3586.45, 3632.467, 3836.1, 3517.611]
+              },
+              {
+                "name": "kit",
+                "median": 14524.8,
+                "iterations": 5,
+                "samples": [13910.24, 14448.64, 14521.92, 15672.6, 13848.56, 14524.8, 14514.92, 15378.06, 14260.34, 14612.52, 17080.8, 14732.7, 14380.56, 16006.58, 14954.16]
+              },
+              {
+                "name": "kit-on-artemis-transport",
+                "median": 5083.367,
+                "iterations": 12,
+                "samples": [5083.367, 5052.383, 5017.442, 4862.717, 5307.342, 4988.125, 5299.683, 4873.342, 5285.7, 4959.45, 5520.675, 5980.7, 5187.108, 4984.258, 5526.717]
+              }
+            ]
+          },
+          {
+            "operation": "getTransaction",
+            "workload": "a V0 swap with inner instructions and token balances",
+            "responseChars": 9742,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 65.891,
+                "iterations": 603,
+                "samples": [71.058, 64.584, 63.623, 65.031, 64.714, 74.717, 64.243, 73.513, 66.439, 65.225, 67.962, 64.401, 72.804, 65.891, 81.821]
+              },
+              {
+                "name": "artemis-coalescing",
+                "median": 68.387,
+                "iterations": 797,
+                "samples": [68.849, 67.088, 68.402, 64.253, 68.387, 77.881, 64.249, 64.808, 69.62, 65.866, 71.511, 66.215, 66.232, 75.899, 77.13]
+              },
+              {
+                "name": "kit",
+                "median": 288.627,
+                "iterations": 190,
+                "samples": [297.307, 288.627, 292.445, 289.358, 288.778, 294.384, 281.075, 281.885, 274.896, 279.736, 283.255, 276.833, 284.213, 293.491, 317.114]
+              },
+              {
+                "name": "kit-on-artemis-transport",
+                "median": 109.749,
+                "iterations": 430,
+                "samples": [117.566, 113.337, 110.444, 120.789, 104.83, 105.729, 109.861, 110.253, 108.558, 109.749, 105.066, 106.49, 110.985, 106.253, 109.743]
+              }
+            ]
+          },
+          {
+            "operation": "getSignaturesForAddress",
+            "workload": "1,000 signatures",
+            "responseChars": 223704,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1309.362,
+                "iterations": 45,
+                "samples": [1268.627, 1309.362, 1262.431, 1336.536, 1296.52, 1329.527, 1305.553, 1317.138, 1310.171, 1309.682, 1304.282, 1315.32, 1385.713, 1288.278, 1287.369]
+              },
+              {
+                "name": "artemis-coalescing",
+                "median": 1321.886,
+                "iterations": 44,
+                "samples": [1306.35, 1286.814, 1278.086, 1375.098, 1323.948, 1316.359, 1303.741, 1432.766, 1328.509, 1393.686, 1396.009, 1317.884, 1321.886, 1408.223, 1302.159]
+              },
+              {
+                "name": "kit",
+                "median": 5344.79,
+                "iterations": 10,
+                "samples": [5305.18, 5500.31, 5852.8, 5191.76, 5207.39, 5144.04, 5243.85, 5293.86, 5388.37, 5344.79, 5567.77, 5138.24, 5529.25, 5740, 5382.17]
+              },
+              {
+                "name": "kit-on-artemis-transport",
+                "median": 1779.983,
+                "iterations": 36,
+                "samples": [1797.353, 1826.439, 1833.3, 1729.397, 1740.331, 1825.333, 1764.922, 1965.286, 1779.983, 1821.717, 1736.517, 1754.506, 1743.158, 1752.742, 1823.019]
+              }
+            ]
+          },
+          {
+            "operation": "read 100 token accounts into records",
+            "workload": "getMultipleAccounts, base64, decoded by a layout",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 372.629,
+                "iterations": 91,
+                "samples": [392.895, 380.023, 387.135, 437.61, 362.29, 448.295, 372.629, 366.729, 361.98, 360.179, 360.768, 361.233, 390.256, 362.107, 483.333]
+              },
+              {
+                "name": "kit",
+                "median": 2178.409,
+                "iterations": 22,
+                "samples": [2226.868, 2165.741, 2196.468, 2148.409, 2157.005, 2183.909, 2187.609, 2126.273, 2133.982, 2128.35, 2334.914, 2596.768, 2228.032, 2178.409, 2118.159]
+              }
+            ]
+          },
+          {
+            "operation": "read 100 token balances",
+            "workload": "one u64 per account",
+            "measurements": [
+              {
+                "name": "artemis-projected",
+                "median": 197.972,
+                "iterations": 191,
+                "samples": [212.88, 196.619, 195.172, 191.006, 198.943, 200.971, 195.836, 195.559, 201.654, 195.078, 197.972, 199.473, 205.49, 199.891, 196.381]
+              },
+              {
+                "name": "kit-whole-accounts",
+                "median": 845.416,
+                "iterations": 73,
+                "samples": [863.289, 827.204, 838.979, 872.677, 845.219, 831.737, 822.14, 850.022, 855.255, 841.655, 845.416, 845.267, 874.138, 878.997, 897.449]
               }
             ]
           }

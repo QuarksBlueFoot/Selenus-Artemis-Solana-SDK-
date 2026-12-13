@@ -7,7 +7,7 @@ This private development package is the upstream-neutral boundary. It has no dec
 | Export | Responsibility |
 | --- | --- |
 | /text | Bounded canonical Base58, Base64, Base64url and hex with optional native acceleration for supported formats |
-| /binary | Compiled bounded binary layouts: integers through 256 bits, floats and addresses; selectable length prefixes, dependent lengths and remainder fields; four option forms, including the fixed slots token accounts keep authorities in; tagged unions, enums, tuples, constants and padding; canonical collections, required sentinels, projected fields and a discriminator check that does not decode |
+| /binary | Compiled bounded binary layouts: integers through 256 bits, floats and addresses; selectable length prefixes, dependent lengths and remainder fields; four option forms, including the fixed slots token accounts keep authorities in; tagged unions, enums, tuples, constants and padding; canonical collections, required sentinels, projected fields, one field encoded to the bytes it occupies, constants listed with their offsets, and a discriminator check that does not decode |
 | /address | Canonical 32-byte Base58 address/lifetime codec |
 | /keys | SHA-256, SHA-512, Ed25519 key pairs, signing and the validator's strict verification, program-derived addresses and Base58 signature text, all synchronous, with no WebCrypto and no bigint arithmetic |
 | /legacy | Prepared legacy/V0 wire compiler, lookup-table selection by wire cost and indexed packet inspection |
@@ -16,6 +16,8 @@ This private development package is the upstream-neutral boundary. It has no dec
 | /v1 | Prepared V1 wire compiler, strict resource migration, indexed inspection and feature-evidence policy |
 | /json | Lossless, bounded JSON codec |
 | /rpc | Structural single-request RPC transport and optional streaming Fetch host |
+| /rpc-api | The Solana RPC API in Kit's calling shape with Kit's result values: 54 typed methods and a generic request, default commitment, request coalescing, and responses read once from text into bigints and numbers |
+| /accounts | Account reads through a compiled layout over any RPC object of that shape: decoded records, any number of addresses, single fields fetched as a byte range, and node-side filters written from the layout |
 | /realtime | Lossless subscription sessions, on-demand WebSocket pooling, heartbeat probes, a finalized account watch that resynchronizes after a gap, bounded consumer leases, explicit gap errors and a structural Kit subscriptions transport |
 
 Use individual subpaths to avoid loading unrelated components. Both CommonJS and ESM have matching declarations. The root exports the same primitives. The optional Kit adapter retains its own signer type peer; this core never imports it.
