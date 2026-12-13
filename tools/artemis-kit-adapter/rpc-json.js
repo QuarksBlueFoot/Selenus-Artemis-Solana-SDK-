@@ -86,63 +86,115 @@ function parseArtemisRpcJson(text) {
     return result;
 }
 
+const needsEscape = /["\\\x00-\x1f\ud800-\udfff]/;
+function quote(text) {
+    if (text.length > MAX_TEXT - 2) throw new RangeError("RPC JSON text exceeds bound");
+    return needsEscape.test(text) ? JSON.stringify(text) : '"' + text + '"';
+}
+
 /** Encode plain JSON data without invoking toJSON or using a magic value object. */
 function stringifyArtemisRpcJson(input) {
-    const seen = new Set();
-    const parts = [];
-    let size = 0;
-    function emit(text) {
-        size += text.length;
-        if (size > MAX_TEXT) throw new RangeError("RPC JSON text exceeds bound");
-        parts.push(text);
+    const ancestors = [];
+    let text = "";
+    // Limit the length of a chain of concatenated tokens on large responses.
+    const chunkSize = 65_536;
+    let chunks;
+    let committed = 0;
+    function flush() {
+        committed += text.length;
+        if (committed > MAX_TEXT) throw new RangeError("RPC JSON text exceeds bound");
+        (chunks ??= []).push(text);
+        text = "";
     }
+    // Enable caching on the first multi-item array. Stop probing the string
+    // cache after eight consecutive misses on distinct account data.
+    let cacheRows = false;
+    let strings;
+    let misses = 0;
+    function stringToken(s) {
+        if (!cacheRows || misses >= 8 || s.length < 24 || s.length > 1024) return quote(s);
+        strings ??= new Map();
+        let result = strings.get(s);
+        if (result === undefined) {
+            result = quote(s);
+            if (strings.size < 16) strings.set(s, result);
+            misses++;
+        } else misses = 0;
+        return result;
+    }
+    // Cache field sequences by the first key length. Only emitted fields
+    // advance the index. Every hit checks the key, including on collisions.
+    let rows;
     function value(item, depth) {
         if (depth > MAX_DEPTH) throw new RangeError("RPC JSON nesting exceeds bound");
-        if (item === null) { emit("null"); return; }
+        if (item === null) { text += "null"; return; }
         switch (typeof item) {
-            case "string": emit(JSON.stringify(item)); return;
-            case "boolean": emit(item ? "true" : "false"); return;
+            case "string": text += stringToken(item); return;
+            case "boolean": text += item ? "true" : "false"; return;
             case "bigint": {
-                const token = item.toString();
-                if (token.replace("-", "").length > MAX_DIGITS) throw new RangeError("RPC integer exceeds digit bound");
-                emit(token); return;
+                const token = String(item);
+                if (token.length > MAX_DIGITS + (token[0] === "-" ? 1 : 0)) throw new RangeError("RPC integer exceeds digit bound");
+                text += token; return;
             }
             case "number":
                 if (!Number.isFinite(item) || (Number.isInteger(item) && !Number.isSafeInteger(item))) throw new RangeError("Use bigint for unsafe RPC integers");
-                emit(JSON.stringify(item)); return;
+                text += item; return;
             case "object": break;
             default: throw new TypeError("Unsupported RPC JSON value");
         }
-        if (seen.has(item)) throw new TypeError("Cyclic RPC JSON value");
-        seen.add(item);
+        for (let i = 0; i < depth; i++) {
+            if (ancestors[i] === item) throw new TypeError("Cyclic RPC JSON value");
+        }
+        ancestors[depth] = item;
         if (Array.isArray(item)) {
-            emit("[");
+            if (item.length > 1) cacheRows = true;
+            text += "[";
             for (let j = 0; j < item.length; j++) {
-                if (j) emit(",");
-                const descriptor = Object.getOwnPropertyDescriptor(item, String(j));
+                if (j) text += ",";
+                const descriptor = Object.getOwnPropertyDescriptor(item, j);
                 if (!descriptor || !("value" in descriptor)) throw new TypeError("Sparse or accessor RPC array");
                 value(descriptor.value === undefined ? null : descriptor.value, depth + 1);
+                if (text.length >= chunkSize) flush();
             }
-            emit("]");
+            text += "]";
         } else {
             const prototype = Object.getPrototypeOf(item);
             if (prototype !== null && prototype !== Object.prototype) throw new TypeError("Expected plain RPC JSON object");
-            emit("{");
-            let first = true;
-            for (const key of Object.keys(item)) {
+            text += "{";
+            let index = 0;
+            const keys = Object.keys(item);
+            let row;
+            if (cacheRows && keys.length) {
+                rows ??= new Array(16).fill(null);
+                row = rows[keys[0].length & 15] ??= [];
+            }
+            for (const key of keys) {
                 const descriptor = Object.getOwnPropertyDescriptor(item, key);
                 if (!descriptor || !("value" in descriptor)) throw new TypeError("RPC JSON accessors are unsupported");
                 if (descriptor.value === undefined) continue;
-                if (!first) emit(",");
-                first = false;
-                emit(JSON.stringify(key)); emit(":"); value(descriptor.value, depth + 1);
+                if (row && index < row.length && row[index] === key) {
+                    text += row[index + 1];
+                } else {
+                    const name = (index ? "," : "") + quote(key) + ":";
+                    if (row && index <= row.length && index < 64 && key.length <= 128) {
+                        row[index] = key;
+                        row[index + 1] = name;
+                    }
+                    text += name;
+                }
+                index += 2;
+                if (text.length > MAX_TEXT - committed) throw new RangeError("RPC JSON text exceeds bound");
+                value(descriptor.value, depth + 1);
+                if (text.length >= chunkSize) flush();
             }
-            emit("}");
+            text += "}";
         }
-        seen.delete(item);
     }
     value(input, 0);
-    return parts.join("");
+    if (text.length + committed > MAX_TEXT) throw new RangeError("RPC JSON text exceeds bound");
+    if (!chunks) return text;
+    chunks.push(text);
+    return chunks.join("");
 }
 
 const artemisRpcJsonCodec = Object.freeze({ toJson: stringifyArtemisRpcJson, fromJson: parseArtemisRpcJson });

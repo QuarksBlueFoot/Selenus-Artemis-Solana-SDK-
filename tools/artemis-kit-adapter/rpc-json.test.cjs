@@ -28,3 +28,57 @@ test('real codec integration preserves raw request values and structured errors'
     const transport=createArtemisKitRpcTransport({request:async raw=>{assert.equal(raw,'{"jsonrpc":"2.0","id":"17","method":"getBalance","params":[18446744073709551615]}');return '{"jsonrpc":"2.0","id":"17","error":{"code":-32002,"message":"simulation failed","data":{"unitsConsumed":9007199254740993}}}';}},artemisRpcJsonCodec);
     const result=await transport({payload});assert.equal(result.error.code,-32002n);assert.equal(result.error.data.unitsConsumed,9007199254740993n);
 });
+
+test('repeated RPC rows preserve omissions, ordering and escaping across chunks', () => {
+    const escaped = ['\u0000', '"', '\\', '\r\n', '\ud800', '\udfff', '\ud83d\udcc8', '\u2028', '\t'];
+    const shared = { address: 'x'.repeat(44), amount: 1.5 };
+    const rows = Array.from({ length: 1500 }, (_, i) => {
+        const name = escaped[i % escaped.length] + 'owner';
+        const value = 'x'.repeat(42) + escaped[(i * 5) % escaped.length];
+        return i % 3 === 0
+            ? { optional: undefined, [name]: value, data: [undefined, -0, shared] }
+            : { data: [shared, null], [name]: value, optional: i % 2 ? i : undefined };
+    });
+    const body = { rows, other: rows.slice().reverse(), tail: [Object.create(null), shared] };
+    assert.equal(encode(body), JSON.stringify(body));
+    assert.equal(encode({ rows: [{ a: 1 }, { b: 2 }, { a: undefined, b: 3 }] }), '{"rows":[{"a":1},{"b":2},{"b":3}]}');
+    const late = Object.defineProperty({}, 'address', { enumerable: true, get() { throw new Error('read'); } });
+    assert.throws(() => encode([shared, late]), /accessors/);
+    const array = Object.defineProperty([], 0, { get() { throw new Error('read'); } });
+    assert.throws(() => encode(array), /accessor/);
+    const cycle = [shared, { children: [] }];
+    cycle[1].children.push(cycle);
+    assert.throws(() => encode(cycle), /Cyclic/);
+});
+
+test('RPC output limits include escaped text, punctuation, and previously emitted chunks', () => {
+    const chunk = 'a'.repeat(65533);
+    const rows = Array(256).fill(chunk);
+    assert.throws(() => encode(rows), /text exceeds/);
+    rows[255] = chunk.slice(1);
+    assert.equal(encode(rows).length, 16777216);
+    rows[255] = chunk.slice(2) + '\n';
+    assert.throws(() => encode(rows), /text exceeds/);
+    const edge = 10n ** 999n;
+    assert.equal(encode(-edge), '-' + edge);
+    assert.throws(() => encode(-10n * edge), /digit bound/);
+});
+
+test('field cache collisions agree with JSON.stringify on irregular records', () => {
+    let state = 0xe7f3;
+    const draw = n => {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        return (state >>> 8) % n;
+    };
+    const keys = ['aa', 'bb', 'c\n', 'd"', 'ee', 'x'.repeat(130), 'x'.repeat(18), '__proto__', 'constructor'];
+    const values = [null, true, false, undefined, -0, 1.25, 1e-7, 'x'.repeat(42), 'y'.repeat(42)];
+    const row = () => {
+        const obj = Object.create(null);
+        for (let n = draw(12); n > 0; n--) obj[keys[draw(keys.length)]] = values[draw(values.length)];
+        return obj;
+    };
+    for (let i = 0; i < 100; i++) {
+        const input = { data: Array.from({ length: 64 }, () => ({ ...row(), zz: row(), xx: row() })) };
+        assert.equal(encode(input), JSON.stringify(input));
+    }
+});
