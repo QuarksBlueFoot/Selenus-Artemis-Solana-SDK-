@@ -13,23 +13,44 @@ const coreModules = [
     ["binary", "binary-core", "module.exports = { compileArtemisLayout, asArtemisCodec };"],
     ["address", "address-core", "module.exports = { decodeArtemisAddress, encodeArtemisAddress };"],
     ["legacy", "legacy-core", "module.exports = { LEGACY_WIRE_LIMITS, prepareArtemisLegacy, compileArtemisLegacy, inspectArtemisLegacyTransaction, selectArtemisLookupCoverage };"],
+    ["transaction", "kit-transaction-core", "module.exports = { compileArtemisKitTransaction, measureArtemisKitTransaction, encodeArtemisKitTransaction, decodeArtemisKitTransaction, decompileArtemisKitTransactionMessage, compressArtemisKitTransactionMessage };"],
     ["v1", "v1-core", "module.exports = { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget, inspectArtemisV1Transaction, ARTEMIS_V1_FEATURES, createArtemisV1CapabilityReader };"],
     ["rpc", "kit-rpc-core", "module.exports = { createArtemisRpcTransport, createArtemisKitRpcTransport, ArtemisKitRpcProtocolError, createArtemisFetchRpcHost, ArtemisRpcHttpError };"],
     ["json", "rpc-json", "module.exports = { parseArtemisRpcJson, stringifyArtemisRpcJson, artemisRpcJsonCodec };"]
 ];
 const signerFooter = "module.exports = { createArtemisKitPartialSigner, createArtemisKitSendingSigner, ArtemisKitSubmissionError };";
 
+// A surface may build on another core surface, and on nothing else. It names
+// what it uses in one line per sibling, which staging links to the packaged file.
+const siblingLine = /^const \{ ([\w, ]+) \} = require\("\.\/([a-z0-9-]+)\.js"\);/gm;
+
 function loadSurface(name, stem, footer, directory, independent) {
     const source = fs.readFileSync(path.join(directory, stem + ".js"), "utf8");
     const types = fs.readFileSync(path.join(directory, stem + ".d.ts"), "utf8");
+    const siblings = [];
+    const body = source.replace(siblingLine, (line, names, target) => {
+        const surface = coreModules.find(([, other]) => other === target);
+        if (!independent || !surface || target === stem) throw new Error(name + " may only build on another core surface");
+        siblings.push({ line, names, surface: surface[0] });
+        return "";
+    });
     if (source.split(footer).length !== 2 || !source.trimEnd().endsWith(footer) ||
-        /\brequire\s*\(|\bBuffer\b|\bimport\s*\(|^\s*import\s/m.test(source)) {
+        /\brequire\s*\(|\bBuffer\b|\bimport\s*\(|^\s*import\s/m.test(body)) {
         throw new Error(name + " must remain host-independent");
     }
     if (independent && /(?:from\s*|import\s*\(\s*)["']@solana\//.test(types)) {
         throw new Error(name + " must not require upstream SDK declarations");
     }
-    return { name, source, types, footer };
+    return { name, source, types, footer, siblings };
+}
+function link(source, siblings, extension) {
+    for (const { line, names, surface } of siblings) {
+        const file = '"./' + surface + extension + '"';
+        source = source.replace(line, extension === ".cjs"
+            ? "const { " + names + " } = require(" + file + ");"
+            : "import { " + names + " } from " + file + ";");
+    }
+    return source;
 }
 function exportFor(name) {
     return {
@@ -66,9 +87,9 @@ function stagePackage(destination, independent) {
     fs.mkdirSync(destination, { recursive: true });
     const write = (name, content) => fs.writeFileSync(path.join(destination, name), content);
     function emit(surface) {
-        const {name, source, types, footer} = surface;
-        write(name + ".cjs", source);
-        write(name + ".mjs", source.replace(footer, footer.replace("module.exports = ", "export ")));
+        const {name, source, types, footer, siblings} = surface;
+        write(name + ".cjs", link(source, siblings, ".cjs"));
+        write(name + ".mjs", link(source, siblings, ".mjs").replace(footer, footer.replace("module.exports = ", "export ")));
         write(name + ".d.cts", types);
         write(name + ".d.mts", types.replace(/\.cjs(["'])/g, ".mjs$1"));
     }

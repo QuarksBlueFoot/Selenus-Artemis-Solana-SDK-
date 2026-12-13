@@ -102,3 +102,30 @@ async function subscriptionConsumerFixture(abortSignal: AbortSignal) {
     }
 }
 void subscriptionConsumerFixture;
+
+import {
+    AccountRole, appendTransactionMessageInstruction, compileTransaction, createTransactionMessage, getTransactionEncoder,
+    pipe, setTransactionMessageFeePayer, setTransactionMessageLifetimeUsingBlockhash, type Blockhash, type Transaction
+} from "@solana/kit";
+import {
+    compileArtemisKitTransaction, compressArtemisKitTransactionMessage, decodeArtemisKitTransaction,
+    decompileArtemisKitTransactionMessage, encodeArtemisKitTransaction, measureArtemisKitTransaction
+} from "@selenus/artemis-kit-adapter/transaction";
+declare const recentBlockhash: Blockhash;
+const kitMessage = pipe(
+    createTransactionMessage({ version: 0 }),
+    m => setTransactionMessageFeePayer(account, m),
+    m => setTransactionMessageLifetimeUsingBlockhash({ blockhash: recentBlockhash, lastValidBlockHeight: 1n }, m),
+    m => appendTransactionMessageInstruction({ programAddress: account, accounts: [{ address: account, role: AccountRole.READONLY }], data: new Uint8Array(1) }, m)
+);
+// A Kit message compiles without a cast; naming Kit's type carries its brands onward.
+const kitTransaction = compileArtemisKitTransaction<Transaction>(kitMessage);
+const kitEncoded = getTransactionEncoder().encode(kitTransaction);
+const artemisEncoded: Uint8Array = encodeArtemisKitTransaction(compileTransaction(kitMessage));
+const kitDecoded: Transaction = decodeArtemisKitTransaction<Transaction>(kitEncoded);
+const kitMessageSize: number = measureArtemisKitTransaction(kitMessage).transactionBytes;
+const kitCompressed: typeof kitMessage = compressArtemisKitTransactionMessage(kitMessage, { [account]: [account] });
+const kitRebuilt = decompileArtemisKitTransactionMessage(kitTransaction.messageBytes, { lastValidBlockHeight: 1n });
+void [artemisEncoded, kitDecoded, kitMessageSize, compileTransaction(kitCompressed), kitRebuilt.feePayer.address];
+// @ts-expect-error a message needs a fee payer before it can be compiled
+compileArtemisKitTransaction(createTransactionMessage({ version: 0 }));

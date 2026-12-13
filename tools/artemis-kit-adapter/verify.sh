@@ -6,7 +6,10 @@ if [[ "$mode" != full && "$mode" != --offline ]]; then
   echo "Usage: $0 [--offline]" >&2
   exit 2
 fi
-node --test advanced/artemis-react-native/tests/kit.contract.cjs \
+# Each test file runs in its own process. A machine short of memory can lower
+# how many run at once with ARTEMIS_TEST_CONCURRENCY.
+node --test ${ARTEMIS_TEST_CONCURRENCY:+--test-concurrency="$ARTEMIS_TEST_CONCURRENCY"} \
+  advanced/artemis-react-native/tests/kit.contract.cjs \
   advanced/artemis-react-native/tests/sending.contract.cjs \
   advanced/artemis-react-native/tests/kit-isolation.contract.cjs \
   advanced/artemis-react-native/tests/raw-rpc.contract.cjs \
@@ -21,6 +24,7 @@ node --test advanced/artemis-react-native/tests/kit.contract.cjs \
   tools/artemis-kit-adapter/v1-capability.contract.cjs \
   tools/artemis-kit-adapter/address.contract.cjs \
   tools/artemis-kit-adapter/legacy.contract.cjs \
+  tools/artemis-kit-adapter/kit-transaction.contract.cjs \
   tools/artemis-kit-adapter/core-isolation.contract.cjs \
   tools/artemis-kit-adapter/dependency-audit.contract.cjs \
   tools/artemis-kit-adapter/binary.contract.cjs \
@@ -47,6 +51,8 @@ printf '{"name":"artemis-local-consumer","version":"1.0.0","private":true}\n' > 
   node --input-type=module -e 'import { decodeArtemisAddress } from "@selenus/artemis-kit-adapter/address";if(decodeArtemisAddress("1".repeat(32)).length!==32)process.exit(1)'
   node -e 'const v=require("@selenus/artemis-kit-adapter/legacy");if(typeof v.prepareArtemisLegacy!=="function")process.exit(1)'
   node --input-type=module -e 'import { compileArtemisLegacy } from "@selenus/artemis-kit-adapter/legacy";if(typeof compileArtemisLegacy!=="function")process.exit(1)'
+  node -e 'const t=require("@selenus/artemis-kit-adapter/transaction");const m={version:"legacy",feePayer:{address:"1".repeat(32)},instructions:[]};if(t.encodeArtemisKitTransaction(t.compileArtemisKitTransaction(m)).length!==134)process.exit(1)'
+  node --input-type=module -e 'import { compileArtemisKitTransaction, measureArtemisKitTransaction } from "@selenus/artemis-kit-adapter/transaction";const m={version:1,feePayer:{address:"1".repeat(32)},instructions:[]};if(compileArtemisKitTransaction(m).messageBytes.length!==measureArtemisKitTransaction(m).messageBytes)process.exit(1)'
   node -e 'const v=require("@selenus/artemis-kit-adapter/v1");if(typeof v.compileArtemisV1!=="function"||typeof v.prepareArtemisV1!=="function"||typeof v.prepareArtemisV1WithBudget!=="function")process.exit(1)'
   node --input-type=module -e 'import { measureArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget } from "@selenus/artemis-kit-adapter/v1";if(typeof measureArtemisV1!=="function"||typeof prepareArtemisV1!=="function"||typeof prepareArtemisV1WithBudget!=="function")process.exit(1)'
   node --input-type=module -e 'import { stringifyArtemisRpcJson } from "@selenus/artemis-kit-adapter/json";if(stringifyArtemisRpcJson(18446744073709551615n)!=="18446744073709551615")process.exit(1)'
@@ -101,4 +107,5 @@ if [[ "${ARTEMIS_BENCHMARK:-0}" == 1 ]]; then
   node tools/artemis-kit-adapter/bench-rpc-json.cjs --kit "$work/adapter"
   node tools/artemis-kit-adapter/bench-text.cjs --kit "$work/adapter"
   node tools/artemis-kit-adapter/bench-realtime.cjs --kit "$work/adapter"
+  node --expose-gc tools/artemis-kit-adapter/bench-transaction.cjs --kit "$work/adapter"
 fi

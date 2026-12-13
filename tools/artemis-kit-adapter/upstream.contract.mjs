@@ -699,3 +699,176 @@ test('Kit preserves synchronous host failures during subscription setup', async 
         }
     }
 });
+
+// Generated messages, shared by the transaction mapping tests below.
+function transactionGenerator(kit, seed) {
+    const next = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+    const int = n => Math.floor(next() * n);
+    const pick = list => list[int(list.length)];
+    const decoder = kit.getAddressDecoder();
+    const address = () => {
+        const bytes = Uint8Array.from({ length: 32 }, () => int(256));
+        if (next() < 0.05) bytes.fill(0, 0, 1 + int(3));
+        return decoder.decode(bytes);
+    };
+    // Text that differs only by letter case reaches the collation tie-break.
+    const variants = text => {
+        const out = [];
+        for (let attempt = 0; attempt < 40 && out.length < 4; attempt++) {
+            let other = '';
+            for (const ch of text) {
+                const flipped = ch === ch.toLowerCase() ? ch.toUpperCase() : ch.toLowerCase();
+                other += next() < 0.3 && flipped !== ch && !'IOl'.includes(flipped) ? flipped : ch;
+            }
+            if (other !== text && kit.isAddress(other) && !out.includes(other)) out.push(other);
+        }
+        return out;
+    };
+    const pool = [];
+    while (pool.length < 60) { const a = address(); pool.push(a, ...variants(a)); }
+    const programs = Array.from({ length: 6 }, address);
+    const tables = Array.from({ length: 5 }, address);
+    tables.push(...variants(tables[0]));
+    function message(version, { lookups = false, wide = false } = {}) {
+        const local = Array.from({ length: 3 + int(wide ? 50 : 22) }, () => pick(pool));
+        const instructions = [];
+        for (let i = int(7); i > 0; i--) {
+            const accounts = [];
+            for (let j = int(9); j > 0; j--) {
+                const account = next() < 0.04 ? pick(programs) : pick(local);
+                let role = pick([0, 0, 1, 1, 2, 3]);
+                if (programs.includes(account) && next() < 0.9) role &= 2;
+                accounts.push(version === 0 && lookups && role < 2 && next() < 0.5
+                    ? { address: account, addressIndex: int(256), lookupTableAddress: pick(tables), role }
+                    : { address: account, role });
+            }
+            const instruction = { programAddress: next() < 0.02 ? pick(local) : pick(programs) };
+            if (next() < 0.9) instruction.accounts = accounts;
+            if (next() < 0.85) instruction.data = Uint8Array.from({ length: int(next() < 0.1 ? 300 : 40) }, () => int(256));
+            instructions.push(instruction);
+        }
+        let built = kit.pipe(
+            kit.createTransactionMessage({ version }),
+            m => kit.setTransactionMessageFeePayer(pick(pool), m),
+            m => kit.appendTransactionMessageInstructions(instructions, m)
+        );
+        const lifetime = int(4);
+        if (lifetime === 1 || lifetime === 2) {
+            built = kit.setTransactionMessageLifetimeUsingBlockhash({ blockhash: address(), lastValidBlockHeight: BigInt(int(1e9)) }, built);
+        } else if (lifetime === 3) {
+            built = kit.setTransactionMessageLifetimeUsingDurableNonce(
+                { nonce: address(), nonceAccountAddress: pick(local), nonceAuthorityAddress: pick(local) }, built);
+        }
+        if (version === 1 && next() < 0.8) {
+            const config = {};
+            if (next() < 0.5) config.priorityFeeLamports = next() < 0.5 ? BigInt(int(1e9)) * 1000000007n : BigInt(int(1000));
+            if (next() < 0.6) config.computeUnitLimit = int(1400000);
+            if (next() < 0.5) config.loadedAccountsDataSizeLimit = int(67108864);
+            if (next() < 0.3) config.heapSize = 32768 + 1024 * int(200);
+            built = Object.freeze({ ...built, config: Object.freeze(config) });
+        }
+        return built;
+    }
+    return { next, int, pick, address, pool, tables, message };
+}
+const attempt = fn => { try { return { value: fn() }; } catch (error) { return { error }; } };
+
+test('Kit transaction objects compile, encode, decode and decompile to identical results', async () => {
+    const kit = await import('@solana/kit');
+    const artemis = await import('@selenus/artemis-kit-adapter/transaction');
+    const compare = kit.getAddressComparator();
+    const encoder = kit.getTransactionEncoder(), decoder = kit.getTransactionDecoder();
+    const messageDecoder = kit.getCompiledTransactionMessageDecoder();
+    const counts = { legacy: 0, 0: 0, 1: 0, rejected: 0, loaded: 0 };
+    for (const seed of [1, 2, 3]) {
+        const random = transactionGenerator(kit, seed);
+        const addressesByLookupTableAddress = {};
+        for (const table of random.tables) {
+            addressesByLookupTableAddress[table] = Array.from({ length: 256 }, (_, i) => random.pool[i % random.pool.length]);
+        }
+        const config = { addressesByLookupTableAddress, lastValidBlockHeight: 77n };
+        for (let round = 0; round < 1500; round++) {
+            const version = random.pick(['legacy', 0, 0, 1]);
+            const message = random.message(version, { lookups: random.next() < 0.6, wide: random.next() < 0.15 });
+            const expected = attempt(() => kit.compileTransaction(message));
+            const actual = attempt(() => artemis.compileArtemisKitTransaction(message));
+            if (expected.error) {
+                // Nothing Kit refuses is accepted here.
+                assert.ok(actual.error instanceof RangeError);
+                counts.rejected++;
+                continue;
+            }
+            assert.ifError(actual.error);
+            assert.deepStrictEqual(actual.value, expected.value);
+            assert.deepEqual(Object.keys(actual.value), Object.keys(expected.value));
+            assert.deepEqual(Object.keys(actual.value.signatures), Object.keys(expected.value.signatures));
+            assert.ok(Object.isFrozen(actual.value) && Object.isFrozen(actual.value.signatures));
+            counts[version]++;
+            const footprint = artemis.measureArtemisKitTransaction(message);
+            assert.equal(footprint.transactionBytes, kit.getTransactionMessageSize(message));
+            assert.equal(footprint.messageBytes, expected.value.messageBytes.length);
+            if (footprint.lookupTables) counts.loaded++;
+            const signatures = {};
+            for (const key of Object.keys(expected.value.signatures)) {
+                signatures[key] = random.next() < 0.6 ? Uint8Array.from({ length: 64 }, () => 1 + random.int(255)) : null;
+            }
+            const signed = { ...expected.value, signatures };
+            const wire = new Uint8Array(encoder.encode(signed));
+            assert.deepStrictEqual(artemis.encodeArtemisKitTransaction(signed), wire);
+            const fromKit = decoder.decode(wire), fromArtemis = artemis.decodeArtemisKitTransaction(wire);
+            assert.deepStrictEqual(fromArtemis.signatures, fromKit.signatures);
+            assert.deepEqual(Object.keys(fromArtemis.signatures), Object.keys(fromKit.signatures));
+            assert.deepStrictEqual(fromArtemis.messageBytes, new Uint8Array(fromKit.messageBytes));
+            // Kit accepts both results wherever it accepts its own.
+            assert.deepStrictEqual(new Uint8Array(encoder.encode(actual.value)), new Uint8Array(encoder.encode(expected.value)));
+            assert.deepStrictEqual(
+                artemis.decompileArtemisKitTransactionMessage(expected.value.messageBytes, config),
+                kit.decompileTransactionMessage(messageDecoder.decode(expected.value.messageBytes), config));
+        }
+        // The account order is Kit's collation, including its case tie-break.
+        const sorted = [...random.pool].sort(compare);
+        for (let i = 0; i < sorted.length; i += 30) {
+            const slice = sorted.slice(i, i + 30), shuffled = [...slice].sort(() => random.next() - 0.5);
+            const message = { version: 'legacy', feePayer: { address: random.address() },
+                instructions: [{ programAddress: '1'.repeat(32), accounts: shuffled.map(address => ({ address, role: 0 })) }] };
+            assert.deepStrictEqual(artemis.compileArtemisKitTransaction(message), kit.compileTransaction(message));
+        }
+    }
+    assert.ok(counts.legacy > 800 && counts[0] > 1800 && counts[1] > 800 && counts.rejected > 100 && counts.loaded > 700);
+});
+
+test('wire-cost lookup compression is never larger than Kit compression and keeps every account', async () => {
+    const kit = await import('@solana/kit');
+    const artemis = await import('@selenus/artemis-kit-adapter/transaction');
+    const messageDecoder = kit.getCompiledTransactionMessageDecoder();
+    const flat = m => m.instructions.map(ix => [ix.programAddress, (ix.accounts || []).map(a => a.address + ':' + a.role), ix.data ? Array.from(ix.data) : []]);
+    const totals = { rounds: 0, smaller: 0, artemis: 0, kit: 0, plain: 0 };
+    for (const seed of [4, 5]) {
+        const random = transactionGenerator(kit, seed);
+        for (let round = 0; round < 1500; round++) {
+            const message = random.message(0, { wide: random.next() < 0.5 });
+            if (attempt(() => kit.compileTransaction(message)).error) continue;
+            const used = [...new Set(message.instructions.flatMap(ix => (ix.accounts || []).map(a => a.address)))];
+            const tables = {};
+            for (let t = 1 + random.int(random.next() < 0.2 ? 16 : 5); t > 0; t--) {
+                tables[random.address()] = Array.from({ length: 1 + random.int(12) },
+                    () => random.next() < 0.8 && used.length ? random.pick(used) : random.pick(random.pool));
+            }
+            const packed = artemis.compressArtemisKitTransactionMessage(message, tables);
+            const compiled = kit.compileTransaction(packed);
+            assert.deepStrictEqual(artemis.compileArtemisKitTransaction(packed), compiled);
+            const plain = kit.getTransactionMessageSize(message), size = kit.getTransactionMessageSize(packed);
+            assert.ok(size <= plain);
+            const config = { addressesByLookupTableAddress: tables };
+            assert.deepStrictEqual(
+                flat(kit.decompileTransactionMessage(messageDecoder.decode(compiled.messageBytes), config)),
+                flat(kit.decompileTransactionMessage(messageDecoder.decode(kit.compileTransaction(message).messageBytes), config)));
+            const upstream = kit.getTransactionMessageSize(kit.compressTransactionMessageUsingAddressLookupTables(message, tables));
+            assert.ok(size <= upstream);
+            totals.rounds++;
+            totals.artemis += size; totals.kit += upstream; totals.plain += plain;
+            if (size < upstream) totals.smaller++;
+        }
+    }
+    assert.ok(totals.rounds > 2500 && totals.smaller > 1000 && totals.artemis < totals.kit && totals.kit < totals.plain);
+});

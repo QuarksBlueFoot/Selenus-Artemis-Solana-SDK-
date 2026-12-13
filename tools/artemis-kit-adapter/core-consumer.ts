@@ -111,3 +111,22 @@ async function pooledConsumerFixture(endpoint: string) {
     return opening;
 }
 void pooledConsumerFixture;
+
+import {
+    compileArtemisKitTransaction, compressArtemisKitTransactionMessage, decodeArtemisKitTransaction,
+    decompileArtemisKitTransactionMessage, encodeArtemisKitTransaction, measureArtemisKitTransaction,
+    type ArtemisKitTransactionMessage
+} from "@selenus/artemis-core/transaction";
+import { selectArtemisLookupCoverage } from "@selenus/artemis-core/legacy";
+declare const structuralMessage: ArtemisKitTransactionMessage;
+const structuralTransaction = compileArtemisKitTransaction(structuralMessage);
+const structuralWire: Uint8Array = encodeArtemisKitTransaction(structuralTransaction);
+const structuralSigner: Uint8Array | null | undefined = decodeArtemisKitTransaction(structuralWire).signatures["payer"];
+const structuralSize: number = measureArtemisKitTransaction(structuralMessage).transactionBytes;
+const structuralPacked: ArtemisKitTransactionMessage = compressArtemisKitTransactionMessage(structuralMessage, { table: ["address"] });
+const structuralVersion: "legacy" | 0 | 1 = decompileArtemisKitTransactionMessage(structuralTransaction.messageBytes).version;
+const coverage = selectArtemisLookupCoverage([{ lo: 3, hi: 0, name: "a" }]);
+const coverageName: string | undefined = coverage.tables[0]?.name;
+void [structuralSigner, structuralSize, structuralPacked, structuralVersion, coverageName];
+// @ts-expect-error a transaction message requires its fee payer
+compileArtemisKitTransaction({ version: 0, instructions: [] });
