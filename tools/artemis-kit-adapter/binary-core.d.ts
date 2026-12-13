@@ -1,5 +1,5 @@
-export type ArtemisWireScalar = "bool" | "shortU16" | "u8" | "i8" | "u16" | "i16" | "u32" | "i32" | "u64" | "i64" | "u128" | "i128";
-export type ArtemisWireKeySchema = ArtemisWireScalar
+export type ArtemisWireScalar = "bool" | "shortU16" | "u8" | "i8" | "u16" | "i16" | "u32" | "i32" | "u64" | "i64" | "u128" | "i128" | "u256" | "i256" | "f32" | "f64";
+export type ArtemisWireKeySchema = Exclude<ArtemisWireScalar, "f32" | "f64">
     | { readonly kind: "bytes"; readonly length: number; readonly maxLength?: never }
     | { readonly kind: "bytes"; readonly maxLength: number; readonly length?: never; readonly countFrom?: never }
     | { readonly kind: "utf8"; readonly maxLength: number; readonly length?: never };
@@ -17,7 +17,7 @@ export type ArtemisWireSchema = ArtemisWireScalar
     | { readonly kind: "struct"; readonly fields: readonly (readonly [string, ArtemisWireSchema])[] };
 export type ArtemisWireValue<S extends ArtemisWireSchema> =
     S extends "bool" ? boolean :
-    S extends "u64" | "i64" | "u128" | "i128" ? bigint :
+    S extends "u64" | "i64" | "u128" | "i128" | "u256" | "i256" ? bigint :
     S extends ArtemisWireScalar ? number :
     S extends { kind: "bytes" } ? Uint8Array :
     S extends { kind: "utf8" } ? string :

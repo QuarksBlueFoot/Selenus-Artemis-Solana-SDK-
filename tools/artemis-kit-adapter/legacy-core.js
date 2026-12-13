@@ -40,9 +40,46 @@ function saving(n,tables){return 31*n-34*tables;}
 // At most 64 accounts and candidate tables: every static and lookup
 // vector count is one byte. A selected table costs 34 + n bytes and
 // replaces 32*n static bytes. Optimize the actual signed wire length.
-function selectTables(candidates,strategy){
-    const relevant=candidates.filter(t=>count(t.lo,t.hi)>=2);
-    if(strategy==="none"||!relevant.length)return {tables:[],mode:"none",saved:0};
+function selectTables(candidates, strategy) {
+    const relevant = candidates.filter(t => count(t.lo, t.hi) >= 2);
+    if (strategy === "none" || !relevant.length) return { tables: [], mode: "none", saved: 0 };
+    if (strategy === "greedy" || relevant.length <= 12) return selectComponent(relevant, strategy);
+
+    // A superset costs the same descriptor and can only cover more keys.
+    // Break identical masks in the same order as the exact search.
+    const maximal = relevant.filter((t, i) => !relevant.some((u, j) =>
+        !(t.lo & ~u.lo) && !(t.hi & ~u.hi) && (i < j || t.lo !== u.lo || t.hi !== u.hi)));
+
+    // Disjoint components have additive wire costs. Only overlapping
+    // candidates need to participate in the same subset search.
+    const remaining = new Set(maximal);
+    const chosen = new Set();
+    let saved = 0, mode = "exact";
+    for (const seed of remaining) {
+        remaining.delete(seed);
+        const component = [seed];
+        for (const table of component) {
+            for (const other of remaining) {
+                if ((table.lo & other.lo) || (table.hi & other.hi)) {
+                    remaining.delete(other);
+                    component.push(other);
+                }
+            }
+        }
+        const result = selectComponent(component, strategy);
+        for (const table of result.tables) chosen.add(table);
+        saved += result.saved;
+        if (result.mode === "greedy") mode = "greedy";
+    }
+    if (mode === "greedy") {
+        // Pruning and traversal can change which equal-coverage table wins a tie.
+        const original = selectComponent(relevant, "greedy");
+        if (original.saved >= saved) return original;
+    }
+    return { tables: maximal.filter(t => chosen.has(t)), mode, saved };
+}
+
+function selectComponent(relevant, strategy) {
     if(strategy==="auto"&&relevant.length<=12){
         let bestMask=0,bestSaving=0,bestCount=0;
         function visit(i,lo,hi,mask,used){
@@ -75,6 +112,14 @@ function selectTables(candidates,strategy){
     return {tables,mode:"greedy",saved:saving(count(lo,hi),tables.length)};
 }
 
+function legacyLimits(limits) {
+    const packetLimit=bounded(limits.maxTransactionSize,134,1232,"packet limit");
+    const accountLimit=bounded(limits.maxAccounts,1,64,"account limit");
+    const signerLimit=bounded(limits.maxSignatures,1,12,"signature limit");
+    const instructionLimit=bounded(limits.maxInstructions,0,64,"instruction limit");
+    return { packetLimit, accountLimit, signerLimit, instructionLimit };
+}
+
 /**
  * Prepare the complete legacy or V0 message except its lifetime.
  * Lookup tables are resolved snapshots supplied by the caller. Selection
@@ -85,10 +130,7 @@ function prepareArtemisLegacy(input){
     if(version!=="legacy"&&version!==0)fail("Expected legacy or V0 version");
     if(accountOrder!=="bytewise"&&accountOrder!=="first-seen")fail("Invalid account order");
     if(!["auto","greedy","none"].includes(lookupStrategy))fail("Invalid lookup strategy");
-    const packetLimit=bounded(limits.maxTransactionSize,134,1232,"packet limit");
-    const accountLimit=bounded(limits.maxAccounts,1,64,"account limit");
-    const signerLimit=bounded(limits.maxSignatures,1,12,"signature limit");
-    const instructionLimit=bounded(limits.maxInstructions,0,64,"instruction limit");
+    const { packetLimit, accountLimit, signerLimit, instructionLimit } = legacyLimits(limits);
     if(!Array.isArray(instructions)||instructions.length>instructionLimit)fail("Invalid instruction count");
     if(!Array.isArray(lookupTables)||lookupTables.length>64||(version==="legacy"&&lookupTables.length))fail("Invalid lookup tables");
     const payerId=identity(feePayer);
@@ -231,4 +273,135 @@ function compileArtemisLegacy(input){
     return prepareArtemisLegacy(input).materialize(lifetime);
 }
 
-module.exports = { LEGACY_WIRE_LIMITS, prepareArtemisLegacy, compileArtemisLegacy };
+function inspectArtemisLegacyTransaction(input, limits = LEGACY_WIRE_LIMITS) {
+    const { packetLimit, accountLimit, signerLimit, instructionLimit } = legacyLimits(limits);
+    if (!(input instanceof Uint8Array) || input.length > packetLimit) fail("Invalid transaction bytes");
+    const wire = new Uint8Array(input);
+    let at = 0;
+    function take(n) {
+        if (n > wire.length - at) fail("Truncated transaction");
+        const start = at;
+        at += n;
+        return start;
+    }
+    function byte() { return wire[take(1)]; }
+    function length() {
+        const first = byte();
+        if (first < 128) return first;
+        const high = byte();
+        // The packet bound makes every valid length fit in at most two bytes.
+        if (!high || high >= 128) fail("Invalid compact-u16 length");
+        return (first & 127) | (high << 7);
+    }
+    const signatures = bounded(length(), 1, signerLimit, "signature count");
+    const signatureStart = take(64 * signatures);
+    const messageStart = at;
+    const prefix = byte();
+    const version = prefix === 0x80 ? 0 : "legacy";
+    const signers = version === 0 ? byte() : prefix;
+    const readonlySigned = byte(), readonlyUnsigned = byte();
+    const staticAccounts = bounded(length(), signers, accountLimit, "static account count");
+    if (signers !== signatures || readonlySigned >= signers || readonlyUnsigned > staticAccounts - signers) {
+        fail("Invalid transaction header");
+    }
+    const keyStart = take(32 * staticAccounts);
+    const lifetime = take(32);
+    const instructions = bounded(length(), 0, instructionLimit, "instruction count");
+    // Store offsets into the snapshot. Account index bounds depend on lookups
+    // at the end of a V0 message, so defer that check until their counts are known.
+    const offsets = new Uint16Array(instructions * 5);
+    let highest = 0;
+    for (let i = 0; i < offsets.length; i += 5) {
+        offsets[i] = bounded(byte(), 1, staticAccounts - 1, "program index");
+        const count = length();
+        offsets[i + 1] = take(count);
+        offsets[i + 2] = at;
+        for (let j = offsets[i + 1]; j < at; j++) highest = Math.max(highest, wire[j]);
+        const size = length();
+        offsets[i + 3] = take(size);
+        offsets[i + 4] = at;
+    }
+    const lookupTables = version === 0 ? bounded(length(), 0, accountLimit, "lookup count") : 0;
+    const lookups = [];
+    let loadedWritable = 0, loadedReadonly = 0;
+    for (let i = 0; i < lookupTables; i++) {
+        const key = take(32);
+        const writable = length(), writableStart = take(writable);
+        const readonly = length(), readonlyStart = take(readonly);
+        if (!writable && !readonly) fail("Empty address lookup");
+        loadedWritable += writable;
+        loadedReadonly += readonly;
+        lookups.push({ key, writableStart, writable, readonlyStart, readonly });
+    }
+    if (at !== wire.length) fail("Trailing transaction bytes");
+    const accounts = staticAccounts + loadedWritable + loadedReadonly;
+    if (accounts > accountLimit || highest >= accounts) fail("Invalid transaction account index or count");
+    function accountIndex(i) { return bounded(i, 0, accounts - 1, "account index"); }
+    function signatureOffset(i) { return signatureStart + 64 * bounded(i, 0, signatures - 1, "signature index"); }
+    function staticKey(i) {
+        const start = keyStart + 32 * bounded(i, 0, staticAccounts - 1, "static account index");
+        return wire.slice(start, start + 32);
+    }
+    const header = Object.freeze({ numRequiredSignatures: signers, numReadonlySigned: readonlySigned,
+        numReadonlyUnsigned: readonlyUnsigned });
+    const footprint = Object.freeze({ version, transactionBytes: wire.length, messageBytes: wire.length - messageStart,
+        signatures, accounts, staticAccounts, instructions, lookupTables, loadedWritable, loadedReadonly });
+    return Object.freeze({
+        header, footprint,
+        getLifetime() { return wire.slice(lifetime, lifetime + 32); },
+        getAccount: staticKey,
+        isSigner(index) { return accountIndex(index) < signatures; },
+        isWritable(index) {
+            const i = accountIndex(index);
+            if (i < signatures) return i < signatures - readonlySigned;
+            if (i < staticAccounts) return i < staticAccounts - readonlyUnsigned;
+            return i < staticAccounts + loadedWritable;
+        },
+        getInstruction(index) {
+            const i = 5 * bounded(index, 0, instructions - 1, "instruction index");
+            return { programIdIndex: offsets[i], accountIndexes: wire.slice(offsets[i + 1], offsets[i + 2]),
+                data: wire.slice(offsets[i + 3], offsets[i + 4]) };
+        },
+        getLookup(index) {
+            const t = lookups[bounded(index, 0, lookupTables - 1, "lookup index")];
+            return { accountKey: wire.slice(t.key, t.key + 32),
+                writableIndexes: wire.slice(t.writableStart, t.writableStart + t.writable),
+                readonlyIndexes: wire.slice(t.readonlyStart, t.readonlyStart + t.readonly) };
+        },
+        resolveAccounts(tables = []) {
+            if (!Array.isArray(tables) || tables.length > 64) fail("Invalid lookup tables");
+            const byId = new Map();
+            for (const table of tables) {
+                const id = identity(table.accountKey);
+                if (byId.has(id) || !Array.isArray(table.addresses) || table.addresses.length > 256) {
+                    fail("Invalid resolved lookup table");
+                }
+                byId.set(id, table.addresses);
+            }
+            const keys = Array.from({ length: staticAccounts }, (_, i) => staticKey(i));
+            let writable = staticAccounts, readonly = staticAccounts + loadedWritable;
+            for (const t of lookups) {
+                const addresses = byId.get(identity(wire.subarray(t.key, t.key + 32)));
+                if (!addresses) fail("Missing lookup table");
+                for (let i = 0; i < t.writable; i++) {
+                    keys[writable++] = new Uint8Array(raw(addresses[wire[t.writableStart + i]], 32, "lookup address"));
+                }
+                for (let i = 0; i < t.readonly; i++) {
+                    keys[readonly++] = new Uint8Array(raw(addresses[wire[t.readonlyStart + i]], 32, "lookup address"));
+                }
+            }
+            if (new Set(keys.map(identity)).size !== accounts) fail("Duplicate resolved account");
+            return keys;
+        },
+        getSignature(index) { const start = signatureOffset(index); return wire.slice(start, start + 64); },
+        hasSignature(index) {
+            const start = signatureOffset(index);
+            for (let i = start; i < start + 64; i++) if (wire[i]) return true;
+            return false;
+        },
+        getMessageBytes() { return wire.slice(messageStart); },
+        getTransactionBytes() { return wire.slice(); }
+    });
+}
+
+module.exports = { LEGACY_WIRE_LIMITS, prepareArtemisLegacy, compileArtemisLegacy, inspectArtemisLegacyTransaction };

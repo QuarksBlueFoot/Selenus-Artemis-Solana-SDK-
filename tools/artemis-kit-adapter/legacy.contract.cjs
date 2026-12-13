@@ -118,6 +118,12 @@ function legacyContracts(api){
         const noLookups=compile({...topology,lookupStrategy:"none",recentBlockhash:life});
         eq(noLookups.transactionBytes.length-out.transactionBytes.length,max,"Actual serialized saving");
         const parsed=inspect(out.messageBytes,0,tables);
+        const view = api.inspectArtemisLegacyTransaction(out.transactionBytes);
+        const resolved = view.resolveAccounts(tables);
+        eq(resolved.length,parsed.keys.length,"Resolved account count");
+        for(let i=0;i<resolved.length;i++)same(resolved[i],parsed.keys[i],"Resolved key order");
+        same(view.getInstruction(0).accountIndexes,parsed.ix[0].accounts,"Indexed accounts");
+        same(view.getInstruction(0).data,ins[0].data,"Indexed data");
         eq(parsed.signers,1+metas.filter(m=>m.isSigner).length,"Header signers");
         eq(parsed.keys.length,14,"Total account count");
         eq(new Set(parsed.keys.map(k=>k[0])).size,14,"No duplicate resolved keys");
@@ -128,13 +134,12 @@ function legacyContracts(api){
         same(prepare(topology).materialize(life).transactionBytes,out.transactionBytes,"Prepared bytes");
         cases++;
     }
-    // Exercise the upper half of the two-word account mask and the bounded
-    // greedy fallback with many candidate tables, without overflowing 1232.
+    // The covering table dominates all twelve subsets, including high ordinals.
     const largeKeys=Array.from({length:48},(_,i)=>key(i+20));
     const many={version:0,feePayer:key(1),instructions:[{programId:key(0),accounts:largeKeys.map(k=>meta(k)),data:new Uint8Array()}],
         lookupTables:[{accountKey:key(99),addresses:largeKeys},...Array.from({length:12},(_,i)=>({accountKey:key(100+i),addresses:largeKeys.slice(i*3,i*3+3)}))]};
     const large=prepare(many).measure();
-    eq(large.lookupSelection,"greedy","Bounded fallback");
+    eq(large.lookupSelection,"exact","Dominated subsets");
     eq(large.loadedReadonly,48,"Upper mask word");
     eq(large.lookupBytesSaved,31*48-34,"Upper word saving");
     return {randomized:cases,referenceVector:true,exactVsGreedy:true,mutationIsolation:true,boundary:true};
@@ -142,4 +147,100 @@ function legacyContracts(api){
 
 test("legacy/V0 wire fixtures, exact lookup cost oracle and snapshot safety", () => {
     assert.deepEqual(legacyContracts(api), {randomized:2000,referenceVector:true,exactVsGreedy:true,mutationIsolation:true,boundary:true});
+});
+
+test("V0 optimizes independent lookup components across both mask words", () => {
+    const key = i => new Uint8Array(32).fill(i);
+    const keys = Array.from({ length: 50 }, (_, i) => key(i + 2));
+    const lookupTables = [];
+    for (let i = 0; i < keys.length; i += 10) {
+        const part = keys.slice(i, i + 10);
+        for (const indexes of [[0,1,2,3,4,5], [0,1,2,6,7], [3,4,5,8,9]]) {
+            lookupTables.push({ accountKey: key(80 + lookupTables.length), addresses: indexes.map(j => part[j]) });
+        }
+    }
+    const input = {
+        version: 0, feePayer: key(0), recentBlockhash: key(9), lookupTables,
+        instructions: [{ programId: key(1), data: new Uint8Array(480),
+            accounts: keys.map(publicKey => ({ publicKey, isSigner: false, isWritable: true })) }]
+    };
+    const exact = api.compileArtemisLegacy(input);
+    assert.equal(exact.footprint.lookupSelection, "exact");
+    assert.equal(exact.footprint.lookupBytesSaved, 5 * 242);
+    assert.equal(exact.footprint.lookupTables, 10);
+    const small = { ...input, instructions: [{ ...input.instructions[0], data: new Uint8Array() }] };
+    const greedy = api.prepareArtemisLegacy({ ...small, lookupStrategy: "greedy" }).measure();
+    assert.equal(greedy.transactionBytes - api.prepareArtemisLegacy(small).measure().transactionBytes, 170);
+    assert.throws(() => api.compileArtemisLegacy({ ...input, lookupStrategy: "greedy" }), /byte limit/);
+    const connected = Array.from({ length: 13 }, (_, i) => ({
+        accountKey: key(100 + i), addresses: [keys[i], keys[(i + 1) % 13]]
+    }));
+    const ix = { ...input.instructions[0], data: new Uint8Array(), accounts: input.instructions[0].accounts.slice(0, 13) };
+    const bounded = api.prepareArtemisLegacy({ ...input, instructions: [ix], lookupTables: connected });
+    assert.equal(bounded.measure().lookupSelection, "greedy");
+});
+
+test("legacy and V0 inspection owns its packet and rejects invalid framing", () => {
+    const key = n => new Uint8Array(32).fill(n);
+    const inspect = api.inspectArtemisLegacyTransaction;
+    const accounts = [2, 3].map(i => ({ publicKey: key(i), isSigner: false, isWritable: i === 2 }));
+    const tables = [{ accountKey: key(90), addresses: [key(1), key(2), key(3)] }];
+    for (const version of ["legacy", 0]) {
+        const compiled = api.compileArtemisLegacy({
+            version, feePayer: key(1), recentBlockhash: key(5), lookupTables: version === 0 ? tables : [],
+            instructions: [
+                { programId: key(4), accounts: [], data: new Uint8Array() },
+                { programId: key(4), accounts: Array(128).fill(accounts[0]).concat(accounts[1]), data: new Uint8Array(128).fill(37) }
+            ]
+        });
+        compiled.signatureBytes.fill(14);
+        const wire = compiled.transactionBytes;
+        const window = Buffer.alloc(wire.length + 4).subarray(2, -2);
+        window.set(wire);
+        const view = inspect(window);
+        window.fill(0);
+        assert.deepEqual(view.getTransactionBytes(), wire);
+        assert.equal(view.hasSignature(0), true);
+        assert.equal(view.isSigner(0), true);
+        assert.equal(view.isWritable(0), true);
+        assert.deepEqual(view.getInstruction(0).data, new Uint8Array());
+        assert.equal(view.getInstruction(1).accountIndexes.length, 129);
+        assert.deepEqual(view.getInstruction(1).data, new Uint8Array(128).fill(37));
+        const keys = view.resolveAccounts(tables);
+        keys[0].fill(99);
+        assert.deepEqual(view.getAccount(0), key(1));
+        view.getLifetime().fill(9);
+        view.getMessageBytes().fill(9);
+        view.getSignature(0).fill(9);
+        view.getInstruction(1).data.fill(9);
+        assert.deepEqual(view.getTransactionBytes(), wire);
+        for (const index of [-1, 0.5, 9]) {
+            for (const fn of [view.getAccount, view.getLookup, view.getSignature, view.getInstruction, view.isSigner, view.isWritable]) {
+                assert.throws(() => fn(index), RangeError);
+            }
+        }
+        if (version === 0) {
+            assert.throws(() => view.getAccount(2), RangeError);
+            assert.throws(() => view.resolveAccounts(), /Missing/);
+            assert.throws(() => view.resolveAccounts([{ ...tables[0], addresses: [key(0)] }]), /address/);
+            assert.throws(() => view.resolveAccounts([{ ...tables[0], addresses: [key(0), key(1), key(2)] }]), /Duplicate/);
+            view.getLookup(0).writableIndexes.fill(0);
+            assert.deepEqual(view.getLookup(0).writableIndexes, Uint8Array.of(1));
+            assert.deepEqual(view.getLookup(0).readonlyIndexes, Uint8Array.of(2));
+            keys[2].fill(77);
+            assert.deepEqual(tables[0].addresses[1], key(2));
+        }
+        for (let i = 0; i < wire.length; i++) assert.throws(() => inspect(wire.subarray(0, i)), RangeError);
+        assert.throws(() => inspect(Uint8Array.of(...wire, 0)), /Trailing/);
+        assert.throws(() => inspect(Uint8Array.of(129, 0, ...wire.slice(1))), /compact/);
+        assert.throws(() => inspect(wire, { ...api.LEGACY_WIRE_LIMITS, maxAccounts: 3 }), RangeError);
+        assert.throws(() => inspect(wire, { ...api.LEGACY_WIRE_LIMITS, maxInstructions: 1 }), RangeError);
+        const header = 65 + (version === 0 ? 1 : 0);
+        const first = header + 4 + 32 * view.footprint.staticAccounts + 32 + 1;
+        for (const [i, value] of [[65, 129], [header, 2], [header + 1, 1], [first, 0], [first + 6, 4]]) {
+            const copy = wire.slice();
+            copy[i] = value;
+            assert.throws(() => inspect(copy), RangeError);
+        }
+    }
 });

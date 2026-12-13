@@ -508,3 +508,194 @@ test('a finalized clock watch refreshes its snapshot after a live WebSocket clos
         pool.close();
     }
 });
+
+test('one Kit publisher serves 64 leases while aborts and admission stay per reader', async t => {
+    const peer = scriptedHost();
+    const session = createArtemisSubscriptionSession(peer.host, codec, { maxLeases: 64 });
+    const transport = createArtemisKitSubscriptionsTransport(session);
+    let executions = 0;
+    const rpc = createSolanaRpcSubscriptionsFromTransport(config => transport({
+        ...config, execute(args) { executions++; return config.execute(args); }
+    }));
+    const stops = Array.from({ length: 65 }, () => new AbortController());
+    t.after(() => {
+        for (const stop of stops) stop.abort();
+        session.close();
+    });
+    const subscribe = stop => rpc.slotNotifications().subscribe({ abortSignal: stop.signal });
+    const pending = stops.slice(0, 64).map(subscribe);
+    assert.equal(session.stats().leases, 64);
+    await assert.rejects(subscribe(stops[64]), /lease limit/);
+    stops[0].abort(new Error('cancel first'));
+    await assert.rejects(pending.shift(), /cancel first/);
+    assert.equal(session.stats().leases, 63);
+    peer.raw({ jsonrpc: '2.0', id: peer.sent[0].id, result: 9 });
+    const readers = (await Promise.all(pending)).map(stream => stream[Symbol.asyncIterator]());
+    const send = slot => peer.raw({ jsonrpc: '2.0', method: 'slotNotification',
+        params: { subscription: 9, result: { slot, parent: slot - 1n, root: 1n } } });
+    const reads = readers.map(reader => reader.next());
+    send(unsafe);
+    for (const read of reads) assert.equal((await read).value.slot, unsafe);
+    const late = (await subscribe(stops[64]))[Symbol.asyncIterator]();
+    assert.equal(executions, 1);
+    assert.equal(peer.sent.length, 1);
+    const next = late.next();
+    send(unsafe + 1n);
+    assert.equal((await next).value.slot, unsafe + 1n);
+    for (const stop of stops.slice(1, 64)) stop.abort();
+    assert.equal(session.stats().leases, 1);
+    assert.equal(peer.sent.length, 1);
+    stops[64].abort();
+    assert.equal(session.stats().leases, 0);
+    assert.equal(peer.sent[1].method, 'slotUnsubscribe');
+    peer.raw({ jsonrpc: '2.0', id: peer.sent[1].id, result: true });
+    assert.equal(session.stats().groups, 0);
+});
+
+test('failed Kit registrations leave the same transport usable on retry', async t => {
+    let attempts = 0;
+    const peer = scriptedHost();
+    const pool = createArtemisSubscriptionPool(async () => {
+        if (++attempts === 1) throw new Error('dial failed');
+        return peer.host;
+    }, codec, { maxConnections: 1 });
+    const rpc = createSolanaRpcSubscriptionsFromTransport(createArtemisKitSubscriptionsTransport(pool));
+    const controllers = [new AbortController(), new AbortController()];
+    const subscribe = () => controllers.map(stop => rpc.slotNotifications().subscribe({ abortSignal: stop.signal }));
+    t.after(() => {
+        for (const stop of controllers) stop.abort();
+        pool.close();
+    });
+    await Promise.all(subscribe().map(p => assert.rejects(p, e => e.reason === 'transport')));
+    assert.equal(pool.stats().connections, 0);
+    const refused = subscribe();
+    await settle();
+    peer.raw({ jsonrpc: '2.0', id: peer.sent[0].id, error: { code: -32602, message: 'Invalid params' } });
+    await Promise.all(refused.map(p => assert.rejects(p, e => isSolanaError(e) && e.context.__code === -32602)));
+    assert.equal(pool.stats().leases, 0);
+    const retry = subscribe();
+    peer.raw({ jsonrpc: '2.0', id: peer.sent[1].id, result: 31 });
+    const reads = (await Promise.all(retry)).map(stream => stream[Symbol.asyncIterator]().next());
+    peer.end();
+    await Promise.all(reads.map(p => assert.rejects(p, e => e.reason === 'disconnected')));
+    assert.equal(attempts, 2);
+    assert.equal(pool.stats().leases, 0);
+});
+
+import { getI256Codec, getU256Codec, getF32Codec, getF64Codec, getStructCodec } from '@solana/kit';
+import { asArtemisCodec, compileArtemisLayout } from '@selenus/artemis-kit-adapter/binary';
+
+test('wide integers and floats match Kit at every offset in a mixed record', () => {
+    const fields = [['delta', 'i256'], ['rate', 'f32'], ['balance', 'u256'], ['limit', 'f64']];
+    const reference = getStructCodec([['delta', getI256Codec()], ['rate', getF32Codec()],
+        ['balance', getU256Codec()], ['limit', getF64Codec()]]);
+    const ours = compileArtemisLayout({ kind: 'struct', fields });
+    const mixed = getStructCodec(fields.map(([name, type]) => [name, asArtemisCodec(compileArtemisLayout(type))]));
+    let n = (1n << 256n) - 1n;
+    for (let i = 0; i < 256; i++) {
+        const value = {
+            delta: BigInt.asIntN(256, n ^ (1n << 255n)),
+            balance: n, rate: [Math.PI, -0, -Infinity, 1e-42][i % 4],
+            limit: [Number.MAX_VALUE, Infinity, Number.MIN_VALUE, -0][i % 4]
+        };
+        const expected = reference.encode(value);
+        assert.deepEqual(ours.encode(value), expected);
+        assert.deepEqual(mixed.encode(value), expected);
+        const bytes = new Uint8Array(i + expected.length);
+        bytes.set(expected, i);
+        assert.deepEqual(ours.read(bytes, i), reference.read(bytes, i));
+        assert.deepEqual(mixed.read(bytes, i), reference.read(bytes, i));
+        n = BigInt.asUintN(256, 6364136223846793005n * n + 1442695040888963407n);
+    }
+});
+
+import { getTransactionEncoder, getTransactionDecoder, getCompiledTransactionMessageDecoder,
+    getCompiledTransactionMessageEncoder } from '@solana/kit';
+import { compileArtemisLegacy, inspectArtemisLegacyTransaction } from '@selenus/artemis-kit-adapter/legacy';
+import { encodeArtemisAddress } from '@selenus/artemis-kit-adapter/address';
+
+test('legacy and V0 inspection agrees with Kit on exact signed bytes, roles and lookup order', () => {
+    const key = n => new Uint8Array(32).fill(n);
+    const meta = (n, isSigner, isWritable) => ({ publicKey: key(n), isSigner, isWritable });
+    const accounts = [meta(2, true, false), meta(3, false, false), meta(4, false, true),
+        meta(5, false, false), meta(6, false, true), meta(7, false, true)];
+    const tables = [3, 5].map(n => ({ accountKey: key(n + 40), addresses: [key(1), key(n), key(n + 1)] }));
+    for (const version of ['legacy', 0]) {
+        const packet = compileArtemisLegacy({
+            version, feePayer: key(1), recentBlockhash: key(50), lookupTables: version === 0 ? tables : [],
+            instructions: [
+                { programId: key(20), accounts, data: new Uint8Array(129).fill(19) },
+                { programId: key(21), accounts: [...accounts].reverse(), data: Uint8Array.of(7, 8, 9) }
+            ]
+        });
+        packet.signatureBytes.fill(42, 0, 64);
+        const tx = getTransactionDecoder().decode(packet.transactionBytes);
+        const message = getCompiledTransactionMessageDecoder().decode(tx.messageBytes);
+        const view = inspectArtemisLegacyTransaction(getTransactionEncoder().encode(tx));
+        assert.deepEqual(view.getTransactionBytes(), packet.transactionBytes);
+        assert.deepEqual(view.getMessageBytes(), getCompiledTransactionMessageEncoder().encode(message));
+        assert.equal(view.footprint.version, message.version);
+        assert.equal(view.header.numRequiredSignatures, message.header.numSignerAccounts);
+        assert.equal(view.header.numReadonlySigned, message.header.numReadonlySignerAccounts);
+        assert.equal(view.header.numReadonlyUnsigned, message.header.numReadonlyNonSignerAccounts);
+        assert.equal(encodeArtemisAddress(view.getLifetime()), message.lifetimeToken);
+        assert.equal(view.footprint.staticAccounts, message.staticAccounts.length);
+        message.staticAccounts.forEach((address, i) => {
+            assert.equal(encodeArtemisAddress(view.getAccount(i)), address);
+            if (view.isSigner(i)) assert.deepEqual(view.hasSignature(i) ? view.getSignature(i) : null, tx.signatures[address]);
+        });
+        const lookups = message.addressTableLookups ?? [];
+        assert.equal(view.footprint.lookupTables, lookups.length);
+        lookups.forEach((table, i) => {
+            const lookup = view.getLookup(i);
+            assert.equal(encodeArtemisAddress(lookup.accountKey), table.lookupTableAddress);
+            assert.deepEqual([...lookup.writableIndexes], table.writableIndexes);
+            assert.deepEqual([...lookup.readonlyIndexes], table.readonlyIndexes);
+        });
+        const keys = view.resolveAccounts([...tables].reverse());
+        message.instructions.forEach((ix, i) => {
+            const read = view.getInstruction(i);
+            assert.equal(read.programIdIndex, ix.programAddressIndex);
+            assert.deepEqual([...read.accountIndexes], ix.accountIndices);
+            assert.deepEqual(read.data, ix.data);
+            const expected = i ? [...accounts].reverse() : accounts;
+            ix.accountIndices.forEach((index, j) => {
+                assert.deepEqual(keys[index], expected[j].publicKey);
+                assert.equal(view.isSigner(index), expected[j].isSigner);
+                assert.equal(view.isWritable(index), expected[j].isWritable);
+            });
+        });
+    }
+});
+
+test('Kit preserves synchronous host failures during subscription setup', async () => {
+    for (const mode of ['disconnected', 'transport', 'refused', 'overflow']) {
+        let receiver;
+        const session = createArtemisSubscriptionSession({
+            listen(r) { receiver = r; return () => {}; },
+            close() {},
+            send(text) {
+                const { id, method } = codec.fromJson(text);
+                if (method !== 'slotSubscribe') return;
+                if (mode === 'disconnected') return receiver.end();
+                if (mode === 'transport') throw new Error('send failed');
+                const reply = body => receiver.message(codec.toJson({ jsonrpc: '2.0', ...body }));
+                if (mode === 'refused') return reply({ id, error: { code: -32602, message: 'Invalid params' } });
+                reply({ id, result: 7 });
+                for (let slot = 1; slot <= 3; slot++) {
+                    reply({ method: 'slotNotification', params: { subscription: 7, result: { slot } } });
+                }
+            }
+        }, codec, { queueCapacity: 1 });
+        try {
+            const rpc = createSolanaRpcSubscriptionsFromTransport(createArtemisKitSubscriptionsTransport(session));
+            const stream = rpc.slotNotifications().subscribe({ abortSignal: new AbortController().signal });
+            await assert.rejects(stream, error => mode === 'refused'
+                ? isSolanaError(error) && error.context.__code === -32602
+                : error instanceof ArtemisSubscriptionGapError && error.reason === mode);
+            assert.equal(session.stats().leases, 0);
+        } finally {
+            session.close();
+        }
+    }
+});

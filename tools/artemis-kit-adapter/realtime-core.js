@@ -102,6 +102,8 @@ function prepareSubscription(codec, limits, method, params = [], settings = {}) 
     return { method, captured, key, capacity, signal };
 }
 
+const sharedSubscriptions = new WeakMap();
+
 function createArtemisSubscriptionSession(host, codec, options = {}) {
     validateHost(host);
     return openSession(host, codec, subscriptionLimits(codec, options)).session;
@@ -127,7 +129,7 @@ function createArtemisSubscriptionPool(connect, codec, options = {}) {
     }
     const pool = { connect, idleTimeoutMs, routes, release };
 
-    function subscribe(method, params, settings) {
+    function subscribe(method, params, settings, publishers) {
         if (closed) throw new ArtemisSubscriptionGapError("closed", "Subscription pool closed");
         const request = prepareSubscription(codec, limits, method, params, settings);
         let owner = routes.get(request.key);
@@ -144,7 +146,7 @@ function createArtemisSubscriptionPool(connect, codec, options = {}) {
             owner = openSession(null, codec, limits, pool);
             sessions.add(owner);
         }
-        return owner.admit(request);
+        return owner.admit(request, publishers);
     }
     function stats() {
         const total = { closed, connections: sessions.size, connecting: 0, groups: 0, remoteSubscriptions: 0,
@@ -162,7 +164,9 @@ function createArtemisSubscriptionPool(connect, codec, options = {}) {
         closed = true;
         for (const owner of sessions) owner.session.close();
     }
-    return Object.freeze({ subscribe, stats, close });
+    const session = Object.freeze({ subscribe: (method, params, settings) => subscribe(method, params, settings), stats, close });
+    sharedSubscriptions.set(session, subscribe);
+    return session;
 }
 
 function openSession(host, codec, limits, pool) {
@@ -173,6 +177,7 @@ function openSession(host, codec, limits, pool) {
     let dial = null;
     let idleTimer = null;
     const groups=new Map(),byId=new Map(),pending=new Map(),seen=new Set(),leases=new Set();
+    let leaseCount = 0;
     let sequence=0,queuedChars=0,requestsSent=0,notifications=0,terminal=null,detach=()=>{};
     const done=Object.freeze({done:true,value:undefined});
     function gap(reason,message){return new ArtemisSubscriptionGapError(reason,message);}
@@ -213,7 +218,7 @@ function openSession(host, codec, limits, pool) {
         }
     }
     function checkIdle() {
-        if (!pool || groups.size || leases.size) return;
+        if (!pool || groups.size || leaseCount) return;
         if (terminal) {
             pool.release(owner);
         } else if (!host || seen.size >= maxSeenIds || pool.idleTimeoutMs === 0) {
@@ -240,6 +245,9 @@ function openSession(host, codec, limits, pool) {
         lease.state=state;lease.error=error;
         clearQueue(lease);
         leases.delete(lease);
+        leaseCount -= lease.readers;
+        lease.readers = 0;
+        if (lease.publishers) lease.publishers.delete(lease.group);
         if(lease.signal)lease.signal.removeEventListener("abort",lease.abort);
         lease.signal=undefined;lease.abort=undefined;
         const group=lease.group;lease.group=null;
@@ -446,16 +454,16 @@ function openSession(host, codec, limits, pool) {
     }
     function subscribe(method, params, settings) {
         if (terminal) throw terminal;
-        if (leases.size >= maxLeases) throw new RangeError("Subscription lease limit exceeded");
+        if (leaseCount >= maxLeases) throw new RangeError("Subscription lease limit exceeded");
         return admit(prepareSubscription(codec, limits, method, params, settings));
     }
     function available() {
         const reservedIds = seen.size + groups.size - byId.size;
-        return !terminal && leases.size < maxLeases && groups.size < maxGroups && reservedIds < maxSeenIds;
+        return !terminal && leaseCount < maxLeases && groups.size < maxGroups && reservedIds < maxSeenIds;
     }
-    function admit({ method, captured, key, capacity, signal }) {
+    function admit({ method, captured, key, capacity, signal }, publishers) {
         if (terminal) throw terminal;
-        if (leases.size >= maxLeases) throw new RangeError("Subscription lease limit exceeded");
+        if (leaseCount >= maxLeases) throw new RangeError("Subscription lease limit exceeded");
         let group=groups.get(key),fresh=false;
         if(group?.phase==="retiring")throw new RangeError("Subscription retirement is awaiting acknowledgement");
         if(!group){
@@ -473,7 +481,13 @@ function openSession(host, codec, limits, pool) {
             clearTimeout(idleTimer);
             idleTimer = null;
         }
-        const lease={group,capacity,signal,state:"active",queue:null,head:0,size:0,waiter:null,ready:null};
+        leaseCount++;
+        const shared = publishers?.get(group);
+        if (shared) {
+            shared.retain();
+            return shared;
+        }
+        const lease={group,capacity,signal,state:"active",queue:null,head:0,size:0,waiter:null,ready:null,readers:1,publishers};
         lease.abort=()=>settle(lease,"failed",signal.reason??gap("aborted","Subscription lease aborted"));
         leases.add(lease);group.members.add(lease);
         if(signal)signal.addEventListener("abort",lease.abort,{once:true});
@@ -485,12 +499,31 @@ function openSession(host, codec, limits, pool) {
             close(){settle(lease,"closed");},
             [Symbol.asyncIterator](){return this;}
         });
+        // Count every reader against admission, but queue each frame only once per publisher.
+        let publisher;
+        if (publishers) {
+            publisher = {
+                handle,
+                controller: new AbortController(),
+                retain() { lease.readers++; },
+                release() {
+                    if (lease.readers > 1) {
+                        lease.readers--;
+                        leaseCount--;
+                    } else {
+                        handle.close();
+                        this.controller.abort();
+                    }
+                }
+            };
+            publishers.set(group, publisher);
+        }
         if (fresh && group.phase !== "dead") {
             if (!group.members.size) forgetGroup(group);
             else if (host) send(group, "subscribe", method, captured);
             else if (!dial) startDial();
         }
-        return handle;
+        return publisher ?? handle;
     }
     const session=Object.freeze({
         subscribe,
@@ -499,7 +532,7 @@ function openSession(host, codec, limits, pool) {
             else for(const lease of leases)settle(lease,"closed");
         },
         stats(){return Object.freeze({closed:terminal!==null,groups:groups.size,remoteSubscriptions:byId.size,
-            pendingRequests:pending.size,leases:leases.size,bufferedChars:queuedChars,requestsSent,notifications});}
+            pendingRequests:pending.size,leases:leaseCount,bufferedChars:queuedChars,requestsSent,notifications});}
     });
     function attach() {
         try {
@@ -542,6 +575,8 @@ function openSession(host, codec, limits, pool) {
         }
     }
     const owner = { session, admit, available, connecting: () => dial !== null };
+    sharedSubscriptions.set(session, (method, params, settings, publishers) =>
+        admit(prepareSubscription(codec, limits, method, params, settings), publishers));
     if (host) attach();
     return owner;
 }
@@ -771,16 +806,48 @@ const suffix=(method,ending)=>typeof method==="string"&&method.endsWith(ending)&
  * Serve Kit's subscription plans from an Artemis session or pool. Kit keeps its
  * own request and notification transformers, so values have Kit's types;
  * the socket, lossless JSON, coalescing and retirement are the session's.
- * Each plan sees a private channel that speaks Kit's JSON-RPC exchange and
- * maps it onto one lease. Nothing here imports Kit.
+ * Equivalent Kit requests can share a publisher within one transport.
+ * Custom executors can opt out to keep a private channel per plan.
  */
 function createArtemisKitSubscriptionsTransport(session,options={}){
     if(!session||typeof session.subscribe!=="function")throw new TypeError("An Artemis subscription session is required");
     const queueCapacity=options.queueCapacity===undefined?undefined:bounded(options.queueCapacity,1,256,"queue capacity");
+    const share = options.sharePublisher === false ? undefined : sharedSubscriptions.get(session);
+    const publishers = new WeakMap();
     return async function artemisKitSubscriptionsTransport(config){
         if(!config||typeof config.execute!=="function"||!config.signal||typeof config.signal.addEventListener!=="function")
             throw new TypeError("Expected a Kit subscription plan and abort signal");
-        const signal=config.signal;
+        const { signal, request } = config;
+        if (signal.aborted) throw signal.reason ?? new ArtemisSubscriptionGapError("aborted", "Subscription aborted");
+        if (!share || !suffix(request?.methodName, "Notifications") || !Array.isArray(request.params)) {
+            return execute(config.execute, signal);
+        }
+        const method = request.methodName.slice(0, -"Notifications".length) + "Subscribe";
+        // A signature's final notification belongs only to readers already waiting for it.
+        if (!own(methods, method) || method === "signatureSubscribe") return execute(config.execute, signal);
+        const shared = share(method, request.params, { queueCapacity }, publishers);
+        return new Promise((resolve, reject) => {
+            function release() {
+                signal.removeEventListener("abort", abort);
+                shared.controller.signal.removeEventListener("abort", release);
+                shared.release();
+            }
+            function abort() {
+                release();
+                reject(signal.reason ?? new ArtemisSubscriptionGapError("aborted", "Subscription aborted"));
+            }
+            signal.addEventListener("abort", abort, { once: true });
+            shared.controller.signal.addEventListener("abort", release, { once: true });
+            if (signal.aborted) return abort();
+            shared.result ??= execute(config.execute, shared.controller.signal, shared).catch(error => {
+                shared.controller.abort(error);
+                throw error;
+            });
+            shared.result.then(resolve, reject);
+        });
+    };
+
+    async function execute(run, signal, shared) {
         const listeners={message:new Set(),error:new Set()};
         // Kit installs its listeners after the send it awaits, and its
         // notification listener only once a consumer iterates. Messages wait
@@ -804,6 +871,7 @@ function createArtemisKitSubscriptionsTransport(session,options={}){
             failure={error};
             if(lease)lease.close();
             for(const subscriber of [...listeners.error])subscriber(error);
+            shared?.controller.abort(error);
         }
         function end(){
             if (ended) return;
@@ -838,7 +906,7 @@ function createArtemisKitSubscriptionsTransport(session,options={}){
                 if(type==="message")schedule();
                 // A failure that happened before this listener existed is
                 // still delivered, so a consumer never waits on a dead lease.
-                else if(failure)queueMicrotask(()=>{if(set.has(entry))entry(failure.error);});
+                else if(failure&&!failure.reply)queueMicrotask(()=>{if(set.has(entry))entry(failure.error);});
                 return remove;
             },
             async send(message){
@@ -847,7 +915,7 @@ function createArtemisKitSubscriptionsTransport(session,options={}){
                 if(suffix(method,"Unsubscribe")){end();return;}
                 if(!suffix(method,"Subscribe")||lease||ended||failure)throw new RangeError("One subscription per Kit plan");
                 try {
-                    lease = session.subscribe(method, params, { queueCapacity });
+                    lease = shared?.handle ?? session.subscribe(method, params, { queueCapacity });
                 } catch (error) {
                     fail(error);
                     return;
@@ -861,7 +929,8 @@ function createArtemisKitSubscriptionsTransport(session,options={}){
                 },error=>{
                     if(ended||failure)return;
                     if(error instanceof ArtemisSubscriptionRpcError){
-                        failure={error};
+                        // Only the JSON-RPC reply should reach Kit, even if the host replied inside send().
+                        failure={error, reply:true};
                         publish({jsonrpc:"2.0",id,error:{code:error.code,message:error.message}});
                     }else fail(error);
                 });
@@ -869,15 +938,14 @@ function createArtemisKitSubscriptionsTransport(session,options={}){
         });
         // Kit sends no unsubscribe when a plan is aborted before its
         // acknowledgement, so the lease is also released here.
-        if (signal.aborted) throw signal.reason ?? new ArtemisSubscriptionGapError("aborted", "Subscription aborted");
         signal.addEventListener("abort", end, { once: true });
         try {
-            return await config.execute({ channel, signal });
+            return await run({ channel, signal });
         } catch (error) {
             end();
             throw error;
         }
-    };
+    }
 }
 
 module.exports = { createArtemisSubscriptionSession, createArtemisSubscriptionPool, watchArtemisFinalizedAccount, createArtemisWebSocketHost, openArtemisWebSocketHost, createArtemisKitSubscriptionsTransport, ArtemisSubscriptionGapError, ArtemisSubscriptionRpcError };

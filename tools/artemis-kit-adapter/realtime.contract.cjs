@@ -861,3 +861,22 @@ test("a rejected or overflowing account snapshot terminates without replay", asy
         peer.ack(1, true);
     }
 });
+
+test("custom Kit executors can keep distinct publishers on the same wire registration", async t => {
+    const { pool, hosts } = pooledFixture(t);
+    const transport = api.createArtemisKitSubscriptionsTransport(pool, { sharePublisher: false });
+    const controllers = [new AbortController(), new AbortController()];
+    const plans = controllers.map(({ signal }, index) => transport({
+        signal, request: { methodName: "slotNotifications", params: [] },
+        async execute({ channel }) {
+            await channel.send({ id: index, method: "slotSubscribe", params: [] });
+            return new Promise(resolve => channel.on("message", reply => resolve(reply.id), { signal }));
+        }
+    }));
+    await Promise.resolve();
+    assert.equal(hosts[0].sent.length, 1);
+    hosts[0].ack(0, 13);
+    assert.deepEqual(await Promise.all(plans), [0, 1]);
+    for (const controller of controllers) controller.abort();
+    assert.equal(pool.stats().leases, 0);
+});

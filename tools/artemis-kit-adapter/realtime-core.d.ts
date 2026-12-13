@@ -138,8 +138,13 @@ export interface ArtemisKitSubscriptionsChannel {
  * notifications once a consumer is attached.
  */
 export function createArtemisKitSubscriptionsTransport(
-    session: ArtemisSubscriptionSession, options?: {readonly queueCapacity?: number}
+    session: ArtemisSubscriptionSession, options?: {
+        readonly queueCapacity?: number;
+        /** Share equivalent Kit publishers per transport (default). Disable for custom request executors. */
+        readonly sharePublisher?: boolean;
+    }
 ): <T>(config: {
+    readonly request?: {readonly methodName: string; readonly params: unknown};
     readonly execute: (config: {readonly channel: ArtemisKitSubscriptionsChannel; readonly signal: AbortSignal}) => Promise<T>;
     readonly signal: AbortSignal;
 }) => Promise<T>;

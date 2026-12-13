@@ -8,7 +8,7 @@ const vector=(item,maxLength)=>({kind:"array",item,maxLength});
 const option=item=>({kind:"option",item});
 
 test("all integer widths, signed edges, little-endian and canonical compact-u16",()=>{
-    for(const bits of [8,16,32,64,128])for(const signed of [false,true]){
+    for(const bits of [8,16,32,64,128,256])for(const signed of [false,true]){
         const c=compile((signed?"i":"u")+bits),b=1n<<BigInt(bits-(signed?1:0));
         const min=signed?-b:0n,max=b-1n,as=n=>bits>=64?n:Number(n);
         for(const value of [min,max,0n,1n]){
@@ -99,4 +99,29 @@ test("composable facade distinguishes fixed and variable offsets without weakeni
     assert.deepEqual(fixedCodec.read(out.subarray(1),1),[18446744073709551615n,9]);
     assert.throws(()=>fixedCodec.read(out,13));
     const empty=asArtemisCodec(compile({kind:"struct",fields:[]}));assert.equal(empty.fixedSize,0);
+});
+
+test("wide integers and IEEE floats project from unaligned windows", () => {
+    const shape = struct([["tag", "u8"], ["delta", "i256"], ["total", "u256"], ["rate", "f32"], ["limit", "f64"]]);
+    const layout = compile(shape);
+    const value = { tag: 4, delta: -(1n << 240n) + 19n, total: (1n << 255n) + 22n, rate: -0, limit: Number.MIN_VALUE };
+    const target = new Uint8Array(89).fill(92).subarray(3);
+    assert.equal(layout.write(value, target, 1), 78);
+    assert.deepEqual(layout.read(target, 1, 78), [value, 78]);
+    for (const name of Object.keys(value)) assert.equal(layout.readField(target, name, 1, 78), value[name]);
+    assert.equal(target[0], 92);
+    assert.equal(target[78], 92);
+    const before = target.slice();
+    for (const patch of [{ delta: 1n << 255n }, { total: -1n }, { limit: 7n }, { rate: "1.1" }]) {
+        assert.throws(() => layout.write({ ...value, ...patch }, target, 1), RangeError);
+        assert.deepEqual(target, before);
+    }
+    for (const scalar of ["f32", "f64"]) {
+        const codec = compile(scalar);
+        for (const v of [Math.PI, -0, NaN, Infinity, -Infinity, Number.MIN_VALUE]) {
+            assert.equal(codec.decode(codec.encode(v)), scalar === "f32" ? Math.fround(v) : v);
+        }
+        assert.throws(() => compile({ kind: "set", item: scalar, maxLength: 1 }), RangeError);
+        assert.throws(() => compile({ kind: "map", key: scalar, value: "bool", maxLength: 1 }), RangeError);
+    }
 });

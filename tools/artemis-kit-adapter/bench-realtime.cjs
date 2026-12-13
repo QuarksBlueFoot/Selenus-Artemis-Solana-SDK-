@@ -15,15 +15,33 @@ const { WebSocketServer } = load('ws');
 const frames = 1024;
 const batch = 32;
 const rounds = 9;
-const messages = Array.from({ length: frames }, (_, index) => {
-    const slot = index + 2;
-    return JSON.stringify({
-        jsonrpc: '2.0', method: 'slotNotification',
-        params: { subscription: 7, result: { slot, parent: slot - 1, root: 1 } }
-    });
-});
+const address = kit.address('11111111111111111111111111111111');
+const accountOptions = { encoding: 'base64', commitment: 'confirmed' };
+const fixtures = [
+    {
+        name: 'slot', params: [],
+        subscribe: rpc => rpc.slotNotifications(),
+        result: slot => ({ slot, parent: slot - 1, root: 1 }),
+        validate: (value, slot) => assert.equal(value.slot, slot)
+    },
+    {
+        name: 'account', params: [address, accountOptions],
+        subscribe: rpc => rpc.accountNotifications(address, accountOptions),
+        result: slot => ({
+            context: { slot },
+            value: { lamports: slot, data: ['AQID'.repeat(128), 'base64'], owner: address,
+                executable: false, rentEpoch: 1, space: 384 }
+        }),
+        validate(value, slot) {
+            assert.equal(value.context.slot, slot);
+            assert.equal(value.value.lamports, slot);
+            assert.equal(value.value.data[0].length, 512);
+        }
+    }
+];
 
-async function openClient(mode, consumers) {
+async function openClient(mode, consumers, fixture, messages) {
+    const method = fixture.name + 'Subscribe';
     const server = new WebSocketServer({ host: '127.0.0.1', port: 0, perMessageDeflate: false });
     await once(server, 'listening');
     const url = 'ws://127.0.0.1:' + server.address().port;
@@ -32,12 +50,12 @@ async function openClient(mode, consumers) {
     server.on('connection', socket => {
         socket.on('message', data => {
             const request = JSON.parse(data);
-            if (request.method === 'slotSubscribe') {
+            if (request.method === method) {
                 peer = socket;
                 registrations++;
             }
             if (request.id !== undefined) {
-                const result = request.method === 'slotSubscribe' ? 7 : true;
+                const result = request.method === method ? 7 : true;
                 socket.send(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }));
             }
         });
@@ -59,11 +77,11 @@ async function openClient(mode, consumers) {
             kit.createSolanaRpcSubscriptionsFromTransport(createArtemisKitSubscriptionsTransport(pool));
         const readers = await Promise.all(controllers.map(async ({ signal }) => {
             if (mode === 'core') {
-                const lease = pool.subscribe('slotSubscribe', [], { signal });
+                const lease = pool.subscribe(method, fixture.params, { signal });
                 await lease.ready();
                 return lease;
             }
-            const iterable = await rpc.slotNotifications().subscribe({ abortSignal: signal });
+            const iterable = await fixture.subscribe(rpc).subscribe({ abortSignal: signal });
             return iterable[Symbol.asyncIterator]();
         }));
         assert.equal(registrations, 1);
@@ -73,7 +91,7 @@ async function openClient(mode, consumers) {
                 const reads = readers.map(async reader => {
                     for (let i = offset; i < offset + batch; i++) {
                         const step = await reader.next();
-                        assert.equal(step.value.slot, BigInt(i + 2));
+                        fixture.validate(step.value, BigInt(i + 2));
                     }
                 });
                 for (let i = offset; i < offset + batch; i++) peer.send(messages[i]);
@@ -88,12 +106,16 @@ async function openClient(mode, consumers) {
     }
 }
 
-async function benchmark(consumers) {
+async function benchmark(consumers, fixture) {
+    const messages = Array.from({ length: frames }, (_, i) => JSON.stringify({
+        jsonrpc: '2.0', method: fixture.name + 'Notification',
+        params: { subscription: 7, result: fixture.result(i + 2) }
+    }));
     const clients = [];
     const samples = new Map();
     try {
         for (const mode of ['kit', 'core', 'adapter']) {
-            clients.push(await openClient(mode, consumers));
+            clients.push(await openClient(mode, consumers, fixture, messages));
             samples.set(mode, []);
         }
         for (let round = 0; round < rounds + 3; round++) {
@@ -106,17 +128,20 @@ async function benchmark(consumers) {
         const measurements = Array.from(samples, ([mode, samplesMs]) => ({
             mode, medianMs: [...samplesMs].sort((a, b) => a - b)[Math.floor(rounds / 2)], samplesMs
         }));
-        return { consumers, deliveries: consumers * frames, measurements };
+        return { fixture: fixture.name, consumers, deliveries: consumers * frames, measurements };
     } finally {
         await Promise.all(clients.map(client => client.close()));
     }
 }
 
 async function main() {
-    const results = [await benchmark(1), await benchmark(16)];
+    const results = [];
+    for (const fixture of fixtures) {
+        for (const consumers of [1, 16, 64]) results.push(await benchmark(consumers, fixture));
+    }
     console.log(JSON.stringify({ node: process.version, platform: process.platform, arch: process.arch,
         frames, batch, rounds, results }, null, 2));
 }
 
-const deadline = setTimeout(() => { throw new Error('Loopback benchmark timed out'); }, 60000);
+const deadline = setTimeout(() => { throw new Error('Loopback benchmark timed out'); }, 120000);
 main().finally(() => clearTimeout(deadline));

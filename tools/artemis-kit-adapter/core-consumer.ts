@@ -1,5 +1,5 @@
 import { decodeArtemisAddress, encodeArtemisAddress } from "@selenus/artemis-core/address";
-import { prepareArtemisLegacy } from "@selenus/artemis-core/legacy";
+import { prepareArtemisLegacy, inspectArtemisLegacyTransaction } from "@selenus/artemis-core/legacy";
 import { prepareArtemisV1WithBudget } from "@selenus/artemis-core/v1";
 import { createArtemisRpcTransport, type ArtemisRpcTransport } from "@selenus/artemis-core/rpc";
 import { artemisRpcJsonCodec } from "@selenus/artemis-core/json";
@@ -8,6 +8,9 @@ import { prepareArtemisV1, type ArtemisV1Input } from "@selenus/artemis-core";
 const key: Uint8Array = decodeArtemisAddress("11111111111111111111111111111111");
 const address: string = encodeArtemisAddress(key);
 const legacy = prepareArtemisLegacy({version:0,feePayer:key,instructions:[]});
+const inspectedLegacy = inspectArtemisLegacyTransaction(legacy.materialize(key).transactionBytes);
+const keys: readonly Uint8Array[] = inspectedLegacy.resolveAccounts([]);
+void [keys, inspectedLegacy.getAccount(0), inspectedLegacy.hasSignature(0)];
 const plan = prepareArtemisV1WithBudget({feePayer:key,instructions:[]});
 const input: ArtemisV1Input = {feePayer:key,recentBlockhash:key,instructions:[]};
 const transport: ArtemisRpcTransport = createArtemisRpcTransport({request:async body=>body},artemisRpcJsonCodec);
@@ -18,6 +21,11 @@ plan.measure({priorityFeeLamports:1});
 prepareArtemisLegacy({version:1,feePayer:key,instructions:[]});
 
 import {compileArtemisLayout} from "@selenus/artemis-core/binary";
+const wide = compileArtemisLayout({kind:"struct",fields:[["amount","u256"],["price","f64"]]});
+const quote: { amount: bigint; price: number } = wide.decode(wide.encode({amount:1n << 224n,price:0.125}));
+void quote;
+// @ts-expect-error floating-point keys have no canonical ordering
+compileArtemisLayout({kind:"set",item:"f64",maxLength:2});
 const layout=compileArtemisLayout({kind:"struct",fields:[["amount","u64"],["name",{kind:"utf8",maxLength:16}],["keys",{kind:"array",item:{kind:"bytes",length:32},maxLength:4}]]});
 const raw=layout.encode({amount:4n,name:"hello",keys:[new Uint8Array(32)]});
 const projected:bigint=layout.readField(raw,"amount");

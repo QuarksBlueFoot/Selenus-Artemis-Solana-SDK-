@@ -26,7 +26,7 @@ export interface ArtemisLegacyTopology {
     readonly lookupTables?: readonly ArtemisResolvedLookupTable[];
     /** Default is bytewise within each privilege group; not Kit collation parity. */
     readonly accountOrder?: "bytewise" | "first-seen";
-    /** Exact for <=12 useful tables, otherwise bounded greedy. */
+    /** Auto solves up to 12 overlapping tables per component exactly after pruning subsets. */
     readonly lookupStrategy?: "auto" | "greedy" | "none";
     /** May reduce the current legacy/V0 policy, never activate future limits. */
     readonly limits?: ArtemisLegacyLimits;
@@ -63,3 +63,24 @@ export interface ArtemisLegacyPrepared {
 export const LEGACY_WIRE_LIMITS: Readonly<ArtemisLegacyLimits>;
 export function prepareArtemisLegacy(input: ArtemisLegacyTopology): ArtemisLegacyPrepared;
 export function compileArtemisLegacy(input: ArtemisLegacyInput): ArtemisLegacyCompiled;
+
+export interface ArtemisLegacyInspection {
+    readonly footprint: Omit<ArtemisLegacyFootprint, "lookupBytesSaved" | "lookupSelection">;
+    readonly header: Readonly<{numRequiredSignatures:number;numReadonlySigned:number;numReadonlyUnsigned:number}>;
+    getLifetime(): Uint8Array;
+    /** Static account only. Use resolveAccounts for indexes loaded by a V0 lookup. */
+    getAccount(index: number): Uint8Array;
+    isSigner(index: number): boolean;
+    isWritable(index: number): boolean;
+    getInstruction(index: number): {programIdIndex:number;accountIndexes:Uint8Array;data:Uint8Array};
+    getLookup(index: number): {accountKey:Uint8Array;writableIndexes:Uint8Array;readonlyIndexes:Uint8Array};
+    /** Use table snapshots valid for the transaction slot. Returns static, writable, then readonly keys. */
+    resolveAccounts(tables?: readonly ArtemisResolvedLookupTable[]): readonly Uint8Array[];
+    getSignature(index: number): Uint8Array;
+    /** Reports a nonzero slot without verifying the signature. */
+    hasSignature(index: number): boolean;
+    getMessageBytes(): Uint8Array;
+    getTransactionBytes(): Uint8Array;
+}
+/** Index a legacy or V0 packet once. Byte accessors return copies from a private snapshot. */
+export function inspectArtemisLegacyTransaction(input: Uint8Array, limits?: ArtemisLegacyLimits): ArtemisLegacyInspection;

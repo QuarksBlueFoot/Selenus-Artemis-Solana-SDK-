@@ -47,6 +47,7 @@ function utf8Size(value, limit) {
 // Semantic ordering for the supported canonical key subset. Comparing the
 // little-endian serialization would give the wrong order for integers.
 function keyComparator(shape) {
+    if (shape === "f32" || shape === "f64") fail("Unsupported canonical collection key");
     if(typeof shape==="string")return (a,b)=>a<b?-1:a>b?1:0;
     if(!shape||shape.countFrom!==undefined)fail("Unsupported canonical collection key");
     if(shape.kind==="bytes")return (a,b)=>{
@@ -104,17 +105,53 @@ function compileArtemisLayout(schema, options = {}) {
                 size(v){ integer(v,0,65535,"compact-u16"); return v<128?1:v<16384?2:3; },
                 write(v,c){ while(v>=128){c.bytes[take(c,1)]=(v&127)|128;v>>>=7;}c.bytes[take(c,1)]=v; },
                 read(c){ let n=0;for(let i=0;i<3;i++){const v=c.bytes[take(c,1)];if(i===2&&v>3)fail("compact-u16 overflow");n|=(v&127)<<(7*i);if(!(v&128)){if(i&&v===0)fail("Noncanonical compact-u16");return n;}}fail("Overlong compact-u16"); } };
-            const match = /^([ui])(8|16|32|64|128)$/.exec(s);
+            if (s === "f32" || s === "f64") {
+                const width = s === "f32" ? 4 : 8;
+                const get = width === 4 ? DataView.prototype.getFloat32 : DataView.prototype.getFloat64;
+                const set = width === 4 ? DataView.prototype.setFloat32 : DataView.prototype.setFloat64;
+                return { fixed: width, min: width,
+                    size(v) { if (typeof v !== "number") fail("Invalid " + s); return width; },
+                    write(v, c) { set.call(c.view, take(c, width), v, true); },
+                    read(c) { return get.call(c.view, take(c, width), true); }
+                };
+            }
+            const match = /^([ui])(8|16|32|64|128|256)$/.exec(s);
             if (!match) fail("Unknown binary scalar");
-            const signed=match[1]==="i", bits=Number(match[2]), width=bits/8, big=bits>=64;
-            const bound=1n<<BigInt(bits-(signed?1:0));
-            const min= signed ? -bound : 0n, max=bound-1n;
-            const method=(signed?"Int":"Uint")+bits;
-            const get=DataView.prototype[(big?"getBig":"get")+method],set=DataView.prototype[(big?"setBig":"set")+method];
-            return {fixed:width,min:width,
-                size(v){if(big){if(typeof v!=="bigint"||v<min||v>max)fail("Invalid "+s);}else integer(v,Number(min),Number(max),s);return width;},
-                write(v,c){const at=take(c,width);if(bits===128){const n=BigInt.asUintN(128,v);c.view.setBigUint64(at,n&0xffffffffffffffffn,true);c.view.setBigUint64(at+8,n>>64n,true);}else set.call(c.view,at,v,true);},
-                read(c){const at=take(c,width);if(bits===128){const n=c.view.getBigUint64(at,true)|(c.view.getBigUint64(at+8,true)<<64n);return signed?BigInt.asIntN(128,n):n;}return get.call(c.view,at,true);} };
+            const signed = match[1] === "i", bits = Number(match[2]), width = bits / 8;
+            const bound = 1n << BigInt(bits - (signed ? 1 : 0));
+            const min = signed ? -bound : 0n, max = bound - 1n;
+            function size(v) {
+                if (typeof v !== "bigint" || v < min || v > max) fail("Invalid " + s);
+                return width;
+            }
+            if (bits > 64) {
+                return { fixed: width, min: width, size,
+                    write(v, c) {
+                        const start = take(c, width);
+                        for (let i = 0; i < width; i += 8) {
+                            c.view.setBigUint64(start + i, v, true);
+                            v >>= 64n;
+                        }
+                    },
+                    read(c) {
+                        const start = take(c, width);
+                        let at = start + width - 8;
+                        let value = signed ? c.view.getBigInt64(at, true) : c.view.getBigUint64(at, true);
+                        while (at > start) {
+                            at -= 8;
+                            value = (value << 64n) | c.view.getBigUint64(at, true);
+                        }
+                        return value;
+                    }
+                };
+            }
+            const method = (bits === 64 ? "Big" : "") + (signed ? "Int" : "Uint") + bits;
+            const get = DataView.prototype["get" + method], set = DataView.prototype["set" + method];
+            return { fixed: width, min: width,
+                size: bits === 64 ? size : v => { integer(v, Number(min), Number(max), s); return width; },
+                write(v, c) { set.call(c.view, take(c, width), v, true); },
+                read(c) { return get.call(c.view, take(c, width), true); }
+            };
         }
         if (!s || typeof s !== "object") fail("Invalid binary schema");
         if(s.countFrom!==undefined&&s.kind!=="bytes"&&s.kind!=="array")fail("Unsupported dependent length field");
