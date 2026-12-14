@@ -950,18 +950,18 @@ Kit's Base58 codec converts through one `BigInt`, and `BigInt` arithmetic on Her
 
 | Record | Operation | Artemis | Kit 8.6.0 | Kit / Artemis |
 | --- | --- | ---: | ---: | ---: |
-| Token account, 165 bytes | decode | 46.7 µs | 921 µs | 19.7 |
-| | encode | 54.0 µs | 1.69 ms | 31.3 |
-| | write into a caller's buffer | 53.9 µs | 1.69 ms | 31.4 |
-| | read the amount only | 1.07 µs | 923 µs | 864 |
-| Token account, raw 32-byte keys | decode | 7.92 µs | 28.2 µs | 3.6 |
-| | encode | 13.6 µs | 11.9 µs | 0.87 |
-| | write into a caller's buffer | 13.9 µs | 10.7 µs | 0.77 |
-| Metadata, 271 bytes | decode | 81.2 µs | 1.26 ms | 15.5 |
-| | encode | 110 µs | 2.29 ms | 20.8 |
-| | write into a caller's buffer | 110 µs | 2.28 ms | 20.7 |
+| Token account, 165 bytes | decode | 46.7 µs | 923 µs | 19.8 |
+| | encode | 48.1 µs | 1.69 ms | 35.1 |
+| | write into a caller's buffer | 47.8 µs | 1.69 ms | 35.3 |
+| | read the amount only | 1.08 µs | 924 µs | 858 |
+| Token account, raw 32-byte keys | decode | 7.98 µs | 27.9 µs | 3.5 |
+| | encode | 7.95 µs | 11.9 µs | 1.50 |
+| | write into a caller's buffer | 7.74 µs | 10.6 µs | 1.37 |
+| Metadata, 271 bytes | decode | 81.4 µs | 1.26 ms | 15.4 |
+| | encode | 102 µs | 2.27 ms | 22.2 |
+| | write into a caller's buffer | 103 µs | 2.26 ms | 22.0 |
 
-Kit is faster on two rows: encoding the record with raw keys, by 13 and 23 percent. That record has no Base58 in it, so it is the layout engine alone, and the engine checks a value in one pass and writes it in a second; with no optimizing compiler each pass costs what it costs. On desktop Node the same rows favour Artemis by more than two to one. Reading the amount with a hand-written offset through Kit's `getU64Decoder` took 0.91 µs.
+This table is a second run. In the first, Kit was faster on two rows: encoding the record with raw keys took 13.6 µs against Kit's 11.9 µs, and writing it into a caller's buffer 13.9 µs against 10.7 µs. That record has no Base58 in it, so it is the layout engine alone, and the engine checked a value in one walk and wrote it in a second. Timing the pieces on the phone showed where the time went: reading eight property descriptors cost 2.05 µs, a quarter of a microsecond each, and the engine read every field's descriptor in both walks. A layout of one width is now [checked and written in a single walk](#one-walk-for-a-layout-of-one-width), which gave the rows above. Desktop Node never showed the loss; with its optimizing compiler, and with it switched off, the same rows favoured Artemis. Reading the amount with a hand-written offset through Kit's `getU64Decoder` took 0.89 µs, against 1.08 µs for `readField`, which also checks the window it reads from.
 
 ### Solana RPC API
 
@@ -1062,6 +1062,16 @@ Projected reads visit only the selected statically positioned fixed-width field.
 The first subset uses Borsh-shaped count and byte prefixes but does not claim complete Borsh or Kit API/error compatibility. Later sections cover unions, map/set ordering, sentinel arrays, dependent lengths, and the [program account and instruction forms](#program-account-and-instruction-forms): addresses, selectable length prefixes, remainder fields, fixed option slots, enums, tuples, constants and padding. Offset transforms and generic composition remain open. The pinned Kit 8.6.0 script compares u256, i256, f32 and f64 with Kit's codecs at every offset of a mixed record. Kit already has composable codecs and dependent decoding; Artemis's distinct design is a compiled bounded schema with direct field projection, not a claim of industry-first binary serialization.
 
 Node 22.16.0 passed four local contract groups, including all 65,536 compact-u16 values, 20,000 independent DataView byte comparisons, integer boundaries, UTF-8, bounded nested structures, prototype names and ownership. The isolated TypeScript 5.8.3 fixture passed. Run node tools/artemis-kit-adapter/bench-binary.cjs for the warmed projected-read comparison. The broader Kit differential, full package installation and Codama generator integration remain gates.
+
+### One walk for a layout of one width
+
+A layout whose encoded width is the same for every value (a token account, a mint, most instruction data) is checked and written in a single walk. Each field is read once, checked, and written into zeroed bytes that nobody else holds. `encode` returns those bytes. `write`, for a layout up to 4,096 bytes wide, composes the record in a region the layout keeps, copies the finished record into the caller's buffer and clears the region. Either way a refused value leaves the caller's buffer as it was, and a destination that is too small is reported after the value has been checked. A write that begins while another is running on the same layout, which only a `Proxy` record can cause, is composed apart from it.
+
+A layout whose width varies is sized in one walk and written in a second, and so is a wider fixed layout written into a caller's buffer, so that no large region is retained. In the second walk each field is read plainly: the first walk has already found it to be an own data property.
+
+The two ways give the same bytes and refuse the same values with the same messages. binary-forms.contract.cjs generates 2,500 fixed-width layouts from scalars, addresses, fixed bytes and strings, enums, tuples, option slots, fixed arrays, unions, prefixes, constants and padding, and for each compares three valid values and three damaged ones with the same forms placed inside a layout whose width varies. That covers 16 kinds of refusal, and the item budget, which both ways spend alike. One thing can differ: which of two faults in the same value is reported, when one of them is found only by writing (a `tag: 'none'` option whose value encodes as zeros). The single walk reports whichever comes first in the record.
+
+The change came from [the phone](#account-layouts). Seeding 91 faults into the changed lines left ten that no test notices, each of which changes only the speed, removes a guard that cannot be reached, or keeps a reference for longer.
 
 ### Structural codec adoption seam
 
@@ -1262,27 +1272,27 @@ bench-layout.cjs compares compiled layouts with the equivalent Kit 8.6.0 codec c
 
 | Fixture | Operation | Node 26.15.0 | Node 22.16.0 |
 | --- | --- | ---: | ---: |
-| Token account | decode | 1.86 / 25.1 | 1.80 / 43.5 |
-| Token account | encode | 1.64 / 43.3 | 1.75 / 66.0 |
-| Token account | write into a caller's buffer | 1.28 / 51.2 | 1.70 / 77.8 |
-| Token account, raw keys | decode | 0.650 / 4.37 | 0.569 / 6.59 |
-| Token account, raw keys | encode | 1.02 / 2.39 | 1.34 / 3.16 |
-| Token account, raw keys | write into a caller's buffer | 0.902 / 2.12 | 0.753 / 2.44 |
-| Metadata | decode | 3.44 / 30.9 | 3.03 / 46.6 |
-| Metadata | encode | 3.07 / 57.3 | 3.65 / 97.5 |
-| Metadata | write into a caller's buffer | 3.31 / 80.4 | 3.48 / 108.8 |
+| Token account | decode | 1.41 / 18.6 | 1.38 / 27.2 |
+| Token account | encode | 0.993 / 37.6 | 1.13 / 56.5 |
+| Token account | write into a caller's buffer | 0.780 / 37.4 | 0.845 / 57.1 |
+| Token account, raw keys | decode | 0.510 / 3.56 | 0.549 / 4.87 |
+| Token account, raw keys | encode | 0.512 / 1.82 | 0.567 / 2.35 |
+| Token account, raw keys | write into a caller's buffer | 0.312 / 1.64 | 0.318 / 2.11 |
+| Metadata | decode | 2.40 / 26.2 | 2.35 / 37.5 |
+| Metadata | encode | 2.74 / 53.8 | 2.92 / 82.5 |
+| Metadata | write into a caller's buffer | 2.39 / 52.3 | 2.59 / 78.8 |
 
 Reading one field out of the token account:
 
 | Read `amount` | Node 26.15.0 | Node 22.16.0 |
 | --- | ---: | ---: |
-| Artemis readField | 0.042 | 0.066 |
-| Kit u64 decoder positioned by hand at byte 64 | 0.324 | 0.539 |
-| Kit full decode, then select | 27.4 | 28.5 |
+| Artemis readField | 0.041 | 0.062 |
+| Kit u64 decoder positioned by hand at byte 64 | 0.257 | 0.426 |
+| Kit full decode, then select | 18.1 | 27.2 |
 
-V8 heap bytes allocated per call on Node 26.15.0, Artemis / Kit: token account decode 2,376 / 31,347 and encode 2,966 / 94,926; raw keys decode 1,437 / 7,591 and encode 1,941 / 3,727; metadata decode 3,627 / 45,060 and encode 4,864 / 129,181. Decoding the raw-key record with borrowBytes took 0.393 µs and 685 bytes.
+V8 heap bytes allocated per call on Node 26.15.0, Artemis / Kit: token account decode 2,341 / 31,416 and encode 1,943 / 95,298; raw keys decode 1,425 / 7,579 and encode 1,181 / 3,717; metadata decode 3,600 / 44,034 and encode 3,220 / 129,523. Decoding the raw-key record with borrowBytes took 0.294 µs and 686 bytes.
 
-Read these with their limits. Most of the gap on the two fixtures with addresses is Base58: Kit converts through BigInt and Artemis through the [table-driven address codec](#fixed-width-solana-address-codec). The raw-key rows are the layout engine on its own, 2.3–6.7x on Node 26 and 2.4–11.6x on Node 22. Kit's rows are the compositions written in the benchmark, not a generated program client, and a client that uses `getOptionCodec` or `getEnumCodec` may time differently. This is one machine and one run per Node version. Kit's Base58 samples spread widely (its token account encode ranged from 35 to 68 µs in a repeat run, which also reversed the order of its encode and write rows), so treat the ratios as ranges and not as constants. No phone, Hermes or browser was measured. The [raw samples](bench-kit-results.json) are retained with source hashes.
+Read these with their limits. Most of the gap on the two fixtures with addresses is Base58: Kit converts through BigInt and Artemis through the [table-driven address codec](#fixed-width-solana-address-codec). The raw-key rows are the layout engine on its own, 3.6–7.0x on Node 26 and 4.1–8.9x on Node 22. Kit's rows are the compositions written in the benchmark, not a generated program client, and a client that uses `getOptionCodec` or `getEnumCodec` may time differently. This is one machine and one run per Node version, taken on December 14, 2026 with nothing else running, after layouts of one width gained a [single-walk encode](#one-walk-for-a-layout-of-one-width); before it the raw-key encode and write rows were 1.02 and 0.902 µs on Node 26. In an earlier run under load Kit's Base58 samples spread widely (its token account encode ranged from 35 to 68 µs, which also reversed the order of its encode and write rows), so treat the ratios as ranges and not as constants. The same benchmark on Hermes on a phone is under [Measured on a phone](#measured-on-a-phone-hermes-on-a-solana-seeker); no browser was measured. The [raw samples](bench-kit-results.json) are retained with source hashes.
 
 ```sh
 node --expose-gc tools/artemis-kit-adapter/bench-layout.cjs --kit /path/to/installed/kit/fixture

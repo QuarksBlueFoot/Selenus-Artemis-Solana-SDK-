@@ -4,6 +4,7 @@ const { decodeArtemisAddress, encodeArtemisAddress } = require("./address-core.j
 const { createArtemisTextCodec } = require("./text-core.js");
 const HARD_BYTES = 16_777_216;
 const HARD_ITEMS = 1_000_000;
+const STAGED_BYTES = 4096;
 const fail = message => { throw new RangeError(message); };
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 function integer(value, min, max, name) {
@@ -143,12 +144,22 @@ function compileArtemisLayout(schema, options = {}) {
         if(s.length!==undefined)fail("Dependent length cannot also be fixed");
         return s.countFrom;
     }
+    // Checking a value and writing it are two walks when the bytes go to the caller, so a refused value
+    // leaves the destination as it was. Into bytes nobody else holds yet, `put` does both in one walk. Only a
+    // layout of one width is composed that way, so the forms whose width varies keep the two steps, and no
+    // `put` is handed a count from another field.
     function node(s, depth, prior, tail) {
+        const made = build(s, depth, prior, tail);
+        made.put ??= (v, c) => { made.size(v, c); made.write(v, c); };
+        return made;
+    }
+    function build(s, depth, prior, tail) {
         if (++nodes > 4096 || depth > 32) fail("Binary schema complexity exceeded");
         if (typeof s === "string") {
             if (s === "bool") return { fixed:1, min:1,
                 size(v){ if (typeof v !== "boolean") fail("Expected boolean"); return 1; },
                 write(v,c){ c.bytes[take(c,1)] = v ? 1 : 0; },
+                put(v,c){ if (typeof v !== "boolean") fail("Expected boolean"); c.bytes[take(c,1)] = v ? 1 : 0; },
                 read(c){ const v=c.bytes[take(c,1)]; if(v>1)fail("Invalid boolean tag"); return v===1; } };
             if (s === "shortU16") return { min:1,
                 size(v){ integer(v,0,65535,"compact-u16"); return v<128?1:v<16384?2:3; },
@@ -158,6 +169,7 @@ function compileArtemisLayout(schema, options = {}) {
                 // The text is converted once, while sizing; the write places those bytes.
                 size(v,b){ const key=decodeArtemisAddress(v); if(b.retainPlans)(b.plans??=[]).push(key); return 32; },
                 write(v,c){ c.bytes.set(c.plans[c.planAt++],take(c,32)); },
+                put(v,c){ c.bytes.set(decodeArtemisAddress(v),take(c,32)); },
                 read(c){ const at=take(c,32); return encodeArtemisAddress(c.bytes.subarray(at,at+32)); } };
             if (s === "f32" || s === "f64") {
                 const width = s === "f32" ? 4 : 8;
@@ -166,6 +178,7 @@ function compileArtemisLayout(schema, options = {}) {
                 return { fixed: width, min: width,
                     size(v) { if (typeof v !== "number") fail("Invalid " + s); return width; },
                     write(v, c) { set.call(c.view, take(c, width), v, true); },
+                    put(v, c) { if (typeof v !== "number") fail("Invalid " + s); set.call(c.view, take(c, width), v, true); },
                     read(c) { return get.call(c.view, take(c, width), true); }
                 };
             }
@@ -201,9 +214,13 @@ function compileArtemisLayout(schema, options = {}) {
             }
             const method = (bits === 64 ? "Big" : "") + (signed ? "Int" : "Uint") + bits;
             const get = DataView.prototype["get" + method], set = DataView.prototype["set" + method];
+            const low = Number(min), high = Number(max);
             return { fixed: width, min: width,
-                size: bits === 64 ? size : v => { integer(v, Number(min), Number(max), s); return width; },
+                size: bits === 64 ? size : v => { integer(v, low, high, s); return width; },
                 write(v, c) { set.call(c.view, take(c, width), v, true); },
+                put: bits === 64
+                    ? (v, c) => { size(v); set.call(c.view, take(c, width), v, true); }
+                    : (v, c) => { integer(v, low, high, s); set.call(c.view, take(c, width), v, true); },
                 read(c) { return get.call(c.view, take(c, width), true); }
             };
         }
@@ -258,6 +275,7 @@ function compileArtemisLayout(schema, options = {}) {
             return { fixed: item.fixed === undefined ? undefined : width(item.fixed), min: width(item.min),
                 size(v, b) { return width(item.size(v, b)); },
                 write(v, c) { prefix.write(undefined, c); item.write(v, c); },
+                put(v, c) { prefix.write(undefined, c); item.put(v, c); },
                 read(c) { prefix.read(c); return item.read(c); }
             };
         }
@@ -273,24 +291,32 @@ function compileArtemisLayout(schema, options = {}) {
             const padded=string&&fixed;
             const expected=count=>dependent?integer(count,0,limit,"dependent byte count"):limit;
             const length=v=>string?utf8Size(v,limit):byteArray(v).length;
+            function check(v,b,count){
+                const n=length(v);
+                if(padded){if(v.indexOf("\0")>=0)fail("Fixed UTF-8 cannot contain NUL");return n;}
+                if(n>limit||((fixed||dependent)&&n!==expected(count)))fail("Binary byte length exceeded");
+                if(!string&&b.target&&v.buffer===b.target)fail("Byte input aliases write destination");
+                return n;
+            }
+            function place(v,c,n){
+                if(prefix)prefix.write(n,c);
+                const at=take(c,padded?limit:n);
+                if(string){
+                    if(textFor().write(v,c.bytes,at)!==at+n)fail("UTF-8 encoding size mismatch");
+                    if(padded)c.bytes.fill(0,at+n,at+limit);
+                }else c.bytes.set(v,at);
+            }
             return {countFrom,fixed:fixed?limit:undefined,min:fixed?limit:prefix?prefix.min:0,
                 size(v,b,count){
-                    const n=length(v);
-                    if(padded){if(v.indexOf("\0")>=0)fail("Fixed UTF-8 cannot contain NUL");return limit;}
-                    if(n>limit||((fixed||dependent)&&n!==expected(count)))fail("Binary byte length exceeded");
-                    if(!string&&b.target&&v.buffer===b.target)fail("Byte input aliases write destination");
-                    return sum(prefix?prefix.width(n):0,n,maxBytes);
+                    const n=check(v,b,count);
+                    return padded?limit:sum(prefix?prefix.width(n):0,n,maxBytes);
                 },
                 write(v,c,count){
                     const n=length(v);
                     if(dependent&&n!==expected(count))fail("Dependent byte count mismatch");
-                    if(prefix)prefix.write(n,c);
-                    const at=take(c,padded?limit:n);
-                    if(string){
-                        if(textFor().write(v,c.bytes,at)!==at+n)fail("UTF-8 encoding size mismatch");
-                        if(padded)c.bytes.fill(0,at+n,at+limit);
-                    }else c.bytes.set(v,at);
+                    place(v,c,n);
                 },
+                put:fixed?(v,c)=>{place(v,c,check(v,c));}:undefined,
                 read(c,count){
                     const n=fixed?limit:dependent?expected(count):rest?c.end-c.at:prefix.read(c);
                     if(n>limit)fail("Binary byte length exceeded");
@@ -351,6 +377,13 @@ function compileArtemisLayout(schema, options = {}) {
                     const at=c.at;item.write(v,c);
                     if(zeroable&&blank(c,at))fail("Option value encodes as the empty slot");
                 },
+                put(v,c){
+                    if(tag)tag.write(v===null?0:1,c);
+                    // The bytes a put composes into start as zeros.
+                    if(v===null){take(c,width);return;}
+                    const at=c.at;item.put(v,c);
+                    if(zeroable&&blank(c,at))fail("Option value encodes as the empty slot");
+                },
                 read(c){
                     if(tag){
                         const t=tag.read(c);
@@ -383,6 +416,7 @@ function compileArtemisLayout(schema, options = {}) {
             return {countFrom,fixed:width,min:fixed?cap(limit*item.min):prefix?prefix.min:0,
                 size(v,b,count){if(!Array.isArray(v)||v.length>limit||((fixed||dependent)&&v.length!==expected(count)))fail("Invalid array count");charge(b,v.length);let n=prefix?prefix.width(v.length):0;for(let i=0;i<v.length;i++)n=sum(n,item.size(v[i],b),maxBytes);return n;},
                 write(v,c,count){if(dependent&&v.length!==expected(count))fail("Dependent array count mismatch");if(prefix)prefix.write(v.length,c);for(let i=0;i<v.length;i++)item.write(v[i],c);},
+                put:fixed?(v,c)=>{if(!Array.isArray(v)||v.length!==limit)fail("Invalid array count");charge(c,limit);for(let i=0;i<limit;i++)item.put(v[i],c);}:undefined,
                 read(c,count){
                     if(rest){
                         // Every item is at least one byte wide, so this loop always advances.
@@ -516,7 +550,8 @@ function compileArtemisLayout(schema, options = {}) {
             function select(tag){integer(tag,0,head.max,"union tag");const item=variants.get(tag);if(!item)fail("Unknown union tag");return item;}
             return {fixed,min:sum(head.min,min,maxBytes),
                 size(v,b){const item=select(fieldValue(v,"tag"));return sum(head.min,item.size(fieldValue(v,"value"),b),maxBytes);},
-                write(v,c){const tag=fieldValue(v,"tag"),item=select(tag);head.write(tag,c);item.write(fieldValue(v,"value"),c);},
+                write(v,c){const tag=v.tag,item=select(tag);head.write(tag,c);item.write(v.value,c);},
+                put(v,c){const tag=fieldValue(v,"tag"),item=select(tag);head.write(tag,c);item.put(fieldValue(v,"value"),c);},
                 read(c){const tag=head.read(c),item=select(tag);return {tag,value:item.read(c)};} };
         }
         if (s.kind === "enum") {
@@ -530,6 +565,7 @@ function compileArtemisLayout(schema, options = {}) {
             return {fixed:head.min,min:head.min,
                 size(v){if(typeof v!=="string"||!index.has(v))fail("Unknown enum variant");return head.min;},
                 write(v,c){head.write(index.get(v),c);},
+                put(v,c){const at=index.get(v);if(at===undefined)fail("Unknown enum variant");head.write(at,c);},
                 read(c){const at=head.read(c);if(at>=names.length)fail("Unknown enum tag");return names[at];} };
         }
         if (s.kind === "tuple") {
@@ -540,6 +576,7 @@ function compileArtemisLayout(schema, options = {}) {
             return {fixed,min,
                 size(v,b){if(!Array.isArray(v)||v.length!==items.length)fail("Invalid tuple");charge(b,items.length);let n=0;for(let i=0;i<items.length;i++)n=sum(n,items[i].size(v[i],b),maxBytes);return n;},
                 write(v,c){for(let i=0;i<items.length;i++)items[i].write(v[i],c);},
+                put(v,c){if(!Array.isArray(v)||v.length!==items.length)fail("Invalid tuple");charge(c,items.length);for(let i=0;i<items.length;i++)items[i].put(v[i],c);},
                 read(c){charge(c,items.length);const out=new Array(items.length);for(let i=0;i<items.length;i++)out[i]=items[i].read(c);return out;} };
         }
         if (s.kind === "constant") {
@@ -550,6 +587,7 @@ function compileArtemisLayout(schema, options = {}) {
             return {hidden:true,constant:marker,fixed:width,min:width,
                 size(v){if(v!==undefined)fail("A constant takes no value");return width;},
                 write(v,c){c.bytes.set(marker,take(c,width));},
+                put(v,c){if(v!==undefined)fail("A constant takes no value");c.bytes.set(marker,take(c,width));},
                 read(c){const at=take(c,width);for(let i=0;i<width;i++)if(c.bytes[at+i]!==marker[i])fail("Constant bytes do not match");return undefined;} };
         }
         if (s.kind === "padding") {
@@ -558,6 +596,7 @@ function compileArtemisLayout(schema, options = {}) {
             return {hidden:true,fixed:width,min:width,
                 size(v){if(v!==undefined)fail("Padding takes no value");return width;},
                 write(v,c){const at=take(c,width);c.bytes.fill(0,at,at+width);},
+                put(v,c){if(v!==undefined)fail("Padding takes no value");take(c,width);},
                 read(c){take(c,width);return undefined;} };
         }
         if (s.kind === "struct") {
@@ -574,16 +613,19 @@ function compileArtemisLayout(schema, options = {}) {
             // Constants and padding have no entry in a record: nothing is
             // read from the caller for them and nothing is returned.
             const given=(v,f)=>f.hidden?undefined:fieldValue(v,f.key);
+            // A write follows a size that found each field an own data property, so it reads them plainly.
+            // A constant or padding ignores what it is handed.
             // Keep ordinary structs on a dependency-free traversal. Only layouts
             // with an actual count link pay the extra record lookup.
             if(!fields.some(f=>f.countFrom!==undefined))return {...metadata,
                 size(v,b){if(!v||typeof v!=="object"||Array.isArray(v))fail("Expected struct record");charge(b,fields.length);let n=0;for(const f of fields)n=sum(n,f.item.size(given(v,f),b),maxBytes);return n;},
-                write(v,c){for(const f of fields)f.item.write(given(v,f),c);},
+                write(v,c){for(const f of fields)f.item.write(v[f.key],c);},
+                put(v,c){if(!v||typeof v!=="object"||Array.isArray(v))fail("Expected struct record");charge(c,fields.length);for(const f of fields)f.item.put(given(v,f),c);},
                 read(c){charge(c,fields.length);const out={};for(const f of fields){const value=f.item.read(c);if(!f.hidden)put(out,f.key,value);}return out;} };
             const countFor=(v,f)=>f.countFrom===undefined?undefined:fieldValue(v,f.countFrom);
             return {...metadata,
                 size(v,b){if(!v||typeof v!=="object"||Array.isArray(v))fail("Expected struct record");charge(b,fields.length);let n=0;for(const f of fields)n=sum(n,f.item.size(given(v,f),b,countFor(v,f)),maxBytes);return n;},
-                write(v,c){for(const f of fields)f.item.write(given(v,f),c,countFor(v,f));},
+                write(v,c){for(const f of fields)f.item.write(v[f.key],c,f.countFrom===undefined?undefined:v[f.countFrom]);},
                 read(c){charge(c,fields.length);const out={};for(const f of fields){const value=f.item.read(c,countFor(out,f));if(!f.hidden)put(out,f.key,value);}return out;} };
         }
         fail("Unknown binary schema kind");
@@ -602,8 +644,36 @@ function compileArtemisLayout(schema, options = {}) {
         if(c.at!==offset+n||(plans&&c.planAt!==plans.length))fail("Binary write size mismatch");
         return c.at;
     }
+    // A layout of one width is checked and written in a single walk, into zero bytes nobody else holds.
+    function area(){
+        const c=cursor(new Uint8Array(root.fixed),0,root.fixed,false);
+        c.retainPlans=true;c.planAt=0;
+        return c;
+    }
+    function compose(value,c){
+        root.put(value,c);
+        if(c.at!==root.fixed||(c.plans&&c.planAt!==c.plans.length))fail("Binary write size mismatch");
+    }
+    // For a caller's buffer a small layout of one width keeps one staging area: the record is composed there
+    // and copied across whole. The area is cleared after every call, and a call that begins while another is
+    // running does not share it.
+    let stage=null,staging=false;
     function write(value,bytes,offset=0){
         byteArray(bytes);integer(offset,0,bytes.length,"offset");
+        if(root.fixed!==undefined&&root.fixed<=STAGED_BYTES&&!staging){
+            const c=stage??=area();
+            staging=true;
+            try{
+                c.target=bytes.buffer;
+                compose(value,c);
+                if(root.fixed>bytes.length-offset)fail("Insufficient destination bytes");
+                bytes.set(c.bytes,offset);
+            }finally{
+                c.bytes.fill(0);c.at=0;c.items=maxItems;c.plans=undefined;c.planAt=0;c.target=undefined;
+                staging=false;
+            }
+            return offset+root.fixed;
+        }
         // Unselected variants and absent options need no write schedule or staging.
         const budget={items:maxItems,target:bytes.buffer,retainPlans:true};
         const n=cap(root.size(value,budget));
@@ -622,7 +692,7 @@ function compileArtemisLayout(schema, options = {}) {
     const fieldsByName=new Map((root.fields||[]).filter(f=>own(root.offsets,f.key)).map(f=>[f.key,f]));
     const constants=root.constants||[];
     return Object.freeze({fixedSize:root.fixed,maxSize:root.fixed??maxBytes,fieldOffsets:root.offsets||Object.freeze(Object.create(null)),getSizeFromValue:size,write,read,
-        encode(value){const budget={items:maxItems,retainPlans:true};const n=cap(root.size(value,budget));const bytes=new Uint8Array(n);emit(value,bytes,0,n,budget.plans);return bytes;},
+        encode(value){if(root.fixed!==undefined){const c=area();compose(value,c);return c.bytes;}const budget={items:maxItems,retainPlans:true};const n=cap(root.size(value,budget));const bytes=new Uint8Array(n);emit(value,bytes,0,n,budget.plans);return bytes;},
         decode(bytes,readOptions={}){byteArray(bytes);if(bytes.length>maxBytes)fail("Binary layout byte budget exceeded");const [value,end]=read(bytes,0,bytes.length,readOptions);if(end!==bytes.length)fail("Trailing binary data");return value;},
         readField(bytes,name,offset=0,end=bytes.length,readOptions={}){const f=fieldsByName.get(name);if(!f)fail("Field has no static byte range");const c=cursor(bytes,offset,end,readOptions.borrowBytes===true);take(c,f.offset);const stop=c.at+f.item.fixed;if(stop>c.end)fail("Truncated field");c.end=stop;return f.item.read(c);},
         encodeField(name,value){

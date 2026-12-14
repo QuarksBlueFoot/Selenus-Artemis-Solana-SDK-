@@ -612,3 +612,169 @@ test("one field is encoded to the bytes it occupies, and constants are listed wi
     assert.deepEqual(compile("u64").getConstants(), []);
     assert.throws(() => compile("u64").encodeField("value", 1n), /Field has no static byte range/);
 });
+
+test("a layout of one width is composed in one walk, and refuses what the two walks refuse", () => {
+    const random = generator(41), pick = list => list[random.int(list.length)];
+    const scalars = ["u8", "u16", "u32", "u64", "u128", "i8", "i32", "i64", "i128", "f32", "f64", "bool", "address"];
+    function shape(depth) {
+        const roll = random.int(depth > 2 ? 4 : 13);
+        if (roll < 2) return pick(scalars);
+        if (roll === 2) return { kind: "bytes", length: 1 + random.int(6) };
+        if (roll === 3) return { kind: "enum", variants: ["idle", "live", "frozen"], tag: pick(["u8", "u16", "u32"]) };
+        if (roll === 4) return { kind: "utf8", length: 4 + random.int(8) };
+        if (roll === 5) return { kind: "tuple", items: [shape(depth + 1), shape(depth + 1)] };
+        if (roll === 6) return { kind: "option", item: shape(depth + 1), tag: pick(["u8", "u32"]), fixed: true };
+        if (roll === 7) return { kind: "option", item: { kind: "bytes", length: 2 + random.int(4) }, tag: "none" };
+        if (roll === 8) return { kind: "array", item: shape(depth + 1), length: random.int(4) };
+        if (roll === 9) { const item = shape(depth + 1); return { kind: "union", variants: [[1, item], [4, item]] }; }
+        if (roll === 10) return { kind: "hiddenPrefix", bytes: random.bytes(2), item: shape(depth + 1) };
+        if (roll === 11) return { kind: "sizePrefix", prefix: "u16", maxLength: 4096, item: shape(depth + 1) };
+        return { kind: "struct", fields: [["magic", { kind: "constant", bytes: random.bytes(3) }], ["a", shape(depth + 1)],
+            ["gap", { kind: "padding", length: 1 + random.int(3) }], ["b", shape(depth + 1)]] };
+    }
+    const hidden = item => item.kind === "constant" || item.kind === "padding";
+    function value(s) {
+        if (s === "f32" || s === "f64") return random.int(4000) / 4 - 500;
+        if (typeof s === "string" || s.kind === "bytes" || s.kind === "utf8" || s.kind === "enum") return random.value(s);
+        switch (s.kind) {
+        case "option": return random.next() < 0.35 ? null : s.tag === "none" ? random.bytes(s.item.length, true) : value(s.item);
+        case "array": return Array.from({ length: s.length }, () => value(s.item));
+        case "union": { const [tag, item] = pick(s.variants); return { tag, value: value(item) }; }
+        case "tuple": return s.items.map(value);
+        case "hiddenPrefix": case "sizePrefix": return value(s.item);
+        default: return Object.fromEntries(s.fields.filter(([, item]) => !hidden(item)).map(([name, item]) => [name, value(item)]));
+        }
+    }
+    // A value its own node refuses, whatever surrounds it. Never null, which an optional slot takes as absent.
+    function wrong(s, v) {
+        if (random.next() < 0.2) return undefined;
+        if (s === "bool") return pick([1, "true", 0]);
+        if (s === "address") return pick([7, "0" + v.slice(1), "l" + v.slice(1), v.slice(0, 20)]);
+        if (s === "f32" || s === "f64") return pick(["1", 1n, [1]]);
+        if (typeof s === "string") {
+            const bits = Number(s.slice(1));
+            return bits >= 64 ? pick([1, 1n << BigInt(bits), -(1n << BigInt(bits)), "1"]) : pick([1.5, 1n, 2 ** bits, -(2 ** bits), "1"]);
+        }
+        switch (s.kind) {
+        case "bytes": return pick([new Uint8Array(s.length + 1), new Uint8Array(s.length - 1), Array.from(v), "bytes"]);
+        case "utf8": return pick([7, "a\0b", "\0ab", "x".repeat(s.length + 1), "\ud800"]);
+        case "enum": return pick(["missing", 0, ["idle"]]);
+        case "option": return s.tag === "none" ? pick([new Uint8Array(s.item.length), new Uint8Array(s.item.length + 1)]) : undefined;
+        case "array": return pick([[...v, v[0]], s.length ? v.slice(1) : [0], { length: s.length }, "items"]);
+        case "union": return pick([{ tag: 9, value: v.value }, { tag: v.tag }, { value: v.value }, [v.tag, v.value],
+            Object.defineProperty({ value: v.value }, "tag", { get: () => v.tag, enumerable: true }),
+            Object.defineProperty({ tag: v.tag }, "value", { get: () => v.value, enumerable: true })]);
+        case "tuple": return pick([[v[0]], [...v, v[0]], { 0: v[0], 1: v[1], length: 2 }]);
+        case "hiddenPrefix": case "sizePrefix": return undefined;
+        default: {
+            const name = pick(s.fields.filter(([, item]) => !hidden(item)))[0], { [name]: taken, ...rest } = v;
+            return pick([rest, Object.values(v), Object.create(v), { ...rest, magic: 1, get [name]() { return taken; } }, 5]);
+        }
+        }
+    }
+    // One fault: in this node, or somewhere under it.
+    function spoil(s, v) {
+        const under = [];
+        if (typeof s === "object") {
+            if (s.kind === "option" && v !== null && s.tag !== "none") under.push([s.item, v, x => x]);
+            if (s.kind === "hiddenPrefix" || s.kind === "sizePrefix") under.push([s.item, v, x => x]);
+            if (s.kind === "array") v.forEach((entry, i) => under.push([s.item, entry, x => v.map((old, at) => at === i ? x : old)]));
+            if (s.kind === "tuple") v.forEach((entry, i) => under.push([s.items[i], entry, x => v.map((old, at) => at === i ? x : old)]));
+            if (s.kind === "union") under.push([new Map(s.variants).get(v.tag), v.value, x => ({ tag: v.tag, value: x })]);
+            if (s.kind === "struct") for (const [name, item] of s.fields) if (!hidden(item)) under.push([item, v[name], x => ({ ...v, [name]: x })]);
+        }
+        if (under.length === 0 || random.next() < 0.25) return wrong(s, v);
+        const [item, entry, rebuilt] = pick(under);
+        return rebuilt(spoil(item, entry));
+    }
+    const outcome = run => { try { return { bytes: run() }; } catch (error) { return { error }; } };
+    const refusals = new Set();
+    let accepted = 0, budgeted = 0;
+    for (let round = 0; round < 2500; round++) {
+        const schema = shape(0), layout = compile(schema), width = layout.fixedSize;
+        assert.equal(typeof width, "number");
+        // The same forms inside a layout whose width varies, which is sized in one walk and written in another.
+        const varying = { kind: "tuple", items: [schema, "shortU16"] }, twoWalks = compile(varying);
+        assert.equal(twoWalks.fixedSize, undefined);
+        for (let sample = 0; sample < 3; sample++) {
+            const good = value(schema), encoded = layout.encode(good);
+            const target = new Uint8Array(width + 5).fill(0xa5);
+            assert.equal(encoded.length, width);
+            assert.equal(layout.write(good, target, 2), width + 2);
+            assert.deepEqual(target.subarray(2, width + 2), encoded);
+            assert.ok(target[0] === 0xa5 && target[1] === 0xa5 && target.subarray(width + 2).every(b => b === 0xa5));
+            assert.deepEqual(layout.decode(encoded), good);
+            assert.deepEqual(twoWalks.encode([good, 0]), Uint8Array.of(...encoded, 0));
+            accepted++;
+
+            // A refused value: the same refusal either way, and nothing written for it.
+            const bad = spoil(schema, good);
+            target.fill(0xa5);
+            const composed = outcome(() => layout.encode(bad)), written = outcome(() => layout.write(bad, target, 2));
+            const walked = outcome(() => twoWalks.encode([bad, 0]));
+            assert.ok(walked.error instanceof RangeError, JSON.stringify(schema));
+            assert.ok(composed.error instanceof RangeError && written.error instanceof RangeError);
+            assert.equal(composed.error.message, walked.error.message);
+            assert.equal(written.error.message, walked.error.message);
+            assert.ok(target.every(b => b === 0xa5));
+            refusals.add(composed.error.message.replace(/[ui]\d+|f\d+|: \w+$/g, "#"));
+            // The area a write is composed in is left clean for the next one.
+            target.fill(0);
+            layout.write(good, target, 2);
+            assert.deepEqual(target.subarray(2, width + 2), encoded);
+
+            // The item budget is spent the same way by one walk and by two.
+            const items = random.int(8), tight = compile(schema, { maxItems: items });
+            const one = outcome(() => tight.encode(good)), staged = outcome(() => tight.write(good, target.fill(0xa5), 2));
+            // The surrounding tuple spends two items of its own before the forms under test.
+            const two = outcome(() => compile(varying, { maxItems: items + 2 }).encode([good, 0]));
+            assert.equal(one.error?.message, two.error?.message);
+            assert.equal(staged.error?.message, two.error?.message);
+            if (one.error) { assert.match(one.error.message, /item budget exceeded/); assert.ok(target.every(b => b === 0xa5)); budgeted++; }
+            else {
+                assert.deepEqual(one.bytes, encoded);
+                // Each write starts with the whole budget, however many came before it.
+                for (let again = 0; again < 3; again++) assert.equal(tight.write(good, target, 2), width + 2);
+            }
+        }
+    }
+    assert.ok(accepted === 7500 && budgeted > 500 && budgeted < 7000 && refusals.size >= 16, budgeted + ": " + [...refusals].join(" | "));
+
+    // A destination that is too small is reported after the value has been checked, and is left alone.
+    const pair = compile({ kind: "tuple", items: ["u32", "u32"] }), small = new Uint8Array(7).fill(9);
+    assert.throws(() => pair.write([1, "2"], small), /Invalid u32/);
+    assert.throws(() => pair.write([1, 2], small), /Insufficient destination bytes/);
+    assert.throws(() => pair.write([1, 2], new Uint8Array(9), 2), /Insufficient destination bytes/);
+    assert.ok(small.every(b => b === 9));
+    const exact = new Uint8Array(10);
+    assert.equal(pair.write([1, 2], exact, 2), 10);
+    assert.deepEqual(exact, Uint8Array.of(0, 0, 1, 0, 0, 0, 2, 0, 0, 0));
+    // Bytes taken from the destination itself are refused, as they are by a layout of varying width.
+    const keyed = compile({ kind: "struct", fields: [["key", { kind: "bytes", length: 4 }], ["n", "u8"]] }), room = new Uint8Array(16).fill(3);
+    assert.throws(() => keyed.write({ key: room.subarray(8, 12), n: 1 }, room), /aliases write destination/);
+    assert.ok(room.every(b => b === 3));
+    assert.deepEqual(keyed.encode({ key: room.subarray(8, 12), n: 1 }), Uint8Array.of(3, 3, 3, 3, 1));
+    // Fixed bytes are refused by their length, short or long, and a record is a record even with no field to read.
+    for (const key of [Uint8Array.of(1, 2, 3), Uint8Array.of(1, 2, 3, 4, 5)]) {
+        assert.throws(() => keyed.encode({ key, n: 1 }), /Binary byte length exceeded/);
+    }
+    const gap = compile({ kind: "struct", fields: [["gap", { kind: "padding", length: 2 }]] });
+    assert.deepEqual(gap.encode({}), Uint8Array.of(0, 0));
+    for (const record of [[], null, 7]) assert.throws(() => gap.encode(record), /Expected struct record/);
+    // A write that begins inside another one is composed apart from it.
+    const outer = { n: 7 };
+    const nested = new Proxy({ key: Uint8Array.of(1, 2, 3, 4), n: 1 }, { getOwnPropertyDescriptor(record, name) {
+        if (name === "n") outer.bytes = keyed.encode({ key: Uint8Array.of(9, 9, 9, 9), n: outer.n }), keyed.write({ key: Uint8Array.of(8, 8, 8, 8), n: 2 }, room, 8);
+        return Reflect.getOwnPropertyDescriptor(record, name);
+    } });
+    assert.equal(keyed.write(nested, room, 0), 5);
+    assert.deepEqual(room.subarray(0, 13), Uint8Array.of(1, 2, 3, 4, 1, 3, 3, 3, 8, 8, 8, 8, 2));
+    assert.deepEqual(outer.bytes, Uint8Array.of(9, 9, 9, 9, 7));
+    // Above the staged size a layout of one width is still written in two walks, with the same result.
+    const wide = compile({ kind: "struct", fields: [["body", { kind: "bytes", length: 5000 }], ["n", "u16"]] });
+    const body = random.bytes(5000), big = new Uint8Array(5004).fill(1);
+    assert.equal(wide.write({ body, n: 513 }, big, 1), 5003);
+    assert.deepEqual(big.subarray(1, 5003), wide.encode({ body, n: 513 }));
+    assert.throws(() => wide.write({ body, n: -1 }, big.fill(1), 1), /Invalid u16/);
+    assert.ok(big.every(b => b === 1));
+});

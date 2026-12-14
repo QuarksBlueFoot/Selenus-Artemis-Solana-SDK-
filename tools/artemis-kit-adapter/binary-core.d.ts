@@ -86,8 +86,9 @@ export interface ArtemisBinaryLayout<T> {
     readonly fieldOffsets: Readonly<Record<string, ArtemisFieldRange | undefined>>;
     /** Structural size; sentinel prefix collisions and untagged option values that encode as the empty slot are checked during actual encoding. */
     getSizeFromValue(value: T): number;
+    /** A layout of one width is checked and written in a single walk; one whose width varies is sized first. */
     encode(value: T): Uint8Array<ArrayBuffer>;
-    /** Validate size before writing; byte fields must not share the destination backing store. Sentinel layouts and untagged options validate in one private staging region. */
+    /** A refused value leaves the destination unchanged; byte fields must not share the destination backing store. A layout of one width up to 4,096 bytes is composed in a private region and copied across whole, as are sentinel layouts and untagged options. */
     write(value: T, bytes: Uint8Array, offset?: number): number;
     read(bytes: Uint8Array, offset?: number, end?: number, options?: ArtemisLayoutReadOptions): [T, number];
     /** Require exact input consumption. */

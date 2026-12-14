@@ -54,10 +54,10 @@ These are desktop Node results for the staged JavaScript packages. They do not f
 | Transaction decode | Same three messages | 2.07 / 23.5 µs; 7.02 / 102.2 µs; 3.67 / 36.2 µs | Node 26.15.0 |
 | Message decompile | Same three messages | 4.83 / 54.1 µs; 13.0 / 189.8 µs; 37.4 / 557.4 µs | Node 26.15.0 |
 | Lookup compression | V0 swap | 5.97 / 14.65 µs; 640 / 643 bytes from 1,068 | Node 26.15.0 |
-| Account layout decode | Token account with addresses, 165 bytes; same with raw keys; metadata record, 271 bytes | 1.86 / 25.1 µs; 0.650 / 4.37 µs; 3.44 / 30.9 µs | Node 26.15.0 |
-| Account layout encode | Same three records | 1.64 / 43.3 µs; 1.02 / 2.39 µs; 3.07 / 57.3 µs | Node 26.15.0 |
-| Account layout decode, heap per call | Same three records | 2.4 KB / 31 KB; 1.4 KB / 7.6 KB; 3.6 KB / 45 KB | Node 26.15.0 |
-| One field from a token account | Artemis projected read; Kit u64 decoder positioned by hand; Kit full decode | 0.042 µs; 0.324 µs; 27.4 µs | Node 26.15.0 |
+| Account layout decode | Token account with addresses, 165 bytes; same with raw keys; metadata record, 271 bytes | 1.41 / 18.6 µs; 0.510 / 3.56 µs; 2.40 / 26.2 µs | Node 26.15.0 |
+| Account layout encode | Same three records | 0.993 / 37.6 µs; 0.512 / 1.82 µs; 2.74 / 53.8 µs | Node 26.15.0 |
+| Account layout decode, heap per call | Same three records | 2.3 KB / 31 KB; 1.4 KB / 7.6 KB; 3.6 KB / 44 KB | Node 26.15.0 |
+| One field from a token account | Artemis projected read; Kit u64 decoder positioned by hand; Kit full decode | 0.041 µs; 0.257 µs; 18.1 µs | Node 26.15.0 |
 | Keys and addresses | Key pair from a seed; signer from a 64-byte secret key; associated token address | 57.6 / 67.9 µs; 56.3 / 186 µs; 30.6 / 216 µs | Node 26.15.0 |
 | Signing | 200-byte message; 1,200-byte message; compile and sign a transfer message | 60.5 / 39.2 µs; 75.4 / 40.2 µs; 62.9 / 141 µs | Node 26.15.0 |
 | Signature verification | 200-byte message | 202 / 90.3 µs | Node 26.15.0 |
@@ -77,7 +77,7 @@ Conditions and limits:
 - Kit's transaction times varied widely between runs, so ratios are indicative. Transaction encode is dominated by one buffer allocation and is the noisiest figure; it is left out of the table.
 - Heap per call is V8's allocated-bytes counter. It excludes array-buffer backing stores above 64 bytes and is not available on Node 22.
 - Kit's default subscriptions client uses the `ws` package on Node; Artemis uses the runtime's built-in WebSocket. The socket implementation is part of that difference.
-- The account layout rows were taken later on the same machine, with memory free. Kit's side is the codec composition written in `bench-layout.cjs`, not a generated program client. Most of the gap on records with addresses is Base58; the raw-key record is the layout engine alone. Kit's Base58 samples spread widely (35 to 68 µs for one operation in a repeat run), so these ratios are ranges too. Node 22.16.0 figures are in the [adapter guide](../tools/artemis-kit-adapter/README.md#layout-benchmark-against-kit).
+- The account layout rows were taken again on December 14, 2026 on the same machine with nothing else running, after layouts of one width gained a single-walk encode. Kit's side is the codec composition written in `bench-layout.cjs`, not a generated program client. Most of the gap on records with addresses is Base58; the raw-key record is the layout engine alone. In an earlier run under load Kit's Base58 samples spread widely (35 to 68 µs for one operation), so these ratios are ranges too. Node 22.16.0 figures are in the [adapter guide](../tools/artemis-kit-adapter/README.md#layout-benchmark-against-kit).
 - The key rows compare pure JavaScript with Kit's calls into the platform's native Ed25519, awaited one at a time. Artemis is slower for one signature and one verification and faster where Kit's cost is reaching the primitive: key import, address derivation, and signing a message that must first be compiled. Kit's key import took 607 µs on Node 22.16.0 and 67.9 µs on Node 26.15.0, so that row depends on the runtime. Node 22.16.0 figures are in the [adapter guide](../tools/artemis-kit-adapter/README.md#key-benchmark-against-kit).
 - The RPC API rows time a call from the method to the caller's values over a host that answers prepared text. Kit's side is `createSolanaRpcFromTransport` over a transport using Kit's own bigint writer and parser. Request coalescing is off on the Artemis side, as it is absent on Kit's here. No network time is included, and on a real request it usually exceeds these figures. Node 22.16.0 figures and Kit's API on the Artemis transport are in the [adapter guide](../tools/artemis-kit-adapter/README.md#rpc-api-benchmark-against-kit).
 - The program client row compares clients compiled from data with the generated `@solana-program/token` 0.18.0 package on Kit 8.6.0, results asserted equal first. The identification figure is one pass over 27 instructions; the generated function compares the data with each discriminator in turn. Compiling the Token client from its definition, paid once, took 147 µs. Node 22.16.0 figures, Token-2022 and source sizes are in the [adapter guide](../tools/artemis-kit-adapter/README.md#program-client-benchmark-against-generated-clients).
@@ -100,8 +100,8 @@ The same JavaScript benchmarks, run on December 14, 2026 on a Solana Mobile Seek
 | Base58 | 64-byte signature to text | 60.2 µs | 1.24 ms | 20.6 |
 | | 1,232-byte transaction to text | 11.9 ms | 3.51 s | 294 |
 | | 4,096-byte transaction to text | 128 ms | 124 s | 973 |
-| Account layouts | Decode a 165-byte token account | 46.7 µs | 921 µs | 19.7 |
-| | Encode the same account with raw keys | 13.6 µs | 11.9 µs | 0.87 |
+| Account layouts | Decode a 165-byte token account | 46.7 µs | 923 µs | 19.8 |
+| | Encode the same account with raw keys | 7.95 µs | 11.9 µs | 1.50 |
 | RPC API | `getBalance` | 38.5 µs | 75.7 µs | 2.0 |
 | | `getProgramAccounts`, 1,000 parsed token accounts | 74.5 ms | 2.45 s | 32.8 |
 | | `getSignaturesForAddress`, 1,000 signatures | 29.2 ms | 608 ms | 20.8 |
@@ -113,7 +113,7 @@ What these rows do and do not show:
 
 - They do not fill the table of required baselines above. The process is a shell process running the Hermes library, not a release application: no startup, no React Native bridge, no UI thread, no wallet, no network. Those rows stay `TBD`.
 - One device and one run of each benchmark, the transaction and Base58 benchmarks twice with figures within one percent of each other. The battery reported 26 to 31 °C, on USB power. Medians of 15 samples, except Base58 (seven, and three for the two transaction sizes, where one Kit conversion is one sample) and plans (five, one Kit plan per sample).
-- Kit is faster on one kind of row: encoding a record that holds raw keys, by 13 to 23 percent. The Artemis layout engine validates in one pass and writes in a second.
+- The layout rows are from a second run. In the first, Kit was faster on one kind of row: encoding a record that holds raw keys, 11.9 µs against 13.6 µs, and 10.7 µs against 13.9 µs into a caller's buffer. The layout engine checked a value in one walk and wrote it in a second, and read each field's property descriptor in both. A layout of one width is now checked and written in a single walk, and the same rows measure 7.95 µs against 11.9 µs and 7.74 µs against 10.6 µs.
 - Kit's Base58 codec goes through `BigInt`, which is slow on Hermes; that is most of its cost in the Base58, token account and RPC rows with many addresses.
 - Three of the six plan workloads were not measured, because Kit's side did not finish within 40 minutes with all six.
 - There is no Kit column for keys: Kit signs through WebCrypto, which Hermes does not have, and its figure would be that of whichever polyfill an application installs.
