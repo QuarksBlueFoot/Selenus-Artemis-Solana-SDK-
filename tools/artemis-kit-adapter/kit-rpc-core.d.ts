@@ -31,14 +31,24 @@ export function createArtemisKitRpcTransport(
 /** Neutral spelling of the same host-independent transport. */
 export const createArtemisRpcTransport: typeof createArtemisKitRpcTransport;
 
-/** Optional HTTP host for environments with standard streaming Fetch APIs. */
+/** Optional HTTP host over the platform's Fetch API. */
 export interface ArtemisFetchRpcHostOptions {
     fetch?: typeof fetch;
     headers?: HeadersInit;
     maxRequestBytes?: number;
+    /**
+     * Where a response has a stream, reading stops once this many bytes have arrived. Where it has none, as under
+     * React Native, the platform has downloaded and decoded the response already: one whose declared or actual
+     * size exceeds the limit is refused, but its download is not prevented.
+     */
     maxResponseBytes?: number;
 }
 export class ArtemisRpcHttpError extends Error {
     readonly status: number;
 }
+/**
+ * The endpoint must be an http or https address with no user name, password or fragment; that is checked without
+ * the platform's URL class. A redirect is refused: by the platform where it honours `redirect: "error"`, and
+ * otherwise, as under React Native, when the response reports another origin than the endpoint's.
+ */
 export function createArtemisFetchRpcHost(endpoint: string | URL, options?: ArtemisFetchRpcHostOptions): ArtemisRawRpcHost;

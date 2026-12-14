@@ -153,6 +153,43 @@ test('actual Kit Base58 agrees with the independent codec for keys, signatures a
     }
 });
 
+// getUtf8Codec is imported with the layout codecs further down; imports are hoisted.
+test('actual Kit UTF-8 agrees on well-formed text, and where Kit repairs or drops, the independent codec refuses or keeps', () => {
+    const upstream=getUtf8Codec(),codecs=[createArtemisTextCodec('utf8'),createArtemisTextCodec('utf8',{backend:'portable'})];
+    let state=0x51ed270b;
+    const next=()=>{state^=state<<13;state^=state>>>17;state^=state<<5;return (state>>>0)/4294967296;};
+    const alphabet=['\u0061','\u005a','\u0020','\u00e9','\u07ff','\u0800','\u20ac','\uffff','\u{10000}','\u{1f600}','\u{20000}','\u{10ffff}'];
+    for(let round=0;round<2000;round++){
+        let text='';
+        for(const length=Math.floor(next()*90);text.length<length;)text+=alphabet[Math.floor(next()*alphabet.length)];
+        const bytes=new Uint8Array(upstream.encode(text));
+        assert.equal(upstream.decode(bytes),text);
+        for(const codec of codecs){
+            assert.deepEqual(codec.encode(text),bytes);
+            assert.equal(codec.getSizeFromValue(text),upstream.getSizeFromValue(text));
+            assert.equal(codec.decode(bytes),text);
+        }
+    }
+    // Kit's size prefix composes with the independent codec as with its own.
+    const prefixed=addCodecSizePrefix(codecs[0],getU32Codec()),kitPrefixed=addCodecSizePrefix(upstream,getU32Codec());
+    assert.deepEqual(new Uint8Array(prefixed.encode('SOL')),new Uint8Array(kitPrefixed.encode('SOL')));
+    assert.equal(prefixed.decode(kitPrefixed.encode('SOL')),'SOL');
+    // Four inputs for which Kit's result is not what it was given. Each is refused or kept here.
+    const half='a'+'\ud800',bad=Uint8Array.of(0x61,0xff),nul='a'+'\u0000'+'b',marked='\ufeff'+'a';
+    assert.deepEqual(new Uint8Array(upstream.encode(half)),Uint8Array.of(0x61,0xef,0xbf,0xbd));
+    assert.equal(upstream.decode(bad),'a'+'\ufffd');
+    assert.equal(upstream.decode(upstream.encode(nul)),'ab');
+    assert.equal(upstream.decode(upstream.encode(marked)),'a');
+    for(const codec of codecs){
+        assert.throws(()=>codec.encode(half),RangeError);
+        assert.throws(()=>codec.decode(bad),TypeError);
+        assert.equal(codec.decode(codec.encode(nul)),nul);
+        assert.equal(codec.decode(codec.encode(marked)),marked);
+        assert.deepEqual(codec.encode(nul),new Uint8Array(upstream.encode(nul)));
+        assert.deepEqual(codec.encode(marked),new Uint8Array(upstream.encode(marked)));
+    }
+});
+
 import { createArtemisRpcTransport } from '@selenus/artemis-kit-adapter/rpc';
 import { createArtemisV1CapabilityReader } from '@selenus/artemis-kit-adapter/v1';
 import { createArtemisSubscriptionSession, createArtemisSubscriptionPool, watchArtemisFinalizedAccount, createArtemisWebSocketHost, openArtemisWebSocketHost } from '@selenus/artemis-kit-adapter/realtime';
@@ -2843,4 +2880,75 @@ test('a local validator lands a plan through the sender, and reports a failure, 
         (after.statusRequests - before.statusRequests) + ' status requests; an unsent transaction was reported expired after ' +
         Math.round((Date.now() - expiryStarted) / 1000) + ' s at block height ' + outcome.blockHeight + ', one past its last valid height, with ' +
         expiry.stats().statusRequests + ' status and ' + expiry.stats().heightRequests + ' height requests');
+});
+
+import { ArtemisRpcHttpError } from '@selenus/artemis-kit-adapter/rpc';
+
+/**
+ * React Native's fetch is the whatwg-fetch package over React Native's XMLHttpRequest, and its AbortController is
+ * the abort-controller package. Both packages are the real ones here; the XMLHttpRequest answers from a script.
+ */
+test('the Fetch host and the RPC API work over the fetch and AbortController packages React Native installs', async () => {
+    const require = createRequire(import.meta.url);
+    const polyfill = require('whatwg-fetch'), { AbortController: PackageAbortController } = require('abort-controller');
+    const sent = [];
+    let answer;
+    class ScriptedXhr {
+        constructor() { this.headers = {}; this.readyState = 0; this.responseURL = ''; this.responseText = ''; sent.push(this); }
+        open(method, url) { this.method = method; this.url = url; }
+        setRequestHeader(name, value) { this.headers[name.toLowerCase()] = value; }
+        getAllResponseHeaders() { return this.responseHeaders; }
+        send(body) { this.body = body; if (answer) this.finish(answer(this)); }
+        finish({ status = 200, url = this.url, text, headers = 'Content-Type: application/json\r\n' }) {
+            Object.assign(this, { status, statusText: '', responseURL: url, responseText: text, responseHeaders: headers, readyState: 4 });
+            this.onreadystatechange?.(); this.onload();
+        }
+        abort() { this.aborted = true; this.readyState = 4; this.onreadystatechange?.(); this.onabort(); }
+    }
+    const saved = { XMLHttpRequest: globalThis.XMLHttpRequest, Headers: globalThis.Headers };
+    // The host builds its headers with the platform's Headers class, which on React Native is the package's.
+    Object.assign(globalThis, { XMLHttpRequest: ScriptedXhr, Headers: polyfill.Headers });
+    try {
+        const response = new polyfill.Response('{}');
+        assert.equal(response.body, undefined, 'this fetch has no response stream');
+        const host = createArtemisFetchRpcHost('https://rpc.example.test', { fetch: polyfill.fetch, headers: { 'x-client': 'artemis' } });
+        const body = '{"jsonrpc":"2.0","id":"1","method":"getSlot","params":["λ"]}';
+        answer = () => ({ text: '{"jsonrpc":"2.0","id":"1","result":18446744073709551615}' });
+        assert.equal(await host.request(body), '{"jsonrpc":"2.0","id":"1","result":18446744073709551615}');
+        const [request] = sent.splice(0);
+        assert.equal(request.method, 'POST'); assert.equal(request.url, 'https://rpc.example.test/'); assert.equal(request.withCredentials, false);
+        assert.deepEqual(request.headers, { 'content-type': 'application/json', accept: 'application/json', 'x-client': 'artemis' });
+        assert.deepEqual(request.body, new TextEncoder().encode(body));
+
+        // The whole RPC API runs on it, with a u64 kept exact.
+        const rpc = createArtemisRpc('https://rpc.example.test', { fetch: polyfill.fetch });
+        answer = xhr => ({ text: '{"jsonrpc":"2.0","id":' + JSON.stringify(JSON.parse(new TextDecoder().decode(xhr.body)).id) + ',"result":18446744073709551615}' });
+        assert.equal(await rpc.getSlot().send(), 18446744073709551615n);
+        sent.length = 0;
+
+        // This fetch follows a redirect whatever it is asked. The response says where it came from, and is refused.
+        answer = () => ({ url: 'https://elsewhere.example/', text: '{"jsonrpc":"2.0","id":"1","result":1}' });
+        await assert.rejects(host.request(body), error => error instanceof ArtemisKitRpcProtocolError && /non-redirected/.test(error.message));
+        answer = () => ({ url: 'https://rpc.example.test/moved', text: '{"moved":true}' });
+        assert.equal(await host.request(body), '{"moved":true}');
+        answer = () => ({ status: 429, text: 'slow down' });
+        await assert.rejects(host.request(body), error => error instanceof ArtemisRpcHttpError && error.status === 429);
+        answer = () => ({ text: 'x'.repeat(40) });
+        await assert.rejects(createArtemisFetchRpcHost('https://rpc.example.test', { fetch: polyfill.fetch, maxResponseBytes: 39 }).request(body), /exceeds byte bound/);
+        sent.length = 0;
+
+        // Cancellation with a controller whose signal carries no reason: the request is taken back from the
+        // platform, and the caller sees an abort.
+        answer = undefined;
+        const controller = new PackageAbortController();
+        assert.equal('reason' in controller.signal, false);
+        const pending = host.request(body, controller.signal);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        assert.equal(sent.length, 1); assert.equal(sent[0].aborted, undefined);
+        controller.abort();
+        await assert.rejects(pending, { name: 'AbortError' });
+        assert.equal(sent[0].aborted, true);
+        await assert.rejects(host.request(body, controller.signal), { name: 'AbortError' });
+        assert.equal(sent.length, 1, 'nothing is sent for a signal that had already aborted');
+    } finally { Object.assign(globalThis, saved); }
 });

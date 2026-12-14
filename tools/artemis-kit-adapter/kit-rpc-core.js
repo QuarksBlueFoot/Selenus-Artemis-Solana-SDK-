@@ -80,12 +80,49 @@ class ArtemisRpcHttpError extends Error {
     }
 }
 
-/** Optional standards-based HTTP host. No global patch, JSON conversion or application retry. */
-function createArtemisFetchRpcHost(endpoint, options = {}) {
-    const url = new URL(endpoint);
-    if (!(["http:", "https:"].includes(url.protocol)) || url.username || url.password || url.hash) {
-        throw new TypeError("Expected an HTTP(S) RPC endpoint without credentials or fragment");
+// Scheme, host and port of an absolute HTTP(S) URL in one spelling, or "" when it is not one.
+function httpOrigin(text) {
+    const match = /^(https?):\/\/([^/?#]*)/i.exec(text);
+    if (match === null) return "";
+    const scheme = match[1].toLowerCase();
+    const parts = /^(\[[^\]]*\]|[^:]+)(?::(\d*))?$/.exec(match[2].toLowerCase());
+    if (parts === null) return "";
+    return scheme + "://" + parts[1] + ":" + (parts[2] ? Number(parts[2]) : scheme === "https" ? 443 : 80);
+}
+
+// The endpoint is checked here, not through the platform's URL class. React Native's accepts any text, and finds a
+// user name and password with expressions that also match an "@" in a path or query.
+function rpcEndpoint(endpoint) {
+    const text = String(endpoint);
+    // A readable origin, nothing before the host that could be a user name or password, and no fragment.
+    let plain = httpOrigin(text) !== "" && !/^[^/?#]*@|#/.test(text.slice(text.indexOf("//") + 2));
+    for (let i = 0; plain && i < text.length; i++) {
+        const c = text.charCodeAt(i);
+        // No space or control character, and no backslash, which parsers disagree about.
+        plain = c > 32 && c !== 92 && c !== 127;
     }
+    if (!plain) throw new TypeError("Expected an HTTP(S) RPC endpoint without credentials or fragment");
+    return typeof URL === "function" ? new URL(text).href : text;
+}
+
+// The UTF-8 size of text, counted only as far as needed to know whether it exceeds a limit.
+function exceedsBytes(text, limit) {
+    if (text.length * 3 <= limit) return false;
+    let size = text.length;
+    for (let i = 0; i < text.length && size <= limit; i++) {
+        const c = text.charCodeAt(i);
+        // A surrogate pair is four bytes over two units, so each half counts as two.
+        if (c > 0x7f) size += c > 0x7ff && (c < 0xd800 || c > 0xdfff) ? 2 : 1;
+    }
+    return size > limit;
+}
+
+/**
+ * Optional Fetch HTTP host. No global patch, JSON conversion or application retry. Where a response has a stream it
+ * is read within the byte budget; where it has none, as under React Native, the platform's text is taken.
+ */
+function createArtemisFetchRpcHost(endpoint, options = {}) {
+    const href = rpcEndpoint(endpoint), origin = httpOrigin(href);
     const fetchImpl = options.fetch ?? globalThis.fetch?.bind(globalThis);
     if (typeof fetchImpl !== "function") throw new TypeError("Fetch is unavailable; inject an HTTP host");
     const headers = new Headers(options.headers);
@@ -97,16 +134,31 @@ function createArtemisFetchRpcHost(endpoint, options = {}) {
         if (!Number.isSafeInteger(size) || size < 1 || size > 67_108_864) throw new RangeError("Invalid RPC byte bound");
     }
     const encoder = new TextEncoder();
-    const cancel = stream => { if (stream) void stream.cancel().catch(() => {}); };
+    // A body that is absent or cannot be cancelled is left to the platform.
+    const cancel = stream => { try { void stream.cancel().catch(() => {}); } catch { /* Nothing to release. */ } };
     return Object.freeze({ async request(body, signal) {
         if (signal?.aborted) throw abortReason(signal);
         if (typeof body !== "string" || body.length > maxRequestBytes) throw new ArtemisKitRpcProtocolError("RPC request exceeds byte bound");
         const bytes = encoder.encode(body);
         if (bytes.byteLength > maxRequestBytes) throw new ArtemisKitRpcProtocolError("RPC request exceeds byte bound");
-        const response = await fetchImpl(url.href, { method: "POST", headers: new Headers(headers), body: bytes, signal, redirect: "error", credentials: "omit", cache: "no-store" });
+        const response = await fetchImpl(href, { method: "POST", headers: new Headers(headers), body: bytes, signal, redirect: "error", credentials: "omit", cache: "no-store" });
         if (signal?.aborted) { cancel(response.body); throw abortReason(signal); }
+        // A fetch that follows redirects whatever it is asked, as React Native's does, still says where the
+        // response came from. One from another origin is not used.
+        const arrived = typeof response.url === "string" && response.url !== "" ? httpOrigin(response.url) : origin;
+        if (response.redirected || arrived !== origin) { cancel(response.body); throw new ArtemisKitRpcProtocolError("Expected a non-redirected RPC response"); }
         if (!response.ok) { cancel(response.body); throw new ArtemisRpcHttpError(response.status); }
-        if (!response.body || response.redirected) { cancel(response.body); throw new ArtemisKitRpcProtocolError("Expected a non-redirected streaming RPC response"); }
+        if (typeof response.body?.getReader !== "function") {
+            // No stream: the platform already holds the whole response and decodes it. The budget can only be
+            // applied to what it declared and to what it returns.
+            if (typeof response.text !== "function") throw new ArtemisKitRpcProtocolError("Expected a readable RPC response");
+            if (Number(response.headers?.get?.("content-length")) > maxResponseBytes) throw new ArtemisKitRpcProtocolError("RPC response exceeds byte bound");
+            const text = await response.text();
+            if (signal?.aborted) throw abortReason(signal);
+            if (typeof text !== "string") throw new ArtemisKitRpcProtocolError("Expected a readable RPC response");
+            if (exceedsBytes(text, maxResponseBytes)) throw new ArtemisKitRpcProtocolError("RPC response exceeds byte bound");
+            return text;
+        }
         const reader = response.body.getReader();
         const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
         let total = 0;

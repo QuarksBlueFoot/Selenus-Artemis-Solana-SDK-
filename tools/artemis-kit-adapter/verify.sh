@@ -31,6 +31,7 @@ node --test ${ARTEMIS_TEST_CONCURRENCY:+--test-concurrency="$ARTEMIS_TEST_CONCUR
   tools/artemis-kit-adapter/v1-capability.contract.cjs \
   tools/artemis-kit-adapter/address.contract.cjs \
   tools/artemis-kit-adapter/keys.contract.cjs \
+  tools/artemis-kit-adapter/keys-engine.contract.cjs \
   tools/artemis-kit-adapter/signers.contract.cjs \
   tools/artemis-kit-adapter/legacy.contract.cjs \
   tools/artemis-kit-adapter/kit-transaction.contract.cjs \
@@ -109,11 +110,13 @@ fi
 # Upstream packages are used only in this disposable type-checking fixture. They
 # are named in one command: a later install without saving removes the earlier ones.
 # The program clients are the ones generated from the IDLs the bundled programs are read from.
+# whatwg-fetch and abort-controller are what React Native installs as fetch and AbortController.
 npm install --prefix "$work/adapter" --no-save --package-lock=false --ignore-scripts --no-audit --no-fund \
   @solana/kit@8.6.0 @solana/rpc-spec-types@8.6.0 typescript@5.9.3 @types/node@22.15.3 \
   @solana-program/system@0.16.0 @solana-program/token@0.18.0 @solana-program/compute-budget@0.20.0 \
   @solana-program/memo@0.16.0 @solana-program/address-lookup-table@0.16.0 @solana-program/stake@0.11.0 \
-  @solana-program/record@0.6.0 @solana-program/token-2022@0.20.2
+  @solana-program/record@0.6.0 @solana-program/token-2022@0.20.2 \
+  whatwg-fetch@3.6.20 abort-controller@3.0.0
 # The IDLs are fetched at fixed commits and checked against recorded hashes; the
 # bundled programs must be exactly what the reader makes of them.
 node tools/artemis-kit-adapter/build-solana-programs.cjs --fetch "$work/idl"
