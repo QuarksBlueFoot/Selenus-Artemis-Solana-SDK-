@@ -625,6 +625,7 @@ The package remains private and unpublished. CommonJS and ESM entry points are g
 | `/accounts` | Account reads through a layout: decoded records, single fields fetched as a byte range, and filters written from the layout |
 | `/programs`, `/codama` | Program clients compiled from a definition or a Codama IDL at run time, with no generated code: instructions, parsing, accounts, derived addresses and errors |
 | `/solana-programs` | System, Token, Token-2022, Associated Token, Compute Budget, Memo, Address Lookup Table and Stake, building the same instructions as the generated `@solana-program/*` clients |
+| `/plans` | Instruction plans turned into transactions and run: the same transactions as Kit's planner from a running size instead of a compile per question, with lookup tables, a compute unit budget, bounded concurrency and a plan for what is left after a failure |
 | `/realtime` | Pooled WebSocket subscriptions with heartbeat, explicit gaps and a transport for Kit's subscriptions API |
 
 ```ts
@@ -678,9 +679,27 @@ const parsed = token.parseInstruction(transfer);                    // name, acc
 const account = await token.accounts.token.fetch(rpc, destination);
 ```
 
-Measured on one desktop (Intel Core i9-13900K, Node 26.15.0, one run), compiling a legacy transfer took 1.85 µs against 157.9 µs for Kit 8.6.0, a V0 swap with three lookup tables 9.15 µs against 490.2 µs, and a twelve-instruction V1 batch 23.2 µs against 1178.8 µs, with 2.8 KB, 16 KB and 23 KB of heap allocated per call against 185 KB, 537 KB and 1.4 MB. Decoding a 165-byte token account took 1.86 µs against 25.1 µs for the equivalent Kit codec composition, or 0.65 µs against 4.37 µs with raw keys and no Base58 on either side. Finding an associated token address took 30.6 µs against 216 µs, and compiling and signing a transfer message 62.9 µs against 141 µs; one signature (60.5 µs against 39.2 µs) and one verification (202 µs against 90.3 µs) are slower than Kit's native WebCrypto path. With no socket on either side, a `getMultipleAccounts` call for 100 accounts took 167 µs against 718 µs through Kit's RPC API and a parsed `getProgramAccounts` of 1,000 accounts 3.4 ms against 14.5 ms. Reading a Token `transferChecked` instruction back took 0.55 µs against 1.80 µs for the generated client, and identifying and reading 27 Token instructions 14.0 µs against 268 µs. JSON parsing was 3.5 to 7.5 times faster, Base58 3.9 to 38 times, and subscription delivery 1.9 to 4.2 times in the same environment. These are desktop Node figures with wide run-to-run variation on Kit's side, not phone or React Native results. Scope, method and raw samples are in [the benchmark notes](docs/PERFORMANCE_BENCHMARKS.md#recorded-javascript-results-against-solana-kit-860).
+```ts
+import { artemisParallelPlan, planArtemisTransactions, createArtemisTransactionPlanExecutor,
+    remainingArtemisTransactionPlan, ArtemisPlanError } from '@selenus/artemis-core/plans';
 
-Its keys are JavaScript without a constant-time guarantee or an independent audit, so user funds belong behind a wallet or Seed Vault. Its program clients do not read Token-2022's mint and token account types, and it is not published. The full list of what is and is not covered is in [the adapter guide](tools/artemis-kit-adapter/README.md) and [the parity matrix](docs/PARITY_MATRIX.md#kit-transaction-object-mapping).
+// A thousand transfers in any order: the transactions Kit's planner returns, without a promise.
+const plan = planArtemisTransactions(artemisParallelPlan(transfers), {
+    createTransactionMessage: () => ({ version: 0, feePayer: payer, instructions: [] })
+});
+const execute = createArtemisTransactionPlanExecutor({ maxConcurrency: 4, executeTransactionMessage: signSendAndConfirm });
+try {
+    await execute(plan);
+} catch (error) {
+    if (!(error instanceof ArtemisPlanError) || error.reason !== 'failed') throw error;
+    const rest = remainingArtemisTransactionPlan(error.result);     // what failed or never started
+    if (rest) await execute(rest);
+}
+```
+
+Measured on one desktop (Intel Core i9-13900K, Node 26.15.0, one run), compiling a legacy transfer took 1.85 µs against 157.9 µs for Kit 8.6.0, a V0 swap with three lookup tables 9.15 µs against 490.2 µs, and a twelve-instruction V1 batch 23.2 µs against 1178.8 µs, with 2.8 KB, 16 KB and 23 KB of heap allocated per call against 185 KB, 537 KB and 1.4 MB. Decoding a 165-byte token account took 1.86 µs against 25.1 µs for the equivalent Kit codec composition, or 0.65 µs against 4.37 µs with raw keys and no Base58 on either side. Finding an associated token address took 30.6 µs against 216 µs, and compiling and signing a transfer message 62.9 µs against 141 µs; one signature (60.5 µs against 39.2 µs) and one verification (202 µs against 90.3 µs) are slower than Kit's native WebCrypto path. With no socket on either side, a `getMultipleAccounts` call for 100 accounts took 167 µs against 718 µs through Kit's RPC API and a parsed `getProgramAccounts` of 1,000 accounts 3.4 ms against 14.5 ms. Reading a Token `transferChecked` instruction back took 0.55 µs against 1.80 µs for the generated client, and identifying and reading 27 Token instructions 14.0 µs against 268 µs. Planning 1,000 unordered token transfers into 63 transactions took 1.12 ms against 15.9 s for Kit's planner, with the same plan from both. JSON parsing was 3.5 to 7.5 times faster, Base58 3.9 to 38 times, and subscription delivery 1.9 to 4.2 times in the same environment. These are desktop Node figures with wide run-to-run variation on Kit's side, not phone or React Native results. Scope, method and raw samples are in [the benchmark notes](docs/PERFORMANCE_BENCHMARKS.md#recorded-javascript-results-against-solana-kit-860).
+
+Its keys are JavaScript without a constant-time guarantee or an independent audit, so user funds belong behind a wallet or Seed Vault. The plan executor is given the function that signs, sends and confirms, and there is no confirmation helper yet. It is not published. The full list of what is and is not covered is in [the adapter guide](tools/artemis-kit-adapter/README.md) and [the parity matrix](docs/PARITY_MATRIX.md#kit-transaction-object-mapping).
 
 ### Solana Kit on React Native (development)
 

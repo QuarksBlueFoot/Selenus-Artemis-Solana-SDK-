@@ -22,7 +22,9 @@
     "programs-core.js": "de797f3427b36a2cc775c92d4ec4f3339abcdf22",
     "codama-core.js": "0161679a81af839b387ed0f289a0029af1046ad1",
     "solana-programs-core.js": "32097e0144dc6f5f255c418eb309dcc19f0e3c24",
-    "bench-programs.cjs": "0a184dd2af8a027576c06248fd14b8b4c9757c24"
+    "bench-programs.cjs": "0a184dd2af8a027576c06248fd14b8b4c9757c24",
+    "plans-core.js": "6d86ab7a14af11450f6bedf8d9acf289fff6c5b3",
+    "bench-plans.cjs": "c3ff861536266f9bca063d648c734b1744fba3a0"
   },
   "cpu": "13th Gen Intel(R) Core(TM) i9-13900K",
   "platform": "win32",
@@ -36,7 +38,8 @@
     "The layout runs were taken later on the same machine, with memory free, against Kit 8.6.0 installed from the registry into a separate directory. Kit's rows are the codec compositions written in bench-layout.cjs, not a generated program client.",
     "The key runs were taken later on the same machine with nothing else running, against Kit 8.6.0 installed from the registry into a separate directory. Kit's rows call the platform's native Ed25519 through WebCrypto, awaited one at a time.",
     "The RPC API runs were taken later on the same machine with nothing else running. A host answers prepared text, so no socket is involved; Kit's rows are createSolanaRpcFromTransport over a transport using Kit's own bigint writer and parser. binary-core.js gained encodeField and getConstants after the layout runs; the code those runs timed is unchanged.",
-    "The program client runs were taken later on the same machine with nothing else running, against @solana-program/system 0.16.0, token 0.18.0 and token-2022 0.20.2 on Kit 8.6.0. The Token-2022 client on the Artemis side is read from the published IDL at run time. Sizes are characters of unminified source for the program layer only. Samples for the two build rows sit at two levels about a factor of two apart on both sides; a repeat of the Node 26 run pinned to one core gave medians of 1.06 / 1.73 and 1.02 / 1.83 microseconds for them."
+    "The program client runs were taken later on the same machine with nothing else running, against @solana-program/system 0.16.0, token 0.18.0 and token-2022 0.20.2 on Kit 8.6.0. The Token-2022 client on the Artemis side is read from the published IDL at run time. Sizes are characters of unminified source for the program layer only. Samples for the two build rows sit at two levels about a factor of two apart on both sides; a repeat of the Node 26 run pinned to one core gave medians of 1.06 / 1.73 and 1.02 / 1.83 microseconds for them.",
+    "The plan runs were taken later on the same machine with other programs running, against the planner of Kit 8.6.0, and the two transaction plans were deeply equal before timing. They used kit-transaction-core.js at blob 2b9662e50bf169db9c66956a00c1e5abd737b07b, which adds the running size to the source the transaction runs timed; the code those runs timed is unchanged. Kit's slowest rows are one plan per sample."
   ],
   "runs": [
     {
@@ -1547,6 +1550,162 @@
           {
             "what": "six generated modules together",
             "characters": 324885
+          }
+        ]
+      },
+      "plans": {
+        "unit": "milliseconds per plan",
+        "rounds": 9,
+        "results": [
+          {
+            "workload": "sequence of 200 transfers",
+            "description": "legacy messages, each transfer to its own destination",
+            "transactions": 13,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.1246,
+                "iterations": 200,
+                "samples": [0.1842, 0.1246, 0.1579, 0.1291, 0.1322, 0.1138, 0.1132, 0.1184, 0.0727]
+              },
+              {
+                "name": "artemis, no promise",
+                "median": 0.1166,
+                "iterations": 200,
+                "samples": [0.1189, 0.1146, 0.1255, 0.1166, 0.125, 0.1269, 0.0809, 0.0735, 0.0844]
+              },
+              {
+                "name": "kit",
+                "median": 109.6055,
+                "iterations": 1,
+                "samples": [118.303, 119.5225, 109.6055, 114.1136, 97.6024, 109.8168, 94.9633, 67.5489, 74.0463]
+              }
+            ]
+          },
+          {
+            "workload": "1,000 transfers in any order",
+            "description": "legacy messages, each transfer to its own destination",
+            "transactions": 63,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1.1733,
+                "iterations": 143,
+                "samples": [1.3698, 1.1519, 1.3203, 1.0455, 1.1699, 1.2061, 1.1733, 1.0679, 1.3339]
+              },
+              {
+                "name": "artemis, no promise",
+                "median": 1.2145,
+                "iterations": 150,
+                "samples": [1.1998, 1.0481, 1.2145, 1.0498, 1.1655, 1.2236, 1.3321, 1.2449, 1.2224]
+              },
+              {
+                "name": "kit",
+                "median": 22063.2935,
+                "iterations": 1,
+                "samples": [22337.5699, 22322.6556, 22324.1912, 21423.1924, 21902.4091, 22156.2356, 22063.2935, 21190.726, 21541.6508]
+              }
+            ]
+          },
+          {
+            "workload": "1,000 transfers in any order, version 1",
+            "description": "4,096-byte messages",
+            "transactions": 17,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 2.9026,
+                "iterations": 80,
+                "samples": [2.7244, 3.15, 3.162, 2.648, 2.9026, 2.9241, 2.7571, 2.7805, 3.3514]
+              },
+              {
+                "name": "artemis, no promise",
+                "median": 2.6311,
+                "iterations": 79,
+                "samples": [2.7486, 2.9303, 2.5063, 2.3748, 2.6213, 2.4012, 2.7318, 2.6311, 2.6901]
+              },
+              {
+                "name": "kit",
+                "median": 1748.2187,
+                "iterations": 1,
+                "samples": [1764.4337, 1748.2187, 1631.9984, 1888.1747, 1698.8528, 1571.8802, 1690.8534, 1755.7547, 1787.3318]
+              }
+            ]
+          },
+          {
+            "workload": "200 account creations in any order",
+            "description": "each a create and an initialize that must share a transaction",
+            "transactions": 40,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.3069,
+                "iterations": 200,
+                "samples": [0.4677, 0.2815, 0.2511, 0.2903, 0.3, 0.3235, 0.3401, 0.3089, 0.3069]
+              },
+              {
+                "name": "artemis, no promise",
+                "median": 0.38,
+                "iterations": 200,
+                "samples": [0.3881, 0.4285, 0.2627, 0.3397, 0.38, 0.3093, 0.3982, 0.3273, 0.449]
+              },
+              {
+                "name": "kit",
+                "median": 2593.8776,
+                "iterations": 1,
+                "samples": [2540.0917, 2647.5036, 2813.934, 2497.7029, 2581.3891, 2596.6547, 2891.907, 2571.5495, 2593.8776]
+              }
+            ]
+          },
+          {
+            "workload": "100,000 bytes written through a packer",
+            "description": "one write instruction per transaction, filled to the byte",
+            "transactions": 99,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.1899,
+                "iterations": 200,
+                "samples": [0.1899, 0.2716, 0.2754, 0.1595, 0.2508, 0.1996, 0.1627, 0.1837, 0.1509]
+              },
+              {
+                "name": "artemis, no promise",
+                "median": 0.2973,
+                "iterations": 200,
+                "samples": [0.1338, 0.312, 0.2783, 0.3005, 0.2973, 0.3455, 0.1549, 0.2649, 0.3341]
+              },
+              {
+                "name": "kit",
+                "median": 21.3704,
+                "iterations": 9,
+                "samples": [21.3704, 23.7416, 25.682, 23.2583, 22.0241, 19.8538, 21.0164, 18.89, 20.9036]
+              }
+            ]
+          },
+          {
+            "workload": "sequence of 200 transfers, update hook set",
+            "description": "the hook returns its message unchanged",
+            "transactions": 13,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.5462,
+                "iterations": 200,
+                "samples": [0.5455, 0.592, 0.3976, 0.5643, 0.5462, 0.5811, 0.5648, 0.4617, 0.4186]
+              },
+              {
+                "name": "artemis, no promise",
+                "median": 0.477,
+                "iterations": 166,
+                "samples": [0.4195, 0.5205, 0.5318, 0.463, 0.477, 0.4391, 0.5854, 0.4583, 0.5326]
+              },
+              {
+                "name": "kit",
+                "median": 91.0452,
+                "iterations": 2,
+                "samples": [107.9117, 84.81, 95.5516, 91.0452, 99.0943, 94.8326, 85.8587, 80.8175, 88.9009]
+              }
+            ]
           }
         ]
       }
@@ -3113,6 +3272,162 @@
           {
             "what": "six generated modules together",
             "characters": 324885
+          }
+        ]
+      },
+      "plans": {
+        "unit": "milliseconds per plan",
+        "rounds": 9,
+        "results": [
+          {
+            "workload": "sequence of 200 transfers",
+            "description": "legacy messages, each transfer to its own destination",
+            "transactions": 13,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.0861,
+                "iterations": 200,
+                "samples": [0.0976, 0.1187, 0.102, 0.0861, 0.0615, 0.0861, 0.0792, 0.0559, 0.058]
+              },
+              {
+                "name": "artemis, no promise",
+                "median": 0.0769,
+                "iterations": 200,
+                "samples": [0.0658, 0.069, 0.0769, 0.079, 0.0758, 0.092, 0.0998, 0.0779, 0.0607]
+              },
+              {
+                "name": "kit",
+                "median": 53.1327,
+                "iterations": 2,
+                "samples": [52.7807, 53.1327, 51.8166, 48.8316, 70.0447, 62.18, 54.5729, 60.2647, 51.2116]
+              }
+            ]
+          },
+          {
+            "workload": "1,000 transfers in any order",
+            "description": "legacy messages, each transfer to its own destination",
+            "transactions": 63,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 1.1217,
+                "iterations": 96,
+                "samples": [0.9361, 1.2063, 0.9415, 1.1779, 1.0192, 1.3372, 1.1654, 1.1217, 1.0319]
+              },
+              {
+                "name": "artemis, no promise",
+                "median": 1.2637,
+                "iterations": 174,
+                "samples": [0.8281, 1.3194, 1.0638, 1.2752, 1.0848, 1.3113, 1.3433, 1.2637, 0.8444]
+              },
+              {
+                "name": "kit",
+                "median": 15857.9587,
+                "iterations": 1,
+                "samples": [15336.259, 15857.9587, 15835.796, 15234.0513, 16734.7164, 17743.2727, 16817.4451, 17343.3931, 15447.6432]
+              }
+            ]
+          },
+          {
+            "workload": "1,000 transfers in any order, version 1",
+            "description": "4,096-byte messages",
+            "transactions": 17,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 2.1364,
+                "iterations": 66,
+                "samples": [2.1126, 1.9933, 2.4563, 2.1437, 1.848, 2.4131, 2.2531, 1.9689, 2.1364]
+              },
+              {
+                "name": "artemis, no promise",
+                "median": 2.2313,
+                "iterations": 95,
+                "samples": [1.7549, 2.5255, 1.892, 2.4492, 2.3644, 1.9108, 2.2313, 2.3671, 2.0427]
+              },
+              {
+                "name": "kit",
+                "median": 1346.0536,
+                "iterations": 1,
+                "samples": [1349.6559, 1413.5862, 1346.0536, 1445.9638, 1359.0785, 1180.961, 1265.5483, 1319.4017, 1255.0545]
+              }
+            ]
+          },
+          {
+            "workload": "200 account creations in any order",
+            "description": "each a create and an initialize that must share a transaction",
+            "transactions": 40,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.3139,
+                "iterations": 200,
+                "samples": [0.3144, 0.2944, 0.3802, 0.2247, 0.2315, 0.3677, 0.2672, 0.3139, 0.3796]
+              },
+              {
+                "name": "artemis, no promise",
+                "median": 0.2757,
+                "iterations": 200,
+                "samples": [0.282, 0.2697, 0.2575, 0.2351, 0.26, 0.2757, 0.3754, 0.3977, 0.3428]
+              },
+              {
+                "name": "kit",
+                "median": 1938.9582,
+                "iterations": 1,
+                "samples": [1956.2675, 1715.9387, 1938.9582, 1828.1367, 1812.7365, 1790.8304, 1984.5626, 2110.3671, 1978.2928]
+              }
+            ]
+          },
+          {
+            "workload": "100,000 bytes written through a packer",
+            "description": "one write instruction per transaction, filled to the byte",
+            "transactions": 99,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.1677,
+                "iterations": 200,
+                "samples": [0.1507, 0.1855, 0.1935, 0.1035, 0.1826, 0.1096, 0.1565, 0.1677, 0.1726]
+              },
+              {
+                "name": "artemis, no promise",
+                "median": 0.1642,
+                "iterations": 200,
+                "samples": [0.1051, 0.1325, 0.1259, 0.2039, 0.1642, 0.1216, 0.1889, 0.167, 0.2036]
+              },
+              {
+                "name": "kit",
+                "median": 14.0039,
+                "iterations": 8,
+                "samples": [16.806, 17.3003, 11.4504, 15.3076, 13.9651, 12.3016, 19.5814, 14.0039, 12.8373]
+              }
+            ]
+          },
+          {
+            "workload": "sequence of 200 transfers, update hook set",
+            "description": "the hook returns its message unchanged",
+            "transactions": 13,
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.3799,
+                "iterations": 200,
+                "samples": [0.4054, 0.4629, 0.4711, 0.3644, 0.3799, 0.3746, 0.4155, 0.3717, 0.3451]
+              },
+              {
+                "name": "artemis, no promise",
+                "median": 0.3688,
+                "iterations": 200,
+                "samples": [0.3452, 0.4318, 0.5047, 0.302, 0.3393, 0.3631, 0.3807, 0.3688, 0.5491]
+              },
+              {
+                "name": "kit",
+                "median": 67.8899,
+                "iterations": 2,
+                "samples": [67.8899, 71.2422, 69.5078, 75.7204, 60.289, 62.0537, 53.9661, 65.6475, 73.3]
+              }
+            ]
           }
         ]
       }

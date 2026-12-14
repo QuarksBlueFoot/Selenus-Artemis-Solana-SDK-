@@ -11,7 +11,7 @@ This private development package is the upstream-neutral boundary. It has no dec
 | /address | Canonical 32-byte Base58 address/lifetime codec |
 | /keys | SHA-256, SHA-512, Ed25519 key pairs, signing and the validator's strict verification, program-derived addresses and Base58 signature text, all synchronous, with no WebCrypto and no bigint arithmetic |
 | /legacy | Prepared legacy/V0 wire compiler, lookup-table selection by wire cost and indexed packet inspection |
-| /transaction | Kit-shaped transaction objects: compile, measure, encode, decode, decompile and compress by wire cost, with results identical to Kit 8.6.0 and no Kit import |
+| /transaction | Kit-shaped transaction objects: compile, measure, encode, decode, decompile and compress by wire cost, with results identical to Kit 8.6.0 and no Kit import, and a running size for a message that grows an instruction at a time |
 | /signers | Kit-shaped key pair and no-op signers, synchronous signing of compiled transactions, signing of a transaction message by the signers it carries, and verification of every signature against the message bytes |
 | /v1 | Prepared V1 wire compiler, strict resource migration, indexed inspection and feature-evidence policy |
 | /json | Lossless, bounded JSON codec |
@@ -21,6 +21,7 @@ This private development package is the upstream-neutral boundary. It has no dec
 | /programs | Program clients compiled from a definition held as data: instruction builders with account and argument defaults, identification and parsing by discriminator table, account types with reads and node-side selection, synchronous derived addresses, and program errors found in a failed transaction |
 | /codama | Reads a Codama IDL into a program definition at run time, refusing by path what it cannot express |
 | /solana-programs | System, Token, Token-2022, Associated Token, Compute Budget, Memo, Address Lookup Table and Stake as definitions written from their published IDLs at pinned commits, each compiled on first use |
+| /plans | Instruction plans turned into transactions and run: Kit's plan and result objects, the same transactions as Kit's planner from a running size instead of a compile per question, planning without a promise, lookup tables and a compute unit budget while planning, and an executor with a concurrency bound, atomic groups and a plan for what is left after a failure |
 | /realtime | Lossless subscription sessions, on-demand WebSocket pooling, heartbeat probes, a finalized account watch that resynchronizes after a gap, bounded consumer leases, explicit gap errors and a structural Kit subscriptions transport |
 
 Use individual subpaths to avoid loading unrelated components. Both CommonJS and ESM have matching declarations. The root exports the same primitives. The optional Kit adapter retains its own signer type peer; this core never imports it.

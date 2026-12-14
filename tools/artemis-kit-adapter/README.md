@@ -254,6 +254,7 @@ The /transaction entry point takes the transaction message objects a Kit applica
 | decodeArtemisKitTransaction | getTransactionDecoder().decode | Transaction object; an all-zero signature reads as null |
 | decompileArtemisKitTransactionMessage | getCompiledTransactionMessageDecoder().decode, then decompileTransactionMessage | The message object Kit rebuilds from message bytes |
 | compressArtemisKitTransactionMessage | compressTransactionMessageUsingAddressLookupTables | A version 0 message that references the tables which make it smallest |
+| createArtemisKitTransactionMeter | getTransactionMessageSize after each appended instruction | The running size of a message as it grows, with an instruction that would pass a limit left out |
 
 ```ts
 import { type Transaction } from '@solana/kit';
@@ -272,6 +273,20 @@ const wire = encodeArtemisKitTransaction(signedTransaction);
 Legacy, version 0 and version 1 messages are supported. The compiler reads the message once and keys accounts by their address text, so a repeated account costs one map probe. It applies Kit's role-merging rules, sorts each role group with Kit's address collation implemented directly on the Base58 alphabet (no Intl.Collator), and decodes each distinct address once. The type parameter names the transaction type the caller wants back. The default is a structural type, which keeps the core package free of Kit's declarations.
 
 measureArtemisKitTransaction answers how large a message is and how many signatures it needs without sorting, decoding Base58 or allocating the message, so a packer can try many candidates cheaply. It does not validate address text; the compiler does.
+
+createArtemisKitTransactionMeter keeps that answer current while a message grows. `append(instruction, byteLimit, instructionLimit)` adds an instruction and returns true, or leaves the meter exactly as it was and returns false with `refusal` set to `bytes`, `instructions`, `accounts`, `signers` or `instruction-accounts`. `appendAll` records a group whole or not at all, and `sizeWith` returns the size a group would lead to without recording it. Each call costs the accounts of the instructions it is given, not the message so far, and the sizes are those of measureArtemisKitTransaction for the same instructions. An instruction no message could hold with what is already there is a RangeError, as it is for the compiler. The [transaction planner](#transaction-plans) is built on it.
+
+```ts
+import { createArtemisKitTransactionMeter } from '@selenus/artemis-core/transaction';
+
+const meter = createArtemisKitTransactionMeter({ version: 0, feePayer: payer, instructions: [] });
+const batch = [];
+for (const instruction of transfers) {
+    if (!meter.append(instruction, 1232)) break;      // meter.refusal says which limit
+    batch.push(instruction);
+}
+// 21 System transfers to distinct recipients: meter.transactionBytes === 1197
+```
 
 compressArtemisKitTransactionMessage differs from Kit on purpose. Kit moves every eligible account into the first table that contains it. Artemis counts wire bytes: a table costs 34 bytes and each account it loads saves 31, so a table that would load a single account is left out, and overlapping tables are chosen by the selector described under /legacy. Tables the message already references are reused at no extra cost. The fee payer, signers, invoked programs and accounts already loaded from a table are never moved. When nothing gets smaller the same message object is returned. The result compiles with either compiler.
 
@@ -606,7 +621,7 @@ The Kit adapter exposes the same client at `@selenus/artemis-kit-adapter/solana-
 - An option reads as the value or `null`, and an enum as its name. Kit's `{ __option }` objects and an enum's position are accepted as input. Tagged unions use Kit's `{ __kind }` form in both directions.
 - Deriving an address does not return a promise, because /keys hashes synchronously.
 - Failures are `ArtemisProgramError` with a `reason`. Kit's error codes are not mapped.
-- The plugin clients that the generated packages also export, which attach plan and send functions to each instruction, have no counterpart here. An instruction built here goes into a message, and the message is signed and sent as any other.
+- The plugin clients that the generated packages also export, which attach plan and send functions to each instruction, have no counterpart here. An instruction built here goes into a message or an [instruction plan](#transaction-plans), and the message is signed and sent as any other.
 
 The contract tests build, parse and identify each of the 173 bundled instructions on 60 inputs against the installed generated clients. They compare 10,380 instructions, 1,800 account records, 100 derived addresses and 67 error messages. The pinned IDLs must reproduce the bundled definitions. Clients loaded from the Record and Token-2022 IDLs repeat the comparison for another 6,300 instructions and 800 accounts. Both Token-2022 paths check all 28 extension payloads, including individual reads and allocation sizes.
 
@@ -634,6 +649,143 @@ Building one of the two instructions without a derived address took the generate
 
 With Token-2022 included, the eight definitions take 99,748 source characters. The engine takes 48,274 and the optional IDL reader takes 27,772. The seven generated packages covering these programs total 431,389 characters. These are characters of unminified source, not bundle sizes, and they count only the program layer: both sides also need what they build on, the layout, key and account modules here and Kit there. A bundler can drop generated functions an application never calls, and cannot drop parts of a definition, so an application that uses two functions of one program may ship less with the generated client. One machine, one run per Node version, no Hermes or device measurement; [raw samples](bench-kit-results.json).
 
+## Transaction plans
+
+The /plans entry point turns a set of instructions into the transactions that carry them, and runs those transactions. It covers the planner and executor of Kit's `@solana/instruction-plans` without Kit. Instruction plans, transaction plans and plan results are Kit's plain objects, so a tree built by either side is read by both: Kit's planner takes a plan built here, this planner takes Kit's plans and message packers, and each executor runs the other's transaction plans.
+
+| Kit 8.6.0 | Artemis |
+| --- | --- |
+| `sequentialInstructionPlan`, `parallelInstructionPlan` | `artemisSequentialPlan`, `artemisParallelPlan` |
+| `nonDivisibleSequentialInstructionPlan` | `artemisAtomicPlan` |
+| `parseInstructionPlanInput` | `artemisInstructionPlan` |
+| `getMessagePackerInstructionPlanFromInstructions`, `getLinearMessagePackerInstructionPlan`, `getReallocMessagePackerInstructionPlan` | `artemisInstructionsPackerPlan`, `artemisLinearPackerPlan`, `artemisReallocPackerPlan` |
+| `createTransactionPlanner` | `createArtemisTransactionPlanner`, and `planArtemisTransactions` without a promise |
+| `createTransactionPlanExecutor` | `createArtemisTransactionPlanExecutor` |
+| `flattenInstructionPlan`, `flattenTransactionPlan`, `flattenTransactionPlanResult` | `flattenArtemisPlan` |
+| `summarizeTransactionPlanResult` | `summarizeArtemisPlanResult` |
+| none | `remainingArtemisTransactionPlan` |
+| `getTransactionMessageSize` after each change | `createArtemisKitTransactionMeter` in /transaction |
+
+```ts
+import { artemisSystemProgram } from '@selenus/artemis-core/solana-programs';
+import { artemisParallelPlan, planArtemisTransactions, createArtemisTransactionPlanExecutor,
+    remainingArtemisTransactionPlan, ArtemisPlanError } from '@selenus/artemis-core/plans';
+import { signArtemisKitTransactionMessage, getArtemisKitTransactionSignature } from '@selenus/artemis-core/signers';
+import { encodeArtemisKitTransaction } from '@selenus/artemis-core/transaction';
+import { createArtemisTextCodec } from '@selenus/artemis-core/text';
+
+const system = artemisSystemProgram();
+const transfers = recipients.map(destination => system.instructions.transferSol({ source: payer, destination, amount: 1_000_000 }));
+
+// Fifty transfers in no particular order: four messages, 16 instructions at most in each.
+const plan = planArtemisTransactions(artemisParallelPlan(transfers), {
+    createTransactionMessage: () => ({ version: 0, feePayer: payer, instructions: [] })
+});
+
+const base64 = createArtemisTextCodec('base64');
+const execute = createArtemisTransactionPlanExecutor({
+    maxConcurrency: 4,
+    async executeTransactionMessage(context, message) {
+        const { value: lifetimeConstraint } = await rpc.getLatestBlockhash().send();
+        const transaction = await signArtemisKitTransactionMessage({ ...message, lifetimeConstraint });
+        context.signature = getArtemisKitTransactionSignature(transaction);   // kept even if the next line throws
+        await rpc.sendTransaction(base64.decode(encodeArtemisKitTransaction(transaction)), { encoding: 'base64' }).send();
+        await confirmed(context.signature);                                   // your application's confirmation
+        return { signature: context.signature };
+    }
+});
+
+try {
+    await execute(plan);
+} catch (error) {
+    if (!(error instanceof ArtemisPlanError) || error.reason !== 'failed') throw error;
+    const rest = remainingArtemisTransactionPlan(error.result);   // what failed or never started, grouped as planned
+    if (rest) await execute(rest);
+}
+```
+
+Plans nest, and the planner takes options Kit's does not:
+
+```ts
+// In order, in any order, and all or nothing.
+const work = artemisSequentialPlan([createMint, artemisParallelPlan(mintToEach), artemisAtomicPlan([revoke, close])]);
+
+planArtemisTransactions(work, {
+    createTransactionMessage: () => ({ version: 0, feePayer: payer, instructions: [computeUnitLimit] }),
+    maxInstructionsPerTransaction: 64,                              // 16 unless set, as in Kit
+    addressesByLookupTableAddress,                                  // the map Kit's compressor takes
+    computeUnits: { estimate: instruction => 3_000, limit: 200_000 }
+});
+
+// A long write, each transaction filled to the byte.
+artemisLinearPackerPlan({ totalLength: bytes.length, getInstruction: (offset, length) => write(offset, bytes.subarray(offset, offset + length)) });
+```
+
+`payer` is a signer, as in the program client examples. The planner starts every transaction from the message `createTransactionMessage` returns, so anything each transaction needs, such as a compute unit limit, goes there. The lifetime is set when a message is executed, not when it is planned.
+
+A sequence keeps its order and fills each transaction until the next instruction does not fit. Unordered instructions go to the first open transaction with room. A group made with `artemisAtomicPlan`, and any sequence inside an unordered plan, goes into one transaction whole when one has room for all of it. A group that no single transaction can hold spans several, and for an atomic group those are marked as having to land together. A packer plan fills whatever room is left, a call at a time: `artemisLinearPackerPlan` writes a long payload to the last byte of each transaction, and `artemisInstructionsPackerPlan` places a list.
+
+### What the planner does that Kit's does not
+
+- **It measures what it adds.** Kit's planner compiles the whole message every time it asks whether an instruction fits: it sorts the accounts, decodes every address from Base58 and encodes the result, for each open transaction an unordered instruction is offered to. This planner keeps a running size for each open transaction, so the question costs the accounts of the one instruction. The transactions that come out are the same; the [benchmark](#plan-benchmark-against-kit) shows what the difference is worth. The running size is available by itself as `createArtemisKitTransactionMeter`.
+- **It plans without a promise.** `planArtemisTransactions` returns the plan directly when the configuration's functions return directly. `createArtemisTransactionPlanner` has Kit's calling shape and waits only for a value that is a promise.
+- **Lookup tables.** With `addressesByLookupTableAddress`, a version 0 transaction that is full as written is refilled with its accounts moved into the tables, chosen by wire cost as `compressArtemisKitTransactionMessage` chooses them, and every planned message comes back compressed. With up to 64 instructions allowed, the fifty transfers of the first example and a compute unit limit fit one 1,142-byte transaction when the recipients are in a table, and take three transactions without one.
+- **Compute units.** With `computeUnits: { estimate, limit }` each transaction's estimated total stays within the limit, 1,400,000 unless set. Kit's planner counts bytes and instructions only.
+- **The account limit in version 1 messages.** A 4,096-byte message reaches 64 accounts before it reaches its byte limit. Kit's instruction-list packer stops for the byte limit and throws for the account limit, so a plan that uses it fails with `TOO_MANY_ACCOUNT_ADDRESSES`. `artemisInstructionsPackerPlan` stops for both.
+
+`onTransactionMessageUpdated` is honored as Kit honors it. A hook can return any message, so with one set the planner measures the whole message after each change instead of only what was added.
+
+### What the executor does that Kit's does not
+
+- `maxConcurrency` bounds how many transactions are in flight. Kit's executor starts every transaction of an unordered plan at once.
+- `executeTransactionMessagesAtomically(contexts, messages, config)` receives a group that must land together, for a bundle sender. Kit's executor refuses any plan that holds such a group. Without the function this one refuses it too, before anything runs.
+- `remainingArtemisTransactionPlan(result)` is the plan of what failed or never started, in its original order and grouping, so a second call finishes the work without repeating what landed. It reads Kit's results as well.
+
+### Differences from Kit
+
+- Failures are `ArtemisPlanError` with a `reason`: `empty`, `does-not-fit` (with the limit, and the bytes required and free), `max-instructions`, `invalid-max-instructions`, `invalid-plan`, `packer-complete`, `asynchronous`, `atomic-unsupported`, and `failed` for an execution, which carries `result`, `cause` and `abortReason`. Kit's error codes are not thrown. The seven Kit codes that mean "start the next transaction" are understood when a Kit packer or hook throws them, and a packer or hook written for this planner throws an `ArtemisPlanError` with the reason `rejected`.
+- An instruction that cannot share a message with what a transaction already holds, such as one that invokes an account an earlier instruction writes to, makes Kit's planner fail. Here it is a `RangeError` with the same meaning, except when that transaction has no room for the instruction's bytes either: then it is refused for size first and starts the next transaction.
+- A plan Kit refuses for size is refused here for the instruction count when both are exceeded.
+- The helpers that test, find and transform plan trees (`isSingleTransactionPlan`, `findInstructionPlan`, `transformTransactionPlanResult` and the rest), `appendTransactionMessageInstructionPlan`, `createTransactionPlanExecutorWithConcurrentLeaves`, `passthroughFailedTransactionPlanExecution` and the error builders have no counterpart. Kit's own work on the objects this entry point returns.
+- Nothing here signs, sends or confirms: the executor is given the function that does. /signers and /rpc-api supply signing and sending; there is no confirmation helper in Artemis Core yet.
+
+### Evidence
+
+plans.contract.cjs runs without Kit. It holds the running size to a measure of the whole message as instructions are added, refused and rejected, and checks the shape of every plan, how a sequence, an unordered set, an atomic group and each packer fill transactions, the lookup-table and compute-unit options, the update hook, each refusal, and the executor's order, concurrency bound, failure, cancellation and atomic groups.
+
+Against the installed Kit 8.6.0 the contract script requires:
+
+- **The same sizes.** Over 150 messages grown an instruction at a time (legacy, version 0 with accounts loaded from tables, and version 1), the running size after each accepted instruction is the size `getTransactionMessageSize` returns, the decision at the size limit is the same, and an instruction Kit cannot compile is refused or rejected.
+- **The same plans.** For 450 seeded plan trees of nested sequences, unordered sets, atomic groups and packers, with and without an update hook, with message creation that does and does not return a promise, and with instruction limits from 1 to 64, the transaction plan is deeply equal to the one Kit's planner returns, and equal again when planned without a promise. A tree refused here must be refused by Kit. In the recorded run 417 trees gave identical plans holding 613 transactions, 312 of them planned without a promise as well, both sides refused 32, and one met the account limit described above.
+- **The account limit.** Thirty instructions of five accounts each in a version 1 message: Kit's planner rejects the packer plan, this one returns transactions of 12, 12 and 6 instructions, and they are the transactions Kit plans when it is given the same instructions one at a time.
+- **Each side reads the other.** The plan objects are deeply equal whichever side builds them. Each planner takes the other's plan. The two executors start and finish the transactions of a plan in the same order and return equal results, for a run that succeeds and for a failure at the first, a middle and the last transaction, and Kit's executor runs to the end the plan `remainingArtemisTransactionPlan` makes from Kit's own failure.
+- **The error codes.** Of ten Kit codes a packer might throw, the seven that open the next transaction here are the seven `isMessagePackerErrorThatRequiresNewCandidate` accepts, and the other three are rethrown.
+
+Two longer comparisons were run outside the gate. In 2,000 trees from another seed, 1,714 plans holding 9,837 transactions were identical, both sides refused 274, and the remaining 12 were the account limit in version 1 messages. In 6,000 rounds of growing messages, 128,568 accepted instructions gave the size a measure of the whole message gives, 275,929 were refused for the same limit, and 15,503 were rejected with the same message. In 4,756 further cases the running size refused an instruction for its bytes where measuring the whole message would have rejected it as invalid, which is the second difference listed above.
+
+A seeded-fault check changed the planner, the executor and the running size in 156 places. The tests failed for 155 of them, 125 in the repository's own tests and 30 only against Kit. The one left cannot change a result: it tries to place a top-level group in the transactions already open, and at the top level none are. A first run missed 13 of 157. Assertions were added for eleven, and the code around one of the two that could not change a result was simplified away.
+
+With `ARTEMIS_DEVNET_LIVE=1`, a devnet node (December 13, 2026) simulated every transaction of a plan: a memo and then 70 transfers in any order, each transaction starting from a compute unit limit, planned at up to 64 instructions into four version 0 transactions of 1,188, 1,188, 1,188 and 747 bytes and run two at a time by the executor. Signature checking was off for the simulations; nothing was signed or sent.
+
+The lookup-table and compute-unit options have no counterpart in Kit's planner, so they are held to their own rules and not to a second implementation: every planned message is within the limits, compiles, and reads back to the instructions and accounts it was given. Generated trees are not application traffic.
+
+### Plan benchmark against Kit
+
+bench-plans.cjs gives both planners the same instruction plan and the same message factory, and asserts that the two transaction plans are deeply equal before any timing. Each figure is the median of nine samples in milliseconds per plan, Artemis / Kit 8.6.0, on an Intel Core i9-13900K (Windows 11), one run per Node version.
+
+| Workload | Transactions | Node 26.15.0 | Node 22.16.0 |
+| --- | ---: | ---: | ---: |
+| 200 token transfers in order | 13 | 0.086 / 53.1 | 0.125 / 110 |
+| 1,000 token transfers in any order | 63 | 1.12 / 15,858 | 1.17 / 22,063 |
+| 1,000 token transfers in any order, version 1 messages | 17 | 2.14 / 1,346 | 2.90 / 1,748 |
+| 200 accounts created and initialized, each pair in one transaction | 40 | 0.31 / 1,939 | 0.31 / 2,594 |
+| 100,000 bytes written through a packer | 99 | 0.168 / 14.0 | 0.190 / 21.4 |
+| 200 token transfers in order, with an update hook | 13 | 0.38 / 67.9 | 0.55 / 91.0 |
+
+Every transfer goes to its own destination, as in an airdrop. Kit's planner took 84 to 179 times as long on the packer and hook rows, 600 to 880 times on the ordered and version 1 rows, and 6,200 to 18,800 times on the two unordered legacy and version 0 rows. The last group is where the designs differ most. An unordered instruction is offered to every transaction opened so far until one takes it, and Kit compiles a message for every offer: about 32,000 compiles for the 1,000 transfers, 16 to 22 seconds in which nothing else runs. Here a transaction that already holds its 16 instructions answers from a counter, and one with room answers from the accounts of the instruction offered. With an update hook this planner measures whole messages too, and the remaining difference on that row is the cost of one measurement, as in the transaction benchmark above.
+
+`planArtemisTransactions` and the planner that returns a promise took the same time within the spread of the samples, so the table gives the promise-returning one. Kit's slowest rows are one plan per sample. Other programs were running on the machine. An earlier run was faster on both sides, 0.81 ms against 12.2 s for the unordered transfers on Node 26, with ratios in similar ranges. One machine, no Hermes, browser or device measurement; [raw samples](bench-kit-results.json).
+
 ## Upstream-neutral Artemis Core package
 
 Stage a separate private @selenus/artemis-core package with no runtime, optional or peer dependencies and no upstream SDK imports in its declarations:
@@ -643,7 +795,7 @@ node tools/artemis-kit-adapter/stage.cjs --core
 npm pack --dry-run ./build/artemis-core
 ```
 
-Both packages use identical implementations for the address, keys, legacy, transaction, signers, V1, RPC, RPC API, accounts, programs, Codama, Solana programs, JSON and realtime subpaths. The standalone RPC transport exposes a neutral createArtemisRpcTransport spelling and returns a structural generic interface matching the Kit transport shape, without importing its types. The existing adapter retains its optional Kit peer for signer types and backward-compatible RPC spelling. The core omits the Kit signer adapter for the native bridge. Its own keys and signers are the /keys and /signers entry points described above.
+Both packages use identical implementations for the address, keys, legacy, transaction, signers, V1, RPC, RPC API, accounts, programs, Codama, Solana programs, plans, JSON and realtime subpaths. The standalone RPC transport exposes a neutral createArtemisRpcTransport spelling and returns a structural generic interface matching the Kit transport shape, without importing its types. The existing adapter retains its optional Kit peer for signer types and backward-compatible RPC spelling. The core omits the Kit signer adapter for the native bridge. Its own keys and signers are the /keys and /signers entry points described above.
 
 The verification script stages both packages, checks their source equality, CJS/ESM exports and declaration boundaries, installs core into an empty offline consumer and type-checks it separately. The upstream type fixture remains isolated from this consumer. No publication or reduction to Kit's installed graph is implied: replacing Kit's implementation and requalifying its public exports is a separate step.
 
