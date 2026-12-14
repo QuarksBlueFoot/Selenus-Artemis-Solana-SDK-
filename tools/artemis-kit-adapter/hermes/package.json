@@ -1,0 +1,16 @@
+{
+  "name": "artemis-hermes-device-harness",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Builds Artemis Core's tests and benchmarks the way a React Native release build would, to run on Hermes on an Android device.",
+  "devDependencies": {
+    "@babel/core": "7.29.19",
+    "@react-native/babel-preset": "0.86.3",
+    "@solana/kit": "8.6.0",
+    "abort-controller": "3.0.0",
+    "buffer": "6.0.3",
+    "esbuild": "0.28.2",
+    "fastestsmallesttextencoderdecoder": "1.0.22",
+    "hermes-compiler": "250829098.0.17"
+  }
+}

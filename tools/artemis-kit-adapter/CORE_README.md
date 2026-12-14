@@ -6,7 +6,7 @@ This private development package is the upstream-neutral boundary. It has no dec
 
 | Export | Responsibility |
 | --- | --- |
-| /text | Bounded canonical Base58, Base64, Base64url and hex with optional native acceleration for supported formats |
+| /text | Bounded canonical Base58, Base64, Base64url and hex with optional native acceleration for supported formats, and strict UTF-8 that gives the same result on every engine |
 | /binary | Compiled bounded binary layouts: integers through 256 bits, floats and addresses; selectable length prefixes, dependent lengths and remainder fields; four option forms, including the fixed slots token accounts keep authorities in; tagged unions, enums, tuples, constants and padding; canonical collections, required sentinels, projected fields, one field encoded to the bytes it occupies, constants listed with their offsets, and a discriminator check that does not decode |
 | /address | Canonical 32-byte Base58 address/lifetime codec |
 | /keys | SHA-256, SHA-512, Ed25519 key pairs, signing and the validator's strict verification, program-derived addresses and Base58 signature text, all synchronous, with no WebCrypto and no bigint arithmetic |

@@ -1,0 +1,139 @@
+{
+  "node": "Hermes 250829098.0.17 bytecode 98",
+  "platform": "android",
+  "arch": "arm64",
+  "cpu": "Solana Mobile Inc. Seeker, Mediatek MT6878, Android 16",
+  "rounds": 5,
+  "unit": "milliseconds per plan",
+  "results": [
+    {
+      "workload": "sequence of 200 transfers",
+      "description": "legacy messages, each transfer to its own destination",
+      "transactions": 13,
+      "measurements": [
+        {
+          "name": "artemis",
+          "median": 0.9258,
+          "iterations": 154,
+          "samples": [
+            0.9288,
+            0.9175,
+            0.9283,
+            0.9258,
+            0.9179
+          ]
+        },
+        {
+          "name": "artemis, no promise",
+          "median": 0.9145,
+          "iterations": 166,
+          "samples": [
+            0.912,
+            0.9116,
+            0.9247,
+            0.9167,
+            0.9145
+          ]
+        },
+        {
+          "name": "kit",
+          "median": 1797.3455,
+          "iterations": 1,
+          "samples": [
+            1800.5328,
+            1797.6858,
+            1796.7683,
+            1797.3455,
+            1792.9002
+          ]
+        }
+      ]
+    },
+    {
+      "workload": "100,000 bytes written through a packer",
+      "description": "one write instruction per transaction, filled to the byte",
+      "transactions": 99,
+      "measurements": [
+        {
+          "name": "artemis",
+          "median": 1.1871,
+          "iterations": 117,
+          "samples": [
+            1.2064,
+            1.1867,
+            1.1883,
+            1.1799,
+            1.1871
+          ]
+        },
+        {
+          "name": "artemis, no promise",
+          "median": 1.194,
+          "iterations": 125,
+          "samples": [
+            1.194,
+            1.2337,
+            1.1883,
+            1.2062,
+            1.1915
+          ]
+        },
+        {
+          "name": "kit",
+          "median": 368.384,
+          "iterations": 1,
+          "samples": [
+            370.344,
+            369.5962,
+            367.9498,
+            368.1055,
+            368.384
+          ]
+        }
+      ]
+    },
+    {
+      "workload": "sequence of 200 transfers, update hook set",
+      "description": "the hook returns its message unchanged",
+      "transactions": 13,
+      "measurements": [
+        {
+          "name": "artemis",
+          "median": 4.2395,
+          "iterations": 36,
+          "samples": [
+            4.252,
+            4.242,
+            4.2348,
+            4.2395,
+            4.235
+          ]
+        },
+        {
+          "name": "artemis, no promise",
+          "median": 4.2241,
+          "iterations": 32,
+          "samples": [
+            4.1953,
+            4.2514,
+            4.2226,
+            4.2419,
+            4.2241
+          ]
+        },
+        {
+          "name": "kit",
+          "median": 1787.4312,
+          "iterations": 1,
+          "samples": [
+            1778.9572,
+            1796.3656,
+            1787.4312,
+            1783.8347,
+            1801.5747
+          ]
+        }
+      ]
+    }
+  ]
+}

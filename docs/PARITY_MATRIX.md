@@ -102,7 +102,7 @@ Solana's [upgrade tracker](https://solana.com/upgrades) distinguishes active 409
 
 | Capability | Artemis module | Status | Evidence |
 |---|---|---|---|
-| Standalone JS RPC transport / lossless codec / optional Fetch host | `tools/artemis-kit-adapter/rpc`, `/json` | Implemented; prior local isolated and loopback evidence | Exact integer tokens, correlation, no application replay, bounded body and cancellation; actual Kit runtime/live-node gates pending |
+| Standalone JS RPC transport / lossless codec / optional Fetch host | `tools/artemis-kit-adapter/rpc`, `/json` | Implemented; prior local isolated and loopback evidence | Exact integer tokens, correlation, no application replay, bounded body and cancellation; actual Kit runtime/live-node gates pending. The Fetch host also runs where a response has no stream, as under React Native: checked over the real `whatwg-fetch` and `abort-controller` packages with a scripted `XMLHttpRequest`, not from a React Native application |
 | Native Android raw RPC host | `advanced/artemis-react-native/raw-rpc`, `RawRpcHttpClient` | Implemented; prior isolated JS and UTF-8 evidence | Native compilation, OkHttp loopback and device qualification pending |
 | Typed JSON-RPC methods | `artemis-rpc` | Verified | typed method tests and compat shims |
 | Full-width unsigned RPC account values | `artemis-rpc`, `artemis-sol4k-compat` | Implemented; full CI pending | `UnsignedAccountModelsTest`, `Sol4kTransportParityTest`; exact balance, rent epoch, supply, token amounts, account-data tags and missing-account cardinality |
@@ -195,7 +195,11 @@ The peer-free binary engine includes u32-count map/set layouts with semantic num
 
 The peer-free /text surface implements bounded Base64, Base64url and hex with a portable path and optional native typed-array methods, structural offset composition and explicit strict input policy. Isolated exhaustive 65,536 byte-pair and 10,000 randomized comparisons passed. It targets Kit issue #1150; permissive upstream input/error parity, supported native runtime tests and equivalent-workload benchmarks remain qualification gates. No complete codecs-strings replacement claim is made.
 
-The same surface adds bounded Base58 for signatures and whole transactions (at most 4096 bytes) without bigint. A 20,000-value bigint reference comparison passed locally, and both directions matched Kit 8.6.0's getBase58Codec for every length through 96 bytes and at transaction sizes. Base10, arbitrary-alphabet and UTF-8 string codecs, other engines and upstream error parity remain open.
+The same surface adds bounded Base58 for signatures and whole transactions (at most 4096 bytes) without bigint. A 20,000-value bigint reference comparison passed locally, and both directions matched Kit 8.6.0's getBase58Codec for every length through 96 bytes and at transaction sizes. Base10 and arbitrary-alphabet string codecs and upstream error parity remain open.
+
+The same surface adds strict UTF-8, used by every `utf8` layout field. It maps to Kit's `getUtf8Codec` for well-formed text without NUL, where the two agree byte for byte, and differs by design elsewhere: a lone surrogate and malformed bytes are refused where Kit writes or returns U+FFFD, and a NUL character and a leading byte order mark are kept where Kit drops them. The platform's encoder and decoder are used only when present and strict, so Hermes (no `TextDecoder`), React Native's lenient decoder polyfill and Node 26.15.0 (an `encodeInto` that stops short) give the same results as Node 22. The pinned Kit script checks the agreement and each difference.
+
+On December 14, 2026 the JavaScript test files that do not need Node itself, 21 files and 132 tests, passed on Hermes 250829098.0.17 on a Solana Mobile Seeker, from bytecode built as a React Native 0.86.3 release build builds it, with the cancellation tests run against the `abort-controller` package React Native installs. That is one device, outside an application; signing through a wallet, the React Native bridge, a browser and iOS remain unqualified. Benchmarks from the same run are in [the benchmark record](PERFORMANCE_BENCHMARKS.md#recorded-results-on-a-device-hermes-on-a-solana-seeker).
 
 ## V1 wire inspection and future policy
 

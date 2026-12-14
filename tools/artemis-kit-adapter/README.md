@@ -54,6 +54,18 @@ const transport = createArtemisKitRpcTransport(host, artemisRpcJsonCodec);
 
 The host posts exact UTF-8 bytes, forwards cancellation, rejects redirects, omits ambient credentials and reads response chunks within an explicit byte budget. It never initiates an application retry. Fetch implementations, proxies and endpoints are still external trust boundaries; an HTTP error, cancelled write or lost response is not proof that a transaction was rejected. HTTP failures expose a numeric status, not response bodies or endpoint credentials. Use HTTPS for remote endpoints. Browser CORS and platform support remain deployment requirements. Four isolated Node host tests and an actual loopback HTTP exchange passed, including rejection of a 307 redirect without contacting the destination; real Kit type checks, local validator interoperability and platform performance remain release gates.
 
+### Fetch without response streams: React Native
+
+React Native's `fetch` is the `whatwg-fetch` package over its own `XMLHttpRequest`. A response there has no `body` stream, `redirect: "error"` is ignored, and the response has been downloaded in full before `fetch` resolves. The host used to refuse every such response, so `createArtemisFetchRpcHost` and `createArtemisRpc(endpoint)` did not work in a React Native application without a native host. They do now, and the host says what it cannot do there:
+
+- The response is read with `text()`, so the platform decodes it. React Native's decoder replaces malformed bytes instead of refusing them; the streaming path stays strict.
+- `maxResponseBytes` is checked against the declared `content-length` before the text is asked for, and against the UTF-8 size of the text afterwards. It refuses an oversized response but cannot stop its download.
+- A redirect has already been followed by the time the host sees the response, and for a 307 or 308 the request body went with it. The response reports the address it came from, and one from another origin (scheme, host or port) is refused unread. A redirect within the same origin is not detected.
+
+The endpoint is no longer checked through the platform's `URL` class. React Native's keeps whatever text it is given, and finds a user name and password with expressions that also match an `@` in a path or query, so it both accepted addresses a browser rejects and rejected valid ones such as `https://host/?key=a:b@c`. The host now reads the address itself: `http` or `https`, a host, no user name or password, no fragment, and no space, control character or backslash. That last rule is stricter than a browser's parser, which silently rewrites them.
+
+Evidence: local contracts cover the text path, the byte budget at two, three and four byte characters, bodies that are not streams or cannot be cancelled, origins in different spellings, and the endpoint rules under three platforms (the standard `URL`, a textual one like React Native's, and none). Of 54 single-token faults seeded into the new code, 52 fail a test; the other two are shortcuts that skip counting and change no result. The pinned script runs the host and `createArtemisRpc` over the real `whatwg-fetch` 3.6.20 and `abort-controller` 3.0.0 packages with a scripted `XMLHttpRequest`: request bytes and headers, a `u64` result, a followed redirect, a status failure, the byte budget, and cancellation with a signal that has no reason. No request was made from a React Native application; the native layer under `XMLHttpRequest` is not exercised.
+
 The pinned Kit 8.6.0 qualification script also runs actual upstream request/response transformers against the default Kit HTTP transport and the Artemis Fetch transport on a common local fixture, including an exact bigint context slot and u64 balance. It separately exercises the injected native host contract through Kit, structured RPC errors and mismatched response IDs. This fixture is not a validator or Android device test, and its execution remains pending where package installation or CI is blocked.
 
 Kit refuses to send a request integer above `Number.MAX_SAFE_INTEGER`, so the fixture keeps request values at that bound and returns the larger slot and balance only in responses; the refusal is asserted as its own case, before either transport is reached.
@@ -882,6 +894,118 @@ Thirty transfers were sent one at a time to the local validator through each of 
 
 Over HTTP alone the tracker reports a confirmation at its next status request, a median 160 ms after Kit's WebSocket did here. With a subscription it reported as soon as Kit. A validator on the same machine has no network delay and no load, so on a cluster every figure is larger, and the difference between polling and listening stays within one polling interval. One machine, one run, a local validator; not a measurement of any cluster.
 
+## Measured on a phone: Hermes on a Solana Seeker
+
+Everything above this section was measured on desktop Node. This section is the same test files and benchmarks on the engine a React Native application runs: Hermes, on a Solana Mobile Seeker (MediaTek MT6878, Android 16), on December 14, 2026. The harness is in [hermes/](hermes/README.md); `bash hermes/device.sh prepare`, `test` and `bench <name> --kit` reproduce it on any arm64 Android device.
+
+Each file is prepared the way a React Native release build prepares it: one bundle resolved with the `react-native` condition, React Native 0.86.3's Babel preset with its Hermes profile, then `hermesc -O` to bytecode, run on the Hermes library that React Native 0.86.3 ships (250829098.0.17, bytecode version 98). Kit is its own React Native build, 8.6.0, with the `TextDecoder` polyfill a Kit application has to install there.
+
+### Tests
+
+21 test files run on the phone and all 132 tests in them pass, including the Kit transaction fixtures, the planner, the confirmation tracker, the subscription session, the program clients and `keys-engine`, whose digest over keys, signatures, curve answers, derived addresses and signed transfers equals the one computed on Node. The cancellation tests run there against the real `abort-controller` package, which is React Native's `AbortController`. Test files that need Node itself (its crypto as the reference, its `vm`, the packaging checks) stay on the desk.
+
+The phone found three faults that no desktop run had, all fixed before these numbers were taken: `utf8` layout fields threw because Hermes has no `TextDecoder`; cancellation relied on `signal.reason` and `throwIfAborted`, which React Native's signal does not have; and the Fetch RPC host refused every response because React Native's `fetch` has no response stream. They are described under [strict UTF-8](#strict-utf-8) and [Fetch without response streams](#fetch-without-response-streams-react-native).
+
+### Transactions
+
+Kit transaction objects, both sides asserted to return the same result before timing. Median of 15 samples per side, garbage collected between samples.
+
+| Message | Operation | Artemis | Kit 8.6.0 | Kit / Artemis |
+| --- | --- | ---: | ---: | ---: |
+| Legacy transfer, 215 bytes | compile | 52.0 µs | 1.91 ms | 36.7 |
+| | measure | 3.36 µs | 1.94 ms | 576 |
+| | encode | 1.41 µs | 7.05 µs | 5.0 |
+| | decode | 15.8 µs | 629 µs | 39.8 |
+| | decompile | 51.6 µs | 969 µs | 18.8 |
+| V0 swap, three lookup tables, 640 bytes | compile | 236 µs | 9.16 ms | 38.8 |
+| | measure | 23.6 µs | 9.17 ms | 389 |
+| | encode | 1.44 µs | 7.10 µs | 4.9 |
+| | decode | 16.0 µs | 3.02 ms | 189 |
+| | decompile | 202 µs | 4.09 ms | 20.2 |
+| | compress with lookup tables | 54.8 µs | 169 µs | 3.1 |
+| V1 batch, twelve instructions, 2,854 bytes | compile | 694 µs | 24.8 ms | 35.7 |
+| | measure | 48.8 µs | 24.8 ms | 507 |
+| | encode | 2.63 µs | 9.46 µs | 3.6 |
+| | decode | 59.8 µs | 1.22 ms | 20.4 |
+| | decompile | 605 µs | 12.8 ms | 21.1 |
+
+An earlier run of this benchmark on the same phone gave the same figures within one percent. Kit compiles a message to learn its size, which is why its measure equals its compile; 25 ms for one twelve-instruction message is one and a half frames at 60 Hz.
+
+### Base58
+
+| Value | Direction | Artemis | Kit 8.6.0 | Kit / Artemis |
+| --- | --- | ---: | ---: | ---: |
+| Key, 32 bytes | bytes to text | 23.3 µs | 304 µs | 13.0 |
+| | text to bytes | 10.5 µs | 295 µs | 28.1 |
+| Signature, 64 bytes | bytes to text | 60.2 µs | 1.24 ms | 20.6 |
+| | text to bytes | 27.1 µs | 1.02 ms | 37.5 |
+| Legacy transaction, 1,232 bytes | bytes to text | 11.9 ms | 3.51 s | 294 |
+| | text to bytes | 5.44 ms | 2.68 s | 493 |
+| V1 transaction, 4,096 bytes | bytes to text | 128 ms | 124 s | 973 |
+| | text to bytes | 58.1 ms | 95 s | 1,636 |
+
+Kit's Base58 codec converts through one `BigInt`, and `BigInt` arithmetic on Hermes is slow enough that its cost grows much faster than the value: three and a half seconds to write a 1,232-byte transaction as Base58 text, and two minutes for a 4,096-byte one. Artemis converts through 16-bit limbs. The two transaction rows are three samples per side, of one conversion each for Kit; the smaller rows are seven samples. A second run gave the same figures within one percent.
+
+### Account layouts
+
+| Record | Operation | Artemis | Kit 8.6.0 | Kit / Artemis |
+| --- | --- | ---: | ---: | ---: |
+| Token account, 165 bytes | decode | 46.7 µs | 921 µs | 19.7 |
+| | encode | 54.0 µs | 1.69 ms | 31.3 |
+| | write into a caller's buffer | 53.9 µs | 1.69 ms | 31.4 |
+| | read the amount only | 1.07 µs | 923 µs | 864 |
+| Token account, raw 32-byte keys | decode | 7.92 µs | 28.2 µs | 3.6 |
+| | encode | 13.6 µs | 11.9 µs | 0.87 |
+| | write into a caller's buffer | 13.9 µs | 10.7 µs | 0.77 |
+| Metadata, 271 bytes | decode | 81.2 µs | 1.26 ms | 15.5 |
+| | encode | 110 µs | 2.29 ms | 20.8 |
+| | write into a caller's buffer | 110 µs | 2.28 ms | 20.7 |
+
+Kit is faster on two rows: encoding the record with raw keys, by 13 and 23 percent. That record has no Base58 in it, so it is the layout engine alone, and the engine checks a value in one pass and writes it in a second; with no optimizing compiler each pass costs what it costs. On desktop Node the same rows favour Artemis by more than two to one. Reading the amount with a hand-written offset through Kit's `getU64Decoder` took 0.91 µs.
+
+### Solana RPC API
+
+A host answers prepared response text, so no network time is included.
+
+| Call | Artemis | Kit 8.6.0 | Kit / Artemis | Kit's API on the Artemis transport |
+| --- | ---: | ---: | ---: | ---: |
+| `getBalance` | 38.5 µs | 75.7 µs | 2.0 | 64.2 µs |
+| `getMultipleAccounts`, 100 token accounts in Base64 | 4.49 ms | 11.4 ms | 2.5 | 5.98 ms |
+| `getTransaction`, a V0 swap with inner instructions | 1.49 ms | 4.80 ms | 3.2 | 2.39 ms |
+| `getSignaturesForAddress`, 1,000 signatures | 29.2 ms | 608 ms | 20.8 | 37.3 ms |
+| `getProgramAccounts`, 1,000 parsed token accounts | 74.5 ms | 2.45 s | 32.8 | 111 ms |
+| 100 token accounts fetched and decoded into records | 12.0 ms | 78.2 ms | 6.5 | |
+| 100 token balances, one `u64` each | 3.23 ms | 15.2 ms | 4.7 | |
+
+The last column is Kit's own RPC object with only its transport replaced by the Artemis one: 2.45 s becomes 111 ms without changing an application's calls. In the last row Artemis asks the node for the eight bytes of each amount, where Kit fetches whole accounts.
+
+### Transaction plans
+
+| Workload | Transactions | Artemis | Kit 8.6.0 | Kit / Artemis |
+| --- | ---: | ---: | ---: | ---: |
+| 200 token transfers in order | 13 | 0.93 ms | 1.80 s | 1,941 |
+| 100,000 bytes written through a packer | 99 | 1.19 ms | 368 ms | 310 |
+| 200 token transfers in order, with an update hook | 13 | 4.24 ms | 1.79 s | 422 |
+
+Five samples per side, one plan per sample for Kit; the two plans were asserted equal first. The other three workloads of `bench-plans.cjs` were not measured: with all six, Kit's side did not finish within the 40 minutes allowed. Its planner takes about 16 seconds on the desktop for 1,000 unordered transfers.
+
+### Keys and signatures, Artemis only
+
+| Operation | Artemis |
+| --- | ---: |
+| Key pair from a 32-byte seed | 1.73 ms |
+| Sign 200 bytes | 1.95 ms |
+| Sign 1,200 bytes | 2.64 ms |
+| Verify 200 bytes | 5.98 ms |
+| Find an associated token address | 0.82 ms |
+| Compile and sign a transfer message | 1.99 ms |
+
+There is no Kit column. Kit signs through WebCrypto, Hermes has none, and which polyfill an application installs (a native module or a JavaScript one) decides Kit's figure. These are pure JavaScript Ed25519 on an interpreter: usable for a wallet action, and slower than a native signer would be.
+
+### Limits of these numbers
+
+One device, one run of each benchmark (the transaction and Base58 benchmarks twice). The battery reported 26 to 31 °C throughout, on USB power. The process is a shell process running the Hermes library, not an application: no React Native bridge, no UI thread, and possibly different cores than a foreground app gets. The figures compare two libraries on the same engine, device and process. They do not predict an application's frame times, and they say nothing about signing through a wallet, the network, or iOS. The raw samples are in [hermes/results/](hermes/results/).
+
 ## Upstream-neutral Artemis Core package
 
 Stage a separate private @selenus/artemis-core package with no runtime, optional or peer dependencies and no upstream SDK imports in its declarations:
@@ -961,7 +1085,7 @@ For qualification without registry access, bash tools/artemis-kit-adapter/verify
 
 ## Portable and native text codecs
 
-The /text entry point provides bounded Base64, Base64url and hex conversions. It supports the structural offset codec interface and a bounded readRange operation. Input is validated before allocating or modifying destination bytes; the direct write path fills a caller-owned range without an intermediate decoded array. The auto backend uses standard typed-array methods when each operation exists; otherwise it uses the same host-independent arithmetic implementation. The portable backend always uses the fallback. No Node-specific runtime imports, external type declarations or dependency additions.
+The /text entry point provides bounded Base64, Base64url and hex conversions, with [Base58](#base58-of-any-bounded-length) and [strict UTF-8](#strict-utf-8) described below. It supports the structural offset codec interface and a bounded readRange operation. Input is validated before allocating or modifying destination bytes; the direct write path fills a caller-owned range without an intermediate decoded array. The auto backend uses standard typed-array methods when each operation exists; otherwise it uses the same host-independent arithmetic implementation. The portable backend always uses the fallback. No Node-specific runtime imports, external type declarations or dependency additions.
 
 ```ts
 import { createArtemisTextCodec } from '@selenus/artemis-core/text';
@@ -1001,6 +1125,29 @@ One run of `ARTEMIS_BENCHMARK=1 bash tools/artemis-kit-adapter/verify.sh` per No
 | V1 transaction, 4096 bytes | 4728 / 31143 | 2787 / 27511 | 7645 / 30157 | 2493 / 25901 |
 
 The [raw samples](bench-kit-results.json) are retained. This is a single machine and a single run per Node version, not a release claim. Other engines, mobile runtimes and Kit's error codes for invalid input are not qualified.
+
+### Strict UTF-8
+
+`'utf8'` is the fourth format, and the one binary layouts use for every `utf8` field.
+
+```ts
+const utf8 = createArtemisTextCodec('utf8', { maxBytes: 200 });
+const bytes = utf8.encode(memo);
+const end = utf8.write(memo, destination, offset);
+const text = utf8.readRange(destination, offset, end);
+```
+
+It is strict in both directions. A string with a lone surrogate is refused with a `RangeError` before any byte is written. Bytes that are not well-formed UTF-8 (a stray continuation byte, an overlong form, an encoded surrogate, a value above U+10FFFF, a cut-off sequence) are refused with a `TypeError`. A byte order mark and a NUL character are characters like any other. So `decode(encode(text))` is `text` or an error, and `encode(decode(bytes))` is `bytes` or an error.
+
+Kit 8.6.0's `getUtf8Codec` is lenient, and this is a deliberate difference. Measured against the installed package: it encodes a lone surrogate as the three bytes of U+FFFD, decodes malformed bytes to U+FFFD, removes NUL characters when decoding (`"a\0b"` comes back as `"ab"`), and drops a leading byte order mark. Each of these returns text or bytes that differ from what was stored or signed, without an error. For well-formed text without NUL the two codecs agree byte for byte, and the pinned Kit script checks that along with each difference.
+
+The result does not depend on the engine. The platform's `TextEncoder` and `TextDecoder` are used when they are present and behave: the decoder is asked once to keep a byte order mark and to refuse an encoded surrogate, and one that does neither is not used. Text of up to 64 bytes is written in place, which measured faster than a call into the platform on Node 22. Three engine facts made this necessary:
+
+- Hermes has `TextEncoder` and no `TextDecoder`. Layouts with a `utf8` field threw there before this change.
+- `fastestsmallesttextencoderdecoder`, the polyfill `@solana/codecs-strings` names as its peer for engines without a decoder, ignores `fatal`: malformed bytes become U+FFFD, and an encoded surrogate becomes a lone surrogate in the string.
+- Node 26.15.0's `TextEncoder.encodeInto`, given a destination of exactly the encoded size, stops one character short when the last character is between U+0400 and U+07FF and the text is long enough (52 ASCII characters before it are enough). The previous layout writer treated that as an error and refused 26 of 70 valid sample strings on that version. The count the platform reports is now checked, and a short write is completed in place.
+
+The local contract compares the codec with `encodeURIComponent` and `decodeURIComponent`, a second strict UTF-8 implementation present on every engine, over generated text of one to four byte characters, every malformed class above, chunk boundaries of the decoder's scratch space and both backends. A second contract loads the codec against platforms that lie: encoders that return the wrong length, a plain array, or stop short, and decoders that repair, strip or refuse everything. Of 112 single-token faults seeded into the codec, 101 fail a test and the other eleven change no result (a scratch buffer of half the size, for example).
 
 ## Dependent lengths and discriminated wire layouts
 

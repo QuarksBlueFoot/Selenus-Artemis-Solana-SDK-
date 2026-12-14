@@ -45,7 +45,7 @@ Record exact package versions, device model, Android version, build type, networ
 
 ## Recorded JavaScript results against Solana Kit 8.6.0
 
-These are desktop Node results for the staged JavaScript packages. They do not fill any row of the table above: no device, Hermes, browser, release app build or Kotlin baseline is involved, and the mobile rows stay `TBD`.
+These are desktop Node results for the staged JavaScript packages. They do not fill any row of the table above: no device, browser, release app build or Kotlin baseline is involved, and the mobile rows stay `TBD`. The same benchmarks on Hermes on a phone are [recorded below](#recorded-results-on-a-device-hermes-on-a-solana-seeker).
 
 | Area | Workload | Result (Artemis against Kit 8.6.0) | Runtime |
 | --- | --- | --- | --- |
@@ -84,7 +84,42 @@ Conditions and limits:
 - The transaction planning row gives both planners the same instruction plan and message factory, and the two transaction plans are asserted deeply equal before timing. Kit compiles a message each time it asks whether an instruction fits, and offers an unordered instruction to every open transaction; Artemis keeps a running size. Medians of nine samples, with one plan per sample on Kit's slowest rows and other programs running on the machine. Node 22.16.0 figures are in the [adapter guide](../tools/artemis-kit-adapter/README.md#plan-benchmark-against-kit).
 - Raw samples and source hashes: [bench-kit-results.json](../tools/artemis-kit-adapter/bench-kit-results.json). Harnesses: `bench-transaction.cjs`, `bench-layout.cjs`, `bench-keys.cjs`, `bench-rpc-api.cjs`, `bench-programs.cjs`, `bench-plans.cjs`, `bench-rpc-json.cjs`, `bench-text.cjs` and `bench-realtime.cjs` under [tools/artemis-kit-adapter](../tools/artemis-kit-adapter/). Reproduce with `ARTEMIS_BENCHMARK=1 bash tools/artemis-kit-adapter/verify.sh`.
 
-Acceptable wording from these results: "faster than Kit 8.6.0 in these desktop Node benchmarks". Not acceptable: any statement about phones, React Native, battery, or Kit in general.
+Acceptable wording from these results: "faster than Kit 8.6.0 in these desktop Node benchmarks". Not acceptable: any statement from these rows about phones, React Native, battery, or Kit in general.
+
+## Recorded results on a device: Hermes on a Solana Seeker
+
+The same JavaScript benchmarks, run on December 14, 2026 on a Solana Mobile Seeker (MediaTek MT6878, Android 16) on the Hermes library React Native 0.86.3 ships (250829098.0.17), from bytecode built the way a React Native release build builds it. Kit is 8.6.0's React Native build with the `TextDecoder` polyfill it needs there. Both sides returned equal results before timing.
+
+| Area | Workload | Artemis | Kit 8.6.0 | Kit / Artemis |
+| --- | --- | ---: | ---: | ---: |
+| Transactions | Compile a legacy transfer | 52.0 µs | 1.91 ms | 36.7 |
+| | Compile a V0 swap with three lookup tables | 236 µs | 9.16 ms | 38.8 |
+| | Compile a twelve-instruction V1 batch | 694 µs | 24.8 ms | 35.7 |
+| | Measure the same V1 batch | 48.8 µs | 24.8 ms | 507 |
+| | Decode a V0 swap | 16.0 µs | 3.02 ms | 189 |
+| Base58 | 64-byte signature to text | 60.2 µs | 1.24 ms | 20.6 |
+| | 1,232-byte transaction to text | 11.9 ms | 3.51 s | 294 |
+| | 4,096-byte transaction to text | 128 ms | 124 s | 973 |
+| Account layouts | Decode a 165-byte token account | 46.7 µs | 921 µs | 19.7 |
+| | Encode the same account with raw keys | 13.6 µs | 11.9 µs | 0.87 |
+| RPC API | `getBalance` | 38.5 µs | 75.7 µs | 2.0 |
+| | `getProgramAccounts`, 1,000 parsed token accounts | 74.5 ms | 2.45 s | 32.8 |
+| | `getSignaturesForAddress`, 1,000 signatures | 29.2 ms | 608 ms | 20.8 |
+| Transaction plans | 200 token transfers in order | 0.93 ms | 1.80 s | 1,941 |
+| Keys (no Kit column) | Sign 200 bytes | 1.95 ms | | |
+| | Verify 200 bytes | 5.98 ms | | |
+
+What these rows do and do not show:
+
+- They do not fill the table of required baselines above. The process is a shell process running the Hermes library, not a release application: no startup, no React Native bridge, no UI thread, no wallet, no network. Those rows stay `TBD`.
+- One device and one run of each benchmark, the transaction and Base58 benchmarks twice with figures within one percent of each other. The battery reported 26 to 31 °C, on USB power. Medians of 15 samples, except Base58 (seven, and three for the two transaction sizes, where one Kit conversion is one sample) and plans (five, one Kit plan per sample).
+- Kit is faster on one kind of row: encoding a record that holds raw keys, by 13 to 23 percent. The Artemis layout engine validates in one pass and writes in a second.
+- Kit's Base58 codec goes through `BigInt`, which is slow on Hermes; that is most of its cost in the Base58, token account and RPC rows with many addresses.
+- Three of the six plan workloads were not measured, because Kit's side did not finish within 40 minutes with all six.
+- There is no Kit column for keys: Kit signs through WebCrypto, which Hermes does not have, and its figure would be that of whichever polyfill an application installs.
+- All rows, the test results on the device and the method are in the [adapter guide](../tools/artemis-kit-adapter/README.md#measured-on-a-phone-hermes-on-a-solana-seeker). Raw samples: [hermes/results](../tools/artemis-kit-adapter/hermes/results/). Harness: [hermes](../tools/artemis-kit-adapter/hermes/README.md); reproduce with `bash tools/artemis-kit-adapter/hermes/device.sh bench <name> --kit`.
+
+Acceptable wording from these results: "faster than Kit 8.6.0 on Hermes on one Seeker, outside an application, in these benchmarks", with the losing row named when layouts are mentioned. Not acceptable: any statement about application startup, frame times, battery, iOS, or Kit in general.
 
 ## Methodology rules
 
