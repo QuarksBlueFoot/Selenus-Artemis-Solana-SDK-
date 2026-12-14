@@ -95,6 +95,12 @@ class LocalSessionTest {
         }
     }
 
+    @Test fun repeatedDisconnectsBetweenMessagesAreClean() = runBlocking<Unit> {
+        repeat(24) {
+            session { client, _ -> client.getCapabilities().result() }
+        }
+    }
+
     @Test fun reconnectAndRevoke() = runBlocking<Unit> {
         val token = session { client, _ ->
             val grant = client.authorize(null, null, "Terminal", "solana:devnet", null).result()

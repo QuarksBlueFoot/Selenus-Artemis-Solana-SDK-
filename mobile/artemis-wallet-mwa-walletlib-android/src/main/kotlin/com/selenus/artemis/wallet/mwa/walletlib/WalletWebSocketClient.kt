@@ -10,15 +10,8 @@ internal interface WalletTransport {
     val incoming: Channel<ByteArray>
 }
 
-/** Bind the URI's port before waiting for the dapp to connect. */
-internal suspend fun acceptLocalWalletTransport(port: Int): WalletTransport {
-    val server = MwaWebSocketServer()
-    val transport = try {
-        server.bind(port)
-        server.accept(30_000)
-    } finally {
-        server.close()
-    }
+internal suspend fun acceptLocalWalletTransport(server: MwaWebSocketServer): WalletTransport {
+    val transport = server.accept(30_000)
     return object : WalletTransport {
         override fun send(data: ByteArray) = transport.send(data)
         override fun close(code: Int, reason: String) = transport.close(code, reason)

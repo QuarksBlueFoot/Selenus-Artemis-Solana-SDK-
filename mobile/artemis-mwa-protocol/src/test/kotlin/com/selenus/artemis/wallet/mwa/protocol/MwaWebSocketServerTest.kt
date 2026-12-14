@@ -31,6 +31,59 @@ class MwaWebSocketServerTest {
     private val openServers = mutableListOf<MwaWebSocketServer>()
     private val openSockets = mutableListOf<Socket>()
 
+    @Test
+    fun closeInterruptsAnUnfinishedUpgrade() = runBlocking<Unit> {
+        val server = MwaWebSocketServer().also { openServers.add(it) }
+        val port = server.bind()
+        val accepting = async(Dispatchers.IO) { runCatching { server.accept(30_000) } }
+        Socket("127.0.0.1", port).use { peer ->
+            peer.getOutputStream().write("GET /".toByteArray())
+            // Wait for accept to retire the listener before cancelling the partial upgrade.
+            withTimeout(3000) {
+                while (runCatching { Socket("127.0.0.1", port).close() }.isSuccess) {
+                    kotlinx.coroutines.delay(10)
+                }
+            }
+            server.close()
+            assertTrue(withTimeout(2000) { accepting.await() }.isFailure)
+        }
+    }
+
+    @Test
+    fun onlyEofBetweenMessagesIsClean() = runBlocking<Unit> {
+        val prefixes = listOf(
+            byteArrayOf(),
+            byteArrayOf(0x82.toByte()),
+            byteArrayOf(0x82.toByte(), 0x81.toByte(), 0, 0, 0, 0),
+            byteArrayOf(0x02, 0x80.toByte(), 0, 0, 0, 0)
+        )
+        for (prefix in prefixes) {
+            val server = MwaWebSocketServer().also { openServers.add(it) }
+            val port = server.bind()
+            val accepting = async(Dispatchers.IO) { server.accept(5000) }
+            openClient(port)
+            val transport = accepting.await()
+            val peer = openSockets.last()
+            peer.getOutputStream().write(prefix)
+            peer.shutdownOutput()
+            val end = withTimeout(3000) { transport.incoming.receiveCatching() }
+            assertTrue(end.isClosed)
+            if (prefix.isEmpty()) assertEquals(null, end.exceptionOrNull())
+            else assertTrue(end.exceptionOrNull() is java.io.EOFException)
+        }
+    }
+
+    @Test
+    fun busyPortIsSkippedAndTheSelectedPortIsReleased() {
+        val busy = MwaWebSocketServer().also { openServers.add(it) }.bind()
+        val free = MwaLocalWebSocketClient.randomPort()
+        var probes = 0
+        val port = MwaLocalWebSocketClient.availablePort { if (probes++ == 0) busy else free }
+        assertEquals(free, port)
+        assertEquals(2, probes)
+        assertEquals(port, MwaWebSocketServer().also { openServers.add(it) }.bind(port))
+    }
+
     @After
     fun cleanup() {
         openSockets.forEach { runCatching { it.close() } }

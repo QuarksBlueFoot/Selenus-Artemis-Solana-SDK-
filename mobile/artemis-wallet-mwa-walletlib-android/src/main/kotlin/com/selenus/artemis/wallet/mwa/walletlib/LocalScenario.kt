@@ -1,5 +1,6 @@
 package com.selenus.artemis.wallet.mwa.walletlib
 
+import com.selenus.artemis.wallet.mwa.protocol.MwaWebSocketServer
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,7 +39,7 @@ class LocalScenario internal constructor(
     private val associationUri: AssociationUri.Local,
     private val config: MobileWalletAdapterConfig,
     private val authRepository: AuthRepository,
-    private val transportFactory: suspend (Int) -> WalletTransport,
+    private val transportFactory: (suspend (Int) -> WalletTransport)?,
     private val supportedVersions: List<AssociationUri.ProtocolVersion> = listOf(
         AssociationUri.ProtocolVersion.V1,
         AssociationUri.ProtocolVersion.LEGACY
@@ -73,7 +74,7 @@ class LocalScenario internal constructor(
         associationUri = associationUri,
         config = config,
         authRepository = authRepository,
-        transportFactory = { port -> acceptLocalWalletTransport(port) },
+        transportFactory = null,
         powerConfigProvider = powerConfigProvider
     )
 
@@ -90,6 +91,7 @@ class LocalScenario internal constructor(
     private val closed = AtomicBoolean(false)
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val lifecycle = Any()
+    private val listener = MwaWebSocketServer()
     private var server: WalletMwaServer? = null
     private var transport: WalletTransport? = null
     private var owner: Scenario.Callbacks? = null
@@ -118,7 +120,14 @@ class LocalScenario internal constructor(
                 }
             }
             val socket = try {
-                transportFactory(associationUri.port)
+                if (transportFactory != null) transportFactory(associationUri.port)
+                else {
+                    synchronized(lifecycle) {
+                        check(!closed.get()) { "Scenario closed before bind" }
+                        listener.bind(associationUri.port)
+                    }
+                    acceptLocalWalletTransport(listener)
+                }
             } finally {
                 warning.cancel()
             }
@@ -181,6 +190,7 @@ class LocalScenario internal constructor(
             else if (serving) _state.value = ScenarioState.ServingComplete
         }
         withContext(NonCancellable) {
+            listener.close()
             if (serving) server?.close("scenario close")
             else runCatching { transport?.close(1000, "scenario close") }
             scope.cancel()

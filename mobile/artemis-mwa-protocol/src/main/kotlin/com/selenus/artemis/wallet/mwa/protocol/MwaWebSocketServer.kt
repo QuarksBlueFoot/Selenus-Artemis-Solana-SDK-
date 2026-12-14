@@ -95,10 +95,11 @@ private fun Socket.writeUpgrade(value: String) {
 /** Wallet-side listener. A local association accepts one connection only. */
 class MwaWebSocketServer {
     @Volatile private var serverSocket: ServerSocket? = null
+    private var upgrading: Socket? = null
 
     @Synchronized
     fun bind(port: Int = 0): Int {
-        check(serverSocket == null) { "Already bound" }
+        check(serverSocket == null && upgrading == null) { "Already bound" }
         require(port in 0..65535) { "Invalid association port" }
         return ServerSocket(port, 1, LOOPBACK).also { serverSocket = it }.localPort
     }
@@ -111,7 +112,12 @@ class MwaWebSocketServer {
             return withContext(Dispatchers.IO) {
                 listener.soTimeout = remainingMs(end)
                 val socket = listener.accept().also { accepted = it }
-                close()
+                synchronized(this@MwaWebSocketServer) {
+                    check(serverSocket === listener) { "Listener closed" }
+                    upgrading = socket
+                    serverSocket = null
+                    listener.close()
+                }
                 val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
                 val request = readUpgrade(socket, input, end)
                 require(request.line == "GET $PATH HTTP/1.1") { "Invalid MWA upgrade path" }
@@ -138,18 +144,28 @@ class MwaWebSocketServer {
                     "Sec-WebSocket-Accept: ${acceptKey(key)}\r\nSec-WebSocket-Protocol: $selected\r\n\r\n")
                 socket.soTimeout = 60_000
                 socket.tcpNoDelay = true
+                synchronized(this@MwaWebSocketServer) {
+                    check(upgrading === socket) { "Upgrade cancelled" }
+                    upgrading = null
+                }
                 SocketTransport(socket, input, client = false, text = selected == TEXT).also { it.start() }
             }
         } catch (e: Throwable) {
             runCatching { accepted?.close() }
             throw e
         } finally {
-            close()
+            synchronized(this) {
+                if (serverSocket === listener) close()
+                if (upgrading === accepted) upgrading = null
+            }
         }
     }
 
     @Synchronized
     fun close() {
+        val pending = upgrading
+        upgrading = null
+        runCatching { pending?.close() }
         val listener = serverSocket
         serverSocket = null
         runCatching { listener?.close() }
@@ -162,7 +178,20 @@ class MwaWebSocketServer {
 
 /** Dapp-side local association client, with bounded connection startup retry. */
 object MwaLocalWebSocketClient {
-    fun randomPort(): Int = 49152 + random.nextInt(16384)
+    /** Probe the advertised port, then release it for the wallet's listener. */
+    fun randomPort(): Int = availablePort { 49152 + random.nextInt(16384) }
+
+    internal fun availablePort(candidate: () -> Int): Int {
+        repeat(16) {
+            val port = candidate()
+            try {
+                ServerSocket(port, 1, LOOPBACK).use { return port }
+            } catch (_: java.net.BindException) {
+                // Another app owns this port.
+            }
+        }
+        throw java.net.BindException("No local association port available")
+    }
 
     suspend fun connect(port: Int, timeoutMs: Long = 30_000): MwaTransport {
         require(port in 1..65535) { "Invalid association port" }
@@ -265,7 +294,13 @@ private class SocketTransport(
     }
 
     private fun readFrame() {
-        val b0 = input.readUnsignedByte()
+        val b0 = input.read()
+        if (b0 == -1) {
+            // Local clients can end the association by closing TCP between messages.
+            if (fragmented) throw EOFException("Truncated WebSocket message")
+            terminate(null)
+            return
+        }
         val b1 = input.readUnsignedByte()
         val fin = b0 and 128 != 0
         val opcode = b0 and 15
