@@ -382,6 +382,18 @@ async function coreConfirmationFixture(session: ReturnType<typeof createArtemisS
     return confirmed.slot;
 }
 void coreConfirmationFixture;
+
+import { createArtemisResourceEstimator, reserveArtemisResourceLimits } from "@selenus/artemis-core/resources";
+const coreEstimate = createArtemisResourceEstimator({ rpc: structuralRpc, computeMarginBps: 1000 });
+const resourceHead = reserveArtemisResourceLimits({ ...corePlanHead(), version: 1 as const });
+void coreEstimate(resourceHead, { minContextSlot: 1n }).then(result => {
+    const bytes: number = result.loadedAccountsDataSizeLimit;
+    return bytes;
+});
+void createArtemisTransactionMessageSender({ rpc: structuralRpc, tracker: coreTracker,
+    prepareTransactionMessage: coreEstimate.prepare, signTransactionMessage: signArtemisKitTransactionMessage });
+// @ts-expect-error slots are bigint
+void coreEstimate(resourceHead, { minContextSlot: 1 });
 // A plan runs end to end: the sender gives each message a blockhash, signs it, sends it and confirms it.
 const coreSender = createArtemisTransactionMessageSender({ rpc: structuralRpc, tracker: coreTracker,
     signTransactionMessage: signArtemisKitTransactionMessage, skipPreflight: true });

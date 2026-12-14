@@ -23,6 +23,7 @@ node --test ${ARTEMIS_TEST_CONCURRENCY:+--test-concurrency="$ARTEMIS_TEST_CONCUR
   tools/artemis-kit-adapter/codama.contract.cjs \
   tools/artemis-kit-adapter/solana-programs.contract.cjs \
   tools/artemis-kit-adapter/plans.contract.cjs \
+  tools/artemis-kit-adapter/resources.contract.cjs \
   tools/artemis-kit-adapter/confirmation.contract.cjs \
   tools/artemis-kit-adapter/v1.contract.cjs \
   tools/artemis-kit-adapter/v1-prepared.contract.cjs \
@@ -148,4 +149,5 @@ if [[ "${ARTEMIS_BENCHMARK:-0}" == 1 ]]; then
   node tools/artemis-kit-adapter/bench-rpc-api.cjs --kit "$work/adapter"
   node tools/artemis-kit-adapter/bench-programs.cjs --kit "$work/adapter" --idl "$work/idl"
   node tools/artemis-kit-adapter/bench-plans.cjs --kit "$work/adapter"
+  node tools/artemis-kit-adapter/bench-resources.cjs --kit "$work/adapter"
 fi

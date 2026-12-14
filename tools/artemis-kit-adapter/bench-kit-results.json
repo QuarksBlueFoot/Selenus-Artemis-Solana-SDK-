@@ -24,7 +24,9 @@
     "solana-programs-core.js": "32097e0144dc6f5f255c418eb309dcc19f0e3c24",
     "bench-programs.cjs": "0a184dd2af8a027576c06248fd14b8b4c9757c24",
     "plans-core.js": "6d86ab7a14af11450f6bedf8d9acf289fff6c5b3",
-    "bench-plans.cjs": "c3ff861536266f9bca063d648c734b1744fba3a0"
+    "bench-plans.cjs": "c3ff861536266f9bca063d648c734b1744fba3a0",
+    "resources-core.js": "410173103fe4ed61eaf3a7279e84f83eda7c34b6",
+    "bench-resources.cjs": "b0ae99bd3afbb9f31ade92f6becabea5217358de"
   },
   "cpu": "13th Gen Intel(R) Core(TM) i9-13900K",
   "platform": "win32",
@@ -39,7 +41,8 @@
     "The key runs were taken later on the same machine with nothing else running, against Kit 8.6.0 installed from the registry into a separate directory. Kit's rows call the platform's native Ed25519 through WebCrypto, awaited one at a time.",
     "The RPC API runs were taken later on the same machine with nothing else running. A host answers prepared text, so no socket is involved; Kit's rows are createSolanaRpcFromTransport over a transport using Kit's own bigint writer and parser. binary-core.js gained encodeField and getConstants after the layout runs; the code those runs timed is unchanged.",
     "The program client runs were taken later on the same machine with nothing else running, against @solana-program/system 0.16.0, token 0.18.0 and token-2022 0.20.2 on Kit 8.6.0. The Token-2022 client on the Artemis side is read from the published IDL at run time. Sizes are characters of unminified source for the program layer only. Samples for the two build rows sit at two levels about a factor of two apart on both sides; a repeat of the Node 26 run pinned to one core gave medians of 1.06 / 1.73 and 1.02 / 1.83 microseconds for them.",
-    "The plan runs were taken later on the same machine with other programs running, against the planner of Kit 8.6.0, and the two transaction plans were deeply equal before timing. They used kit-transaction-core.js at blob 2b9662e50bf169db9c66956a00c1e5abd737b07b, which adds the running size to the source the transaction runs timed; the code those runs timed is unchanged. Kit's slowest rows are one plan per sample."
+    "The plan runs were taken later on the same machine with other programs running, against the planner of Kit 8.6.0, and the two transaction plans were deeply equal before timing. They used kit-transaction-core.js at blob 2b9662e50bf169db9c66956a00c1e5abd737b07b, which adds the running size to the source the transaction runs timed; the code those runs timed is unchanged. Kit's slowest rows are one plan per sample.",
+    "Resource estimates use a fixed response without a network or validator. One run per Node version, nine samples each, with the order of the libraries alternating."
   ],
   "runs": [
     {
@@ -1704,6 +1707,115 @@
                 "median": 91.0452,
                 "iterations": 2,
                 "samples": [107.9117, 84.81, 95.5516, 91.0452, 99.0943, 94.8326, 85.8587, 80.8175, 88.9009]
+              }
+            ]
+          }
+        ]
+      },
+      "resources": {
+        "unit": "microseconds per call",
+        "rounds": 9,
+        "rpc": "fixed response, no network",
+        "results": [
+          {
+            "name": "estimate legacy (one transfer)",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 260,
+                "median": 7.4038,
+                "samples": [7.4038, 8.2754, 7.7135, 9.0188, 8.4512, 6.0138, 6.1788, 5.965, 6.0381]
+              },
+              {
+                "name": "kit",
+                "iterations": 118,
+                "median": 120.9593,
+                "samples": [137.9593, 133.5669, 125.1788, 126.4161, 108.7695, 109.0347, 107.0949, 120.9593, 108.7263]
+              }
+            ]
+          },
+          {
+            "name": "prepare legacy (one transfer)",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 3105,
+                "median": 3.7907,
+                "samples": [3.9867, 3.8489, 3.6255, 3.809, 3.7907, 3.7888, 3.7862, 3.7247, 3.8119]
+              },
+              {
+                "name": "kit",
+                "iterations": 330,
+                "median": 96.9818,
+                "samples": [108.3942, 108.5882, 96.9818, 95.4667, 106.3821, 91.6885, 91.9067, 97.6509, 92.3321]
+              }
+            ]
+          },
+          {
+            "name": "estimate V0 (12 transfers)",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 928,
+                "median": 11.2336,
+                "samples": [14.3241, 12.2738, 11.6036, 10.7994, 10.7129, 10.8819, 11.2336, 11.3405, 10.7051]
+              },
+              {
+                "name": "kit",
+                "iterations": 82,
+                "median": 340.0841,
+                "samples": [347.4488, 350.3439, 329.4768, 337.5866, 349.9293, 336.5927, 328.6293, 354.3634, 340.0841]
+              }
+            ]
+          },
+          {
+            "name": "prepare V0 (12 transfers)",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 2850,
+                "median": 11.0316,
+                "samples": [10.9828, 10.7116, 10.8656, 12.0604, 11.3297, 11.1297, 11.0079, 11.0316, 11.6468]
+              },
+              {
+                "name": "kit",
+                "iterations": 99,
+                "median": 337.8253,
+                "samples": [355.6737, 329.5374, 349.7, 337.8253, 334.2505, 340.6596, 321.9424, 340.6768, 328.6929]
+              }
+            ]
+          },
+          {
+            "name": "estimate V1 (12 transfers)",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 1518,
+                "median": 10.6501,
+                "samples": [11.3949, 11.2549, 10.635, 10.6501, 10.98, 10.598, 10.3354, 10.8106, 10.4077]
+              },
+              {
+                "name": "kit",
+                "iterations": 72,
+                "median": 321.7597,
+                "samples": [328.1694, 331.7958, 321.7597, 335.9319, 312.0139, 314.5042, 328.1792, 320.5222, 313.3333]
+              }
+            ]
+          },
+          {
+            "name": "prepare V1 (12 transfers)",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 2913,
+                "median": 10.9892,
+                "samples": [11.0917, 10.726, 10.9651, 10.5034, 10.8274, 11.0839, 11.0971, 10.9892, 10.9907]
+              },
+              {
+                "name": "kit",
+                "iterations": 95,
+                "median": 316.3432,
+                "samples": [301.3189, 322.4874, 323.1232, 314.8347, 316.5211, 316.3432, 319.8063, 311.3621, 314.1284]
               }
             ]
           }
@@ -3426,6 +3538,115 @@
                 "median": 67.8899,
                 "iterations": 2,
                 "samples": [67.8899, 71.2422, 69.5078, 75.7204, 60.289, 62.0537, 53.9661, 65.6475, 73.3]
+              }
+            ]
+          }
+        ]
+      },
+      "resources": {
+        "unit": "microseconds per call",
+        "rounds": 9,
+        "rpc": "fixed response, no network",
+        "results": [
+          {
+            "name": "estimate legacy (one transfer)",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 790,
+                "median": 2.4595,
+                "samples": [2.6492, 3.0981, 2.4595, 2.3994, 2.2086, 2.3735, 2.6423, 2.3965, 2.7782]
+              },
+              {
+                "name": "kit",
+                "iterations": 170,
+                "median": 65.5541,
+                "samples": [78.8529, 83.4488, 65.8265, 63.5724, 65.1229, 63.9524, 63.8824, 71.8253, 65.5541]
+              }
+            ]
+          },
+          {
+            "name": "prepare legacy (one transfer)",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 1753,
+                "median": 2.3867,
+                "samples": [2.396, 2.5534, 2.3867, 2.5911, 2.3524, 2.1059, 2.1845, 2.2269, 2.439]
+              },
+              {
+                "name": "kit",
+                "iterations": 367,
+                "median": 65.4392,
+                "samples": [65.4392, 69.0924, 122.0237, 74.7305, 66.8166, 60.2163, 60.1392, 59.9379, 60.236]
+              }
+            ]
+          },
+          {
+            "name": "estimate V0 (12 transfers)",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 1371,
+                "median": 5.9547,
+                "samples": [6.4965, 5.5821, 6.1691, 5.9547, 6.1077, 5.7952, 6.5459, 5.6251, 5.9301]
+              },
+              {
+                "name": "kit",
+                "iterations": 72,
+                "median": 232.8236,
+                "samples": [226.4597, 234.5806, 232.8236, 235.1125, 229.7403, 239.9514, 232.5958, 222.3181, 235.3972]
+              }
+            ]
+          },
+          {
+            "name": "prepare V0 (12 transfers)",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 5229,
+                "median": 5.9817,
+                "samples": [5.9, 5.9817, 5.8311, 6.2809, 6.2071, 5.7881, 5.6124, 6.1304, 6.0686]
+              },
+              {
+                "name": "kit",
+                "iterations": 130,
+                "median": 231.7546,
+                "samples": [231.7546, 223.1008, 231.32, 254.9754, 235.1923, 216.8615, 245.5231, 246.5992, 223.7577]
+              }
+            ]
+          },
+          {
+            "name": "estimate V1 (12 transfers)",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 2078,
+                "median": 5.5145,
+                "samples": [6.1991, 6.1047, 6.3626, 5.5125, 5.4027, 5.5128, 5.5145, 5.6724, 5.3339]
+              },
+              {
+                "name": "kit",
+                "iterations": 136,
+                "median": 213.5691,
+                "samples": [216.0934, 219.5809, 212.1441, 203.7676, 218.2007, 221.1015, 208.4728, 213.5691, 210.725]
+              }
+            ]
+          },
+          {
+            "name": "prepare V1 (12 transfers)",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 5393,
+                "median": 5.6617,
+                "samples": [5.7411, 6.0935, 5.6494, 5.564, 5.6617, 5.7773, 5.5464, 5.9236, 5.6431]
+              },
+              {
+                "name": "kit",
+                "iterations": 150,
+                "median": 207.2973,
+                "samples": [209.2467, 204.6693, 204.8953, 207.2973, 207.3347, 207.8293, 202.7507, 208.3467, 201.528]
               }
             ]
           }

@@ -790,6 +790,52 @@ Every transfer goes to its own destination, as in an airdrop. Kit's planner took
 
 `planArtemisTransactions` and the planner that returns a promise took the same time within the spread of the samples, so the table gives the promise-returning one. Kit's slowest rows are one plan per sample. Other programs were running on the machine. An earlier run was faster on both sides, 0.81 ms against 12.2 s for the unordered transfers on Node 26, with ratios in similar ranges. One machine, no Hermes, browser or device measurement; [raw samples](bench-kit-results.json).
 
+## Estimating resource limits
+
+The `/resources` entry point works with the RPC object returned by `createArtemisRpc` or Kit's `createSolanaRpc`. It is also available from `@selenus/artemis-kit-adapter/resources`.
+
+```ts
+import { createArtemisResourceEstimator, reserveArtemisResourceLimits } from '@selenus/artemis-core/resources';
+import { createArtemisTransactionMessageSender } from '@selenus/artemis-core/confirmation';
+
+const estimate = createArtemisResourceEstimator({ rpc, computeMarginBps: 1000 });
+const createTransactionMessage = () =>
+    reserveArtemisResourceLimits({ version: 0 as const, feePayer: payer, instructions: [] });
+
+const sender = createArtemisTransactionMessageSender({
+    rpc, tracker, signTransactionMessage: signArtemisKitTransactionMessage,
+    prepareTransactionMessage: estimate.prepare
+});
+```
+
+Pass `createTransactionMessage` to the [planner](#transaction-plans) and `sender` to the executor as `executeTransactionMessage`. Reserving zero limits before packing leaves exactly enough space to fill them before signing. Never sign the placeholders. The sender calls `estimate.prepare` after setting the lifetime. It skips the RPC when all required limits are already set.
+
+For a measurement alone, use `await estimate(message, { commitment: 'confirmed', minContextSlot, abortSignal })`. This always simulates and returns `computeUnitLimit` and, when reported, `loadedAccountsDataSizeLimit`. Calling both functions on the same unbudgeted message costs two simulations.
+
+- The probe is unsigned with signature verification disabled. The node replaces the recent blockhash unless the transaction uses a durable nonce. Neither function signs or submits the transaction.
+- On legacy and V0 messages, preparation fills the compute limit. V1 also needs a loaded account size. Missing limits and zeroes are placeholders. As in Kit 8.6.0, 1,400,000 compute units also counts as provisional, while an explicit 64 MiB loaded size stays in place. Priority fees and other explicit limits are preserved.
+- Both margins default to zero and apply only to limits filled by `prepare`. The example adds 10% to measured compute, rounded up. `loadedAccountsMarginBytes` adds a fixed number of bytes on V1. The result is capped at 1,400,000 units and 64 MiB. State and execution costs can change between simulation and landing.
+- A failed simulation throws `ArtemisResourceError` with `reason` set to `simulation`. Inspect `slot`, `cause` and `simulation?.logs` even when the node omits the counters. Missing compute usage or a missing V1 loaded size also fails. The estimator rejects duplicate or malformed compute limit instructions and oversized probes before calling the node.
+
+With the default Artemis RPC, identical probes started in the same tick share an exchange. In the [resource tests](resources.contract.cjs), 256 callers receive their own results from one request, even when another caller cancels. A later call, a different message or a different minimum slot starts a new exchange.
+
+The [upstream comparison](upstream.contract.mjs) checks 432 messages against Kit 8.6.0, including the exact simulation bytes and options, reservations and prepared messages. An unsigned V0 transfer on devnet measured 300 compute units and 228 loaded bytes. A second simulation accepted the filled limit. The V1 comparison uses scripted responses.
+
+### Estimation time on Node
+
+Each cell gives Artemis / Kit 8.6.0 in microseconds per call. `bench-resources.cjs` checks the request and the result before timing nine alternating rounds. Both sides receive an immediate fixed response. The measurements cover local work around the simulation and exclude network and validator time.
+
+| Work | Node 22.16.0 | Node 26.15.0 |
+| --- | ---: | ---: |
+| Estimate a legacy transfer | 7.40 / 120.96 | 2.46 / 65.55 |
+| Estimate and fill a legacy transfer | 3.79 / 96.98 | 2.39 / 65.44 |
+| Estimate 12 transfers, V0 | 11.23 / 340.08 | 5.95 / 232.82 |
+| Estimate and fill 12 transfers, V0 | 11.03 / 337.83 | 5.98 / 231.75 |
+| Estimate 12 transfers, V1 | 10.65 / 321.76 | 5.51 / 213.57 |
+| Estimate and fill 12 transfers, V1 | 10.99 / 316.34 | 5.66 / 207.30 |
+
+One desktop run per Node version. The first Node 22 row varied enough that the estimate alone took longer than estimating and filling. See the [raw samples](bench-kit-results.json) and [the separate Seeker run](#resource-estimates-on-hermes).
+
 ## Sending and confirming
 
 The /confirmation entry point sends a signed transaction and follows it to a verdict. It covers Kit's `sendAndConfirmTransactionFactory`, its durable nonce twin, `sendTransactionWithoutConfirmingFactory`, `airdropFactory` and the waits of `@solana/transaction-confirmation`, without Kit and over HTTP alone. A WebSocket is optional. It also supplies the function a [plan executor](#transaction-plans) runs for each transaction.
@@ -864,7 +910,7 @@ The sender gives a planned message a lifetime when it has none, from one `getLat
 - A wait for a signature with no lifetime given ends as `timeout` after Kit's limits, 30 seconds for `processed` and 60 otherwise, unless `timeoutMs` is set. With a lifetime there is no time limit unless one is set.
 - Without a subscription a confirmation is seen at the next status request, so it is reported later than a WebSocket reports it: 400 ms between requests for the first four seconds, 800 ms to twelve, then two seconds. The [timings](#confirmation-timings) below show the difference. With a subscription the requests are two seconds apart and act as the fallback.
 - The wallet path trusts the lifetime of the message it was given. A wallet that replaces the blockhash makes that wrong, so set `timeoutMs` for one.
-- Nothing here estimates compute units or sets priority fees. `prepareTransactionMessage` is where an application does it.
+- Use [the resource estimator](#estimating-resource-limits) as `prepareTransactionMessage` to fill limits. Your application chooses the priority fee.
 
 ### Evidence
 
@@ -902,7 +948,7 @@ Each file is prepared the way a React Native release build prepares it: one bund
 
 ### Tests
 
-21 test files run on the phone and all 132 tests in them pass, including the Kit transaction fixtures, the planner, the confirmation tracker, the subscription session, the program clients and `keys-engine`, whose digest over keys, signatures, curve answers, derived addresses and signed transfers equals the one computed on Node. The cancellation tests run there against the real `abort-controller` package, which is React Native's `AbortController`. Test files that need Node itself (its crypto as the reference, its `vm`, the packaging checks) stay on the desk.
+22 test files run on the phone and all 142 tests in them pass, including the Kit transaction fixtures, the planner, the confirmation tracker, the subscription session, the program clients and `keys-engine`, whose digest over keys, signatures, curve answers, derived addresses and signed transfers equals the one computed on Node. The cancellation tests run there against the real `abort-controller` package, which is React Native's `AbortController`. Test files that need Node itself (its crypto as the reference, its `vm`, the packaging checks) stay on the desk.
 
 The phone found three faults that no desktop run had, all fixed before these numbers were taken: `utf8` layout fields threw because Hermes has no `TextDecoder`; cancellation relied on `signal.reason` and `throwIfAborted`, which React Native's signal does not have; and the Fetch RPC host refused every response because React Native's `fetch` has no response stream. They are described under [strict UTF-8](#strict-utf-8) and [Fetch without response streams](#fetch-without-response-streams-react-native).
 
@@ -1002,9 +1048,22 @@ Five samples per side, one plan per sample for Kit; the two plans were asserted 
 
 There is no Kit column. Kit signs through WebCrypto, Hermes has none, and which polyfill an application installs (a native module or a JavaScript one) decides Kit's figure. These are pure JavaScript Ed25519 on an interpreter: usable for a wallet action, and slower than a native signer would be.
 
+### Resource estimates on Hermes
+
+Both libraries received the same fixed response from an in-memory RPC. These medians measure local preparation, serialization and handling of the response. They exclude network and validator time. Each row has nine warmed samples with the order of the libraries alternating. [Raw samples](hermes/results/seeker-bench-resources.json)
+
+| Work on the Seeker | Artemis (µs) | Kit 8.6.0 (µs) | Kit / Artemis |
+| --- | ---: | ---: | ---: |
+| Estimate a legacy transfer | 100.4 | 2,734.9 | 27.2 |
+| Estimate and fill a legacy transfer | 102.3 | 2,711.7 | 26.5 |
+| Estimate 12 transfers, V0 | 353.8 | 9,996.7 | 28.3 |
+| Estimate and fill 12 transfers, V0 | 358.6 | 10,061.0 | 28.1 |
+| Estimate 12 transfers, V1 | 336.3 | 8,843.1 | 26.3 |
+| Estimate and fill 12 transfers, V1 | 340.7 | 8,855.0 | 26.0 |
+
 ### Limits of these numbers
 
-One device, one run of each benchmark (the transaction and Base58 benchmarks twice). The battery reported 26 to 31 °C throughout, on USB power. The process is a shell process running the Hermes library, not an application: no React Native bridge, no UI thread, and possibly different cores than a foreground app gets. The figures compare two libraries on the same engine, device and process. They do not predict an application's frame times, and they say nothing about signing through a wallet, the network, or iOS. The raw samples are in [hermes/results/](hermes/results/).
+One device. The transaction, Base58, layout and resource benchmarks ran twice. The battery reported 25 to 31 °C throughout, on USB power. The process is a shell process running the Hermes library, not an application: no React Native bridge, no UI thread, and possibly different cores than a foreground app gets. The figures compare two libraries on the same engine, device and process. They do not predict an application's frame times, and they say nothing about signing through a wallet, the network, or iOS. The raw samples are in [hermes/results/](hermes/results/).
 
 ## Upstream-neutral Artemis Core package
 

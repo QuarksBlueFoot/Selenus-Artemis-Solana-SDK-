@@ -528,3 +528,17 @@ createArtemisConfirmationTracker(ownRpc, { commitment: "recent" });
 void overKit.confirm("signature", { lastValidBlockHeight: 10 });
 // @ts-expect-error a subscription source is not an RPC object
 createArtemisConfirmationTracker(kitRpcSubscriptions);
+
+import { createArtemisResourceEstimator, reserveArtemisResourceLimits } from "@selenus/artemis-kit-adapter/resources";
+const kitEstimate = createArtemisResourceEstimator({ rpc: kitRpcForConfirmation });
+const kitReserved: typeof kitMessage = reserveArtemisResourceLimits(kitMessage);
+const kitPrepared: Promise<typeof kitMessage> = kitEstimate.prepare(kitReserved, { commitment: "confirmed" });
+void kitPrepared;
+void createArtemisResourceEstimator({ rpc: ownRpc })(kitMessage).then(result => {
+    const size: number | undefined = result.loadedAccountsDataSizeLimit;
+    // @ts-expect-error a V0 response may omit the loaded data size
+    const required: number = result.loadedAccountsDataSizeLimit;
+    return [size, required];
+});
+// @ts-expect-error the estimator requires a simulation RPC
+createArtemisResourceEstimator({ rpc: kitRpcSubscriptions });

@@ -2332,6 +2332,95 @@ test('devnet runs every transaction of a plan in simulation', { skip: !live }, a
 
 import * as artemisConfirmation from '@selenus/artemis-kit-adapter/confirmation';
 
+import { createArtemisResourceEstimator, reserveArtemisResourceLimits, ArtemisResourceError } from '@selenus/artemis-kit-adapter/resources';
+
+test('resource estimates send the same probes as Kit and fill the same limits', async () => {
+    const address = n => encodeArtemisAddress(new Uint8Array(32).fill(n));
+    const feePayer = { address: address(1) }, config = { commitment: 'confirmed', minContextSlot: 9999n };
+    const calls = [];
+    let value;
+    const rpc = { simulateTransaction(wire, options) {
+        return { async send(args) {
+            calls.push({ wire, options, args });
+            return { context: { slot: 10000n }, value };
+        } };
+    } };
+    const ours = createArtemisResourceEstimator({ rpc });
+    const theirs = kitNs.estimateResourceLimitsFactory({ rpc });
+    const set = kitNs.estimateAndSetResourceLimitsFactory(theirs);
+    let count = 0;
+    for (const version of ['legacy', 0, 1]) for (let i = 0; i < 144; i++) {
+        const instructions = [];
+        let message = { version, feePayer, instructions };
+        if (i % 3 === 1) message.lifetimeConstraint = { blockhash: address(7), lastValidBlockHeight: 8n };
+        if (i % 3 === 2) {
+            message.lifetimeConstraint = { nonce: address(8) };
+            instructions.push({ programAddress: '1'.repeat(32), data: Uint8Array.of(4, 0, 0, 0), accounts: [
+                { address: address(9), role: 1 }, { address: 'SysvarRecentB1ockHashes11111111111111111111', role: 0 },
+                { address: feePayer.address, role: 2 }
+            ] });
+        }
+        const account = { address: address(5), role: i % 2 };
+        if (version === 0 && i % 2) Object.assign(account, { lookupTableAddress: address(6), addressIndex: 2 });
+        instructions.push({ programAddress: address(2), accounts: [account], data: new Uint8Array(i).fill(i) });
+        if (version === 1) message.config = { priorityFeeLamports: BigInt(i), heapSize: 65536 };
+        else if (i % 2) message = kitNs.setTransactionMessageComputeUnitPrice(1234n, message);
+        const units = [undefined, 0, 1400000, 123456][Math.floor(i / 3) % 4];
+        const bytes = [undefined, 0, 67108864, 400000][Math.floor(i / 12) % 4];
+        if (units !== undefined) message = kitNs.setTransactionMessageComputeUnitLimit(units, message);
+        if (bytes !== undefined) message = kitNs.setTransactionMessageLoadedAccountsDataSizeLimit(bytes, message);
+        value = { err: null, logs: [], unitsConsumed: i === 0 ? 0n : BigInt(200 + i * 9) };
+        if (version === 1 || i % 2) value.loadedAccountsDataSize = 1024 + i;
+        const before = structuredClone(message);
+        const planned = reserveArtemisResourceLimits(message);
+        assert.deepStrictEqual(planned, kitNs.fillTransactionMessageProvisoryResourceLimits(message));
+        const compare = async (local, reference) => {
+            calls.length = 0;
+            const expected = await reference(message, config);
+            const expectedCalls = calls.splice(0);
+            assert.deepStrictEqual(await local(message, config), expected);
+            assert.deepStrictEqual(calls, expectedCalls);
+        };
+        await compare(ours, theirs);
+        await compare(ours.prepare, set);
+        assert.deepStrictEqual(message, before);
+        count++;
+    }
+    assert.equal(count, 432);
+});
+
+test('resource estimation keeps the simulation error and logs even when the node omits the counters', async () => {
+    const value = { err: { InstructionError: [0, { Custom: 3 }] }, logs: ['failed'] };
+    const rpc = { simulateTransaction: () => ({ send: async () => ({ value, context: { slot: 42n } }) }) };
+    const message = { version: 1, feePayer: { address: encodeArtemisAddress(new Uint8Array(32).fill(5)) }, instructions: [] };
+    const ours = createArtemisResourceEstimator({ rpc });
+    await assert.rejects(ours(message), error => error instanceof ArtemisResourceError && error.reason === 'simulation' &&
+        error.simulation === value && error.cause === value.err && error.slot === 42n);
+    await assert.rejects(kitNs.estimateResourceLimitsFactory({ rpc })(message),
+        error => kitNs.isSolanaError(error, kitNs.SOLANA_ERROR__TRANSACTION__FAILED_TO_ESTIMATE_COMPUTE_LIMIT));
+});
+
+test('devnet measures resources for an unsigned transfer and accepts the filled budget', { skip: !live }, async t => {
+    const endpoint = process.env.ARTEMIS_DEVNET_RPC || 'https://api.devnet.solana.com';
+    const rpc = createArtemisRpc(endpoint), kitRpc = kitNs.createSolanaRpc(endpoint);
+    const payer = createArtemisNoopSigner(await rpc.getSlotLeader().send());
+    const destination = encodeArtemisAddress(crypto.getRandomValues(new Uint8Array(32)));
+    const message = { version: 0, feePayer: payer, instructions: [
+        artemisSystemProgram().instructions.transferSol({ source: payer, destination, amount: 1000000n })
+    ] };
+    const estimate = createArtemisResourceEstimator({ rpc });
+    const observed = await estimate(message);
+    const reference = await kitNs.estimateResourceLimitsFactory({ rpc: kitRpc })(message);
+    assert.deepStrictEqual(observed, reference);
+    assert.ok(observed.computeUnitLimit > 0);
+    const prepared = await estimate.prepare(reserveArtemisResourceLimits(message));
+    const wire = Buffer.from(encodeWithoutKit(compileWithoutKit(prepared))).toString('base64');
+    const { value } = await rpc.simulateTransaction(wire, { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true }).send();
+    assert.equal(value.err, null);
+    assert.equal(Number(value.unitsConsumed), observed.computeUnitLimit);
+    t.diagnostic('unsigned simulation used ' + value.unitsConsumed + ' units and loaded ' + value.loadedAccountsDataSize + ' bytes');
+});
+
 // A cluster on a virtual clock, with the HTTP methods and the subscriptions
 // Kit's confirmation uses. A slot is 400 ms and every slot has a block;
 // `confirmed` trails the tip by two slots and `finalized` by thirty-two.
