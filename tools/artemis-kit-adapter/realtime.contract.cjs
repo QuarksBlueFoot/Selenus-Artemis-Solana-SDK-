@@ -1048,3 +1048,44 @@ test("an AbortController that keeps no reason, as React Native's keeps none, sti
     leaving.abort();
     await assert.rejects(slow, aborted);
 }));
+
+test("independent cursors can join, drain and overflow at different frames", async () => {
+    let sink, request;
+    const session = api.createArtemisSubscriptionSession({
+        send(raw) { request = json.fromJson(raw); },
+        listen(listener) { sink = listener; return () => {}; },
+        close() {}
+    }, json, { queueCapacity: 256 });
+    const join = queueCapacity => session.subscribe("rootSubscribe", [], { queueCapacity });
+    const emit = n => {
+        const text = json.toJson({ jsonrpc: "2.0", method: "rootNotification",
+            params: { subscription: 1n, result: BigInt(n) } });
+        sink.message(text);
+        return text.length;
+    };
+    try {
+        const anchor = join(256);
+        sink.message(json.toJson({ jsonrpc: "2.0", id: request.id, result: 1n }));
+        const readers = [];
+        for (let n = 1; n <= 150; n++) {
+            const reader = join(256);
+            const small = join(1);
+            readers.push({ reader, small, n });
+            emit(n);
+            if (n % 3 === 0) assert.equal((await reader.next()).value, BigInt(n));
+            if (n % 7 === 0) reader.close();
+        }
+        anchor.close();
+        for (const { reader, small, n } of readers.reverse()) {
+            if (n === 150) assert.equal((await small.next()).value, 150n);
+            else await assert.rejects(small.next(), e => e.reason === "overflow");
+            small.close();
+            const expected = [];
+            if (n % 7) for (let i = n + Number(n % 3 === 0); i <= 150; i++) expected.push(BigInt(i));
+            if (expected.length) assert.deepEqual(await reader.readMany(), expected);
+            reader.close();
+        }
+        assert.equal(session.stats().bufferedChars, 0);
+        assert.equal(session.stats().leases, 0);
+    } finally { session.close(); }
+});

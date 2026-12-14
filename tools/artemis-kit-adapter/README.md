@@ -1344,7 +1344,21 @@ A custom `noneValue` is copied when the schema compiles. With a tag it follows t
 
 Offset callbacks are pure and work within the supplied byte view. `preOffset` moves the operation and `postOffset` decides where the next field starts. A post-offset write stages that view so a rejected cursor leaves the destination unchanged. The codec's encoded size stays the same. Use `write` with an existing buffer when a rule needs extra space.
 
-The pinned comparison covers valid inputs. TypeScript enum reflection, Kit's `Option<T>` object and its error codes remain outside this interface. Artemis uses null.
+Use `tsEnum` for a TypeScript enum object. Numeric reverse properties do not count as variants. By default the wire stores declaration positions, including for sparse values. Set `useValuesAsDiscriminators: true` for numeric wire values. The tag can be `u8`, `u16` or `u32`. Decoding returns the enum value. The encoder also accepts names at runtime and resolves a name that is itself a value as the value.
+
+```ts
+enum State { Queued = 5, Final = 12 }
+const status = compileArtemisLayout({
+    kind: "option", representation: "kit",
+    item: { kind: "tsEnum", members: State, useValuesAsDiscriminators: true }
+});
+status.encode({ __option: "Some", value: State.Final }); // 01 0c
+status.decode(Uint8Array.of(0)); // { __option: "None" }
+```
+
+Plain options still use null. Choose `representation: "kit"` per field to keep the tagged objects, including a present value containing an absent inner option. Malformed tags and collisions with a reserved marker are refused.
+
+The pinned tests check Kit's error guard and context for unknown enum values and tags, lexical discriminators, integer overflow and truncated integer input. These errors are RangeErrors with a SolanaError name and context. They do not require Kit. Other failures retain the layout's own errors.
 
 Evidence. The local contract binary-forms.contract.cjs compiles 4,500 generated schemas over three seeds and checks 13,500 values against an encoder written in the test from plain arrays and BigInt arithmetic, with Base58 by long division: encoded bytes, measured size, decode, a write at an offset that must leave neighboring bytes alone, and rejection of truncated and over-long input. It also holds hand-built Mint (82 bytes) and token account (165 bytes) fixtures with stale bytes in absent slots, every prefix at its boundary lengths, and address keys ordered against a byte sort. The upstream contract builds 1,200 schema pairs and compares 3,600 values with Kit 8.6.0 for encoded bytes, size, decode, read at an offset and fixed size, then places each self-delimiting layout inside a Kit struct through asArtemisCodec and compares again. Both passed on Node 22.16.0 and Node 26.15.0; the type fixtures passed TypeScript 5.9.3 with their expected rejections.
 
@@ -1425,7 +1439,7 @@ An account at a gate address that the Feature program does not own is an inactiv
 
 A single session from the staged /realtime export owns one already-connected text transport. It composes the existing lossless JSON codec without importing Kit, React Native or a WebSocket library. The optional createArtemisWebSocketHost adapter takes an already-open standard WebSocket; other platforms may implement the small text host interface. The connection must be dedicated to the session and preserve frame order; do not share it with unrelated RPC requests. For connections opened on demand, see the pool example below.
 
-Canonical parameter snapshots coalesce equivalent object-key orders into one remote subscription. Each local lease owns a bounded ring queue and at most one outstanding read. A notification is decoded once and deeply frozen, then shared across leases. Exact integer values are preserved by the injected Artemis JSON codec. Last-lease cancellation retires the upstream subscription, including acknowledgement-after-cancellation; a pending empty group can be rejoined. A retiring key cannot be reopened until its unsubscribe acknowledgement arrives. Signature subscriptions drain their terminal status and do not issue an unnecessary unsubscribe after the server's terminal notification.
+Canonical parameter snapshots coalesce equivalent object-key orders into one remote subscription. Each local lease has an independent cursor, a bounded backlog and at most one outstanding read. Queued readers share one chain of frames. Joining starts at the next frame. A frame leaves the backlog when its last reader advances or closes. A notification is decoded once and deeply frozen, then shared across leases. Exact integer values are preserved by the injected Artemis JSON codec. Last-lease cancellation retires the upstream subscription, including acknowledgement-after-cancellation; a pending empty group can be rejoined. A retiring key cannot be reopened until its unsubscribe acknowledgement arrives. Signature subscriptions drain their terminal status and do not issue an unnecessary unsubscribe after the server's terminal notification.
 
 ```ts
 import { createArtemisSubscriptionSession, createArtemisWebSocketHost } from '@selenus/artemis-core/realtime';
@@ -1436,7 +1450,7 @@ try { for await (const block of lease) { consume(block); } }
 finally { lease.close(); session.close(); }
 ```
 
-The bounded session rejects unknown subscription IDs, response correlation failures, reused remote IDs and invalid frames. Previously retired IDs may receive late notifications; they are not reused within a session. The default 4096 distinct-ID ceiling requires deliberate session rotation rather than an unbounded retired-ID map. A request acknowledgement timeout or uncertain unsubscribe terminates the session. Limits cover frame characters, request characters, groups, leases, per-lease queue counts and total buffered character charges; the latter charges source characters once per retained shared frame, not actual heap bytes. Per-lease queue counts separately bound reference storage. A slow consumer fails explicitly without discarding notifications for healthy peers. A socket loss terminates active leases. A signature lease with its terminal notification already captured may drain its completed queue without depending on the lost socket; explicit session close discards that queue. This detects local loss and explicit errors, not undetectable provider omissions. It does not promise contiguous slots, replay, exactly-once delivery or automatic recovery. Reconcile with authoritative state before creating a new session.
+The bounded session rejects unknown subscription IDs, response correlation failures, reused remote IDs and invalid frames. Previously retired IDs may receive late notifications; they are not reused within a session. The default 4096 distinct-ID ceiling requires deliberate session rotation rather than an unbounded retired-ID map. A request acknowledgement timeout or uncertain unsubscribe terminates the session. Limits cover frame characters, request characters, groups, leases, per-lease queue counts and total buffered character charges; the latter charges source characters once per retained shared frame, not actual heap bytes. Each reader holds only the endpoints and length of its own backlog. A slow consumer fails explicitly without discarding notifications for healthy peers. A socket loss terminates active leases. A signature lease with its terminal notification already captured may drain its completed queue without depending on the lost socket; explicit session close discards that queue. This detects local loss and explicit errors, not undetectable provider omissions. It does not promise contiguous slots, replay, exactly-once delivery or automatic recovery. Reconcile with authoritative state before creating a new session.
 
 Modern block subscriptions require explicit version 1 support. A null block or non-null error is a terminal block-gap for that group, never an empty successful block. See the [Solana blockSubscribe contract](https://solana.com/developers/docs/rpc/websocket/blocksubscribe) and [signatureSubscribe contract](https://solana.com/developers/docs/rpc/websocket/signaturesubscribe). The new isolated JavaScript tests use the actual Artemis lossless JSON codec and deterministic text hosts: 500 complete coalesced-subscription lifecycle models, cancellation before acknowledgement, exact u64 IDs and values, bounded queues, block failure, signature completion, malformed response/notification, unknown/reused IDs and transport cleanup. The Node contract also includes an acknowledgement timeout fixture. Standard socket adapter tests use a simulated socket, not a real validator or mobile device. No matched throughput, heap or upstream replacement claim is made; full package and actual Kit subscription transport conformance remain gates.
 
@@ -1522,14 +1536,16 @@ Pool and session leases share one immutable iterator result per notification. Ea
 
 | Node | Payload | Readers | Kit 8.6.0 | Kit on Artemis | Core next | Core readMany |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| 22.16.0 | slot | 64 | 38.69 | 21.68 | 13.77 | 11.35 |
-| 22.16.0 | slot | 256 | 71.79 | 55.36 | 28.50 | 18.92 |
-| 22.16.0 | account | 64 | 120.44 | 38.24 | 34.46 | 30.28 |
-| 22.16.0 | account | 256 | 193.34 | 115.12 | 67.61 | 46.92 |
-| 26.15.0 | slot | 64 | 40.34 | 31.89 | 12.53 | 10.83 |
-| 26.15.0 | slot | 256 | 123.03 | 105.62 | 46.57 | 35.03 |
-| 26.15.0 | account | 64 | 98.58 | 50.63 | 31.61 | 27.46 |
-| 26.15.0 | account | 256 | 160.96 | 108.98 | 56.35 | 37.69 |
+| 22.16.0 | slot | 64 | 36.62 | 21.05 | 13.50 | 11.03 |
+| 22.16.0 | slot | 256 | 69.72 | 53.53 | 26.66 | 18.00 |
+| 22.16.0 | account | 64 | 66.38 | 26.64 | 17.95 | 15.18 |
+| 22.16.0 | account | 256 | 101.33 | 60.36 | 32.63 | 23.59 |
+| 26.15.0 | slot | 64 | 28.23 | 21.00 | 11.73 | 9.72 |
+| 26.15.0 | slot | 256 | 63.32 | 55.18 | 24.21 | 17.28 |
+| 26.15.0 | account | 64 | 48.97 | 24.24 | 15.03 | 12.72 |
+| 26.15.0 | account | 256 | 87.69 | 61.93 | 29.27 | 21.77 |
 
-At 256 readers each run validates 262,144 deliveries. Batched reads took 25–34% less time than individual Core reads at this fan-out. At 1 or 16 readers they sometimes cost more. These are single Windows x64 runs with visible timing variation. Kit uses `ws` and Artemis uses the runtime WebSocket, so the totals include different socket implementations. The measurements exclude provider latency and phone performance.
+At 256 readers each run validates 262,144 deliveries. Batched reads took 26-32% less time than individual Core reads at this fan-out. These are single Windows x64 runs with visible timing variation. Kit uses `ws` and Artemis uses the runtime WebSocket, so the totals include different socket implementations. The measurements exclude provider latency and phone performance.
+
+Run `node --expose-gc tools/artemis-kit-adapter/bench-backlog.cjs` to measure the additional heap used by a full backlog. The benchmark creates 4,096 idle readers on one registration, collects garbage, queues 256 root notifications, collects again and takes the difference. On Node 26.15.0 the median of seven samples after a warmup fell from 8,613,856 bytes at `046b10c` to 42,312 bytes with shared cursors. Run the same script against the earlier module to reproduce the baseline. The samples vary with V8 garbage collection and exclude reader creation and socket buffers.
 

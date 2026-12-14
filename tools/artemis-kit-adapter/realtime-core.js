@@ -192,20 +192,17 @@ function openSession(host, codec, limits, pool) {
     let sequence=0,queuedChars=0,requestsSent=0,notifications=0,terminal=null,detach=()=>{};
     const done=Object.freeze({done:true,value:undefined});
     function gap(reason,message){return new ArtemisSubscriptionGapError(reason,message);}
-    // The payload is retained once regardless of the number of queued
-    // consumer references. Queue counts still bound reference storage.
-    function retain(entry){if(entry.refs++===0)queuedChars+=entry.chars;}
-    function release(entry){if(--entry.refs===0)queuedChars-=entry.chars;}
-    function clearQueue(lease){
-        if(lease.queue){
-            while(lease.size){
-                const entry=lease.queue[lease.head];
-                release(entry);
-                lease.queue[lease.head]=undefined;
-                lease.head=(lease.head+1)%lease.capacity;lease.size--;
-            }
-            lease.queue=null;lease.head=0;
-        }
+    // Queued readers of a registration always hold overlapping suffixes of
+    // one stream. Each frame needs just one successor, even for late readers.
+    function shift(lease) {
+        const entry = lease.head;
+        if (--lease.size) lease.head = entry.next;
+        else lease.head = lease.tail = null;
+        if (!--entry.refs) queuedChars -= entry.chars;
+        return entry;
+    }
+    function clearQueue(lease) {
+        while (lease.size) shift(lease);
     }
     function checkHeartbeat() {
         heartbeatTimer = null;
@@ -362,9 +359,11 @@ function openSession(host, codec, limits, pool) {
             settle(lease,"failed",gap("overflow","Subscription consumer exceeded its notification budget"));
             return;
         }
-        if(!lease.queue)lease.queue=new Array(lease.capacity);
-        lease.queue[(lease.head+lease.size)%lease.capacity]=entry;
-        lease.size++;retain(entry);
+        if (!lease.size) lease.head = entry;
+        else if (!lease.tail.next) lease.tail.next = entry;
+        lease.tail = entry;
+        lease.size++;
+        if (!entry.refs++) queuedChars += entry.chars;
     }
     function readMany(lease, limit) {
         bounded(limit, 1, lease.capacity, "read limit");
@@ -379,22 +378,15 @@ function openSession(host, codec, limits, pool) {
         const count = Math.min(lease.size, limit);
         const values = new Array(count);
         for (let i = 0; i < count; i++) {
-            const entry = lease.queue[lease.head];
-            values[i] = entry.step.value;
-            lease.queue[lease.head] = undefined;
-            lease.head = (lease.head + 1) % lease.capacity;
-            release(entry);
+            values[i] = shift(lease).step.value;
         }
-        lease.size -= count;
         if (!lease.size && lease.state === "draining") settle(lease, "closed");
         return Promise.resolve(values);
     }
     function next(lease){
         if(lease.state==="failed")return Promise.reject(lease.error);
         if(lease.size){
-            const entry=lease.queue[lease.head];
-            lease.queue[lease.head]=undefined;lease.head=(lease.head+1)%lease.capacity;lease.size--;
-            release(entry);
+            const entry = shift(lease);
             if(!lease.size&&lease.state==="draining")settle(lease,"closed");
             return entry.ready ??= Promise.resolve(entry.step);
         }
@@ -472,7 +464,7 @@ function openSession(host, codec, limits, pool) {
         // Every reader observes the same immutable step. Queued readers can
         // await a single settled promise while their queue positions stay independent.
         const step = Object.freeze({ done: false, value: freezeJson(result) });
-        const entry = { step, ready: null, chars, refs: 0 };
+        const entry = { step, ready: null, chars, refs: 0, next: null };
         notifications++;
         for(const lease of group.members)deliver(lease,entry);
         if(final)for(const lease of group.members)drain(lease);
@@ -524,7 +516,7 @@ function openSession(host, codec, limits, pool) {
             shared.retain();
             return shared;
         }
-        const lease={group,capacity,signal,state:"active",queue:null,head:0,size:0,waiter:null,ready:null,readers:1,publishers};
+        const lease={group,capacity,signal,state:"active",head:null,tail:null,size:0,waiter:null,ready:null,readers:1,publishers};
         lease.abort=()=>settle(lease,"failed",signal.reason??gap("aborted","Subscription lease aborted"));
         leases.add(lease);group.members.add(lease);
         if(signal)signal.addEventListener("abort",lease.abort,{once:true});
