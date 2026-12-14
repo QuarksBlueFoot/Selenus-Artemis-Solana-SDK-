@@ -28,11 +28,11 @@ export type ArtemisWireSchema = ArtemisWireScalar
      * item's width that is zero-filled when absent and not inspected on read.
      * `tag: "none"`: no tag, and a zero-filled slot means absent.
      */
-    | { readonly kind: "option"; readonly item: ArtemisWireSchema; readonly tag?: ArtemisWireTag | "none"; readonly fixed?: true; readonly remainder?: never }
+    | { readonly kind: "option"; readonly representation?: "kit"; readonly item: ArtemisWireSchema; readonly tag?: ArtemisWireTag | "none"; readonly fixed?: true; readonly remainder?: never }
     /** A nonempty byte marker in place of the omitted item. With no tag its prefix is reserved. */
-    | { readonly kind: "option"; readonly item: ArtemisWireSchema; readonly noneValue: Uint8Array; readonly tag?: ArtemisWireTag | "none"; readonly fixed?: never; readonly remainder?: never }
+    | { readonly kind: "option"; readonly representation?: "kit"; readonly item: ArtemisWireSchema; readonly noneValue: Uint8Array; readonly tag?: ArtemisWireTag | "none"; readonly fixed?: never; readonly remainder?: never }
     /** No tag: present when bytes remain. Only valid as the last thing in the layout. */
-    | { readonly kind: "option"; readonly item: ArtemisWireSchema; readonly remainder: true; readonly tag?: never; readonly fixed?: never }
+    | { readonly kind: "option"; readonly representation?: "kit"; readonly item: ArtemisWireSchema; readonly remainder: true; readonly tag?: never; readonly fixed?: never }
     /** The prefix counts payload bytes. The child must consume exactly that window. */
     | { readonly kind: "sizePrefix"; readonly prefix: ArtemisWireLengthPrefix; readonly maxLength: number; readonly item: ArtemisWireSchema }
     | { readonly kind: "hiddenPrefix"; readonly bytes: Uint8Array; readonly item: ArtemisWireSchema }
@@ -46,6 +46,7 @@ export type ArtemisWireSchema = ArtemisWireScalar
     | { readonly kind: "sentinelArray"; readonly item: ArtemisWireSchema; readonly sentinel: Uint8Array; readonly maxLength: number }
     /** `names`, one per variant in order, are not used by the layout: a program client reads and writes a named union as { __kind: "Name", ... }. */
     | { readonly kind: "union"; readonly variants: readonly (readonly [number, ArtemisWireSchema])[]; readonly tag?: ArtemisWireTag; readonly names?: readonly string[] }
+    | { readonly kind: "tsEnum"; readonly members: Readonly<Record<string, string | number>>; readonly tag?: ArtemisWireTag; readonly useValuesAsDiscriminators?: boolean }
     /** Named variants, written as their position in the list. */
     | { readonly kind: "enum"; readonly variants: readonly string[]; readonly tag?: ArtemisWireTag }
     | { readonly kind: "tuple"; readonly items: readonly ArtemisWireSchema[] }
@@ -54,6 +55,7 @@ export type ArtemisWireSchema = ArtemisWireScalar
     /** Zero bytes on write, skipped without inspection on read, absent from records. */
     | { readonly kind: "padding"; readonly length: number }
     | { readonly kind: "struct"; readonly fields: readonly (readonly [string, ArtemisWireSchema])[] };
+export type ArtemisOption<T> = { readonly __option: "Some"; readonly value: T } | { readonly __option: "None" };
 export type ArtemisWireValue<S extends ArtemisWireSchema> =
     S extends "bool" ? boolean :
     S extends "address" ? string :
@@ -63,6 +65,8 @@ export type ArtemisWireValue<S extends ArtemisWireSchema> =
     S extends { kind: "bitArray" } ? readonly boolean[] :
     S extends { kind: "utf8" } ? string :
     S extends { kind: "bigEndian" | "sizePrefix" | "hiddenPrefix"; item: infer I extends ArtemisWireSchema } ? ArtemisWireValue<I> :
+    S extends { kind: "tsEnum"; members: infer M } ? M[keyof M] :
+    S extends { kind: "option"; representation: "kit"; item: infer I extends ArtemisWireSchema } ? ArtemisOption<ArtemisWireValue<I>> :
     S extends { kind: "option"; item: infer I extends ArtemisWireSchema } ? ArtemisWireValue<I> | null :
     S extends { kind: "array" | "sentinelArray"; item: infer I extends ArtemisWireSchema } ? readonly ArtemisWireValue<I>[] :
     S extends { kind: "map"; key: infer K extends ArtemisWireKeySchema; value: infer V extends ArtemisWireSchema } ? ReadonlyMap<ArtemisWireValue<K>, ArtemisWireValue<V>> :

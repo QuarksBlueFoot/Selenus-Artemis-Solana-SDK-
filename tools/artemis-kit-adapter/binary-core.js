@@ -84,6 +84,98 @@ function counter(name, allowed, what) {
     return counters[name];
 }
 
+// Numeric TypeScript members also create reverse properties. Only a reciprocal
+// pair can remove a key from the declaration order.
+function reflectedEnum(members, tag = "u8", literal = false) {
+    if (!members || typeof members !== "object" || Array.isArray(members)) fail("Expected an enum object");
+    const head = counter(tag, TAGS, "enum tag");
+    const keys = Object.keys(members);
+    integer(keys.length, 1, 8192, "enum property count");
+    const table = new Map();
+    for (const key of keys) {
+        const entry = Object.getOwnPropertyDescriptor(members, key);
+        if (!entry || !own(entry, "value")) fail("Accessor enum member");
+        const value = entry.value;
+        if (typeof value !== "string" && !Number.isSafeInteger(value)) fail("Invalid enum member");
+        table.set(key, value);
+    }
+    const names = [], values = [];
+    for (const [key, value] of table) {
+        const reverse = table.get(value);
+        if (typeof reverse === "number" && String(reverse) === key) continue;
+        names.push(key);
+        values.push(value);
+    }
+    integer(names.length, 1, 4096, "enum member count");
+    if (literal && values.some(v => typeof v === "string")) {
+        codecError(8078022, "String enum values cannot be discriminators", {
+            stringValues: values.filter(v => typeof v === "string")
+        });
+    }
+    const codes = literal ? values : values.map((_, i) => i);
+    const encode = new Map(), decode = new Map();
+    for (let i = 0; i < names.length; i++) {
+        if (!encode.has(values[i])) encode.set(values[i], codes[i]);
+        decode.set(codes[i], values[i]);
+    }
+    for (let i = 0; i < names.length; i++) if (!encode.has(names[i])) encode.set(names[i], codes[i]);
+    function lookup(variant) {
+        const code = encode.get(variant);
+        if (code === undefined) {
+            const numericalValues = values.filter(v => typeof v === "number").sort();
+            codecError(8078010, "Unknown enum variant", {
+                variant, numericalValues, formattedNumericalValues: ranges(numericalValues),
+                stringValues: names.concat(values.filter(v => typeof v === "string"))
+            });
+        }
+        if (code < 0 || code > head.max) outOfRange(tag, code, 0, head.max);
+        return code;
+    }
+    return {
+        fixed: head.min, min: head.min,
+        size(value) { lookup(value); return head.min; },
+        put(value, c) { head.write(lookup(value), c); },
+        write(value, c) { head.write(encode.get(value), c); },
+        read(c) {
+            if (c.end - c.at < head.min) truncated(tag, c, head.min);
+            const discriminator = head.read(c);
+            const value = decode.get(discriminator);
+            if (value === undefined) {
+                const validDiscriminators = Array.from(decode.keys()).sort();
+                codecError(8078008, "Unknown enum discriminator", {
+                    discriminator, validDiscriminators, formattedValidDiscriminators: ranges(validDiscriminators)
+                });
+            }
+            return value;
+        }
+    };
+}
+
+function ranges(numbers) {
+    const spans = [];
+    for (let i = 0; i < numbers.length; i++) {
+        const start = numbers[i];
+        while (numbers[i + 1] === numbers[i] + 1) i++;
+        spans.push(start === numbers[i] ? String(start) : start + "-" + numbers[i]);
+    }
+    return spans.join(", ");
+}
+
+function codecError(code, message, fields) {
+    const error = new RangeError(message);
+    error.name = "SolanaError";
+    error.context = Object.freeze({ __code: code, ...fields });
+    throw error;
+}
+function outOfRange(codecDescription, value, min, max) {
+    codecError(8078011, "Invalid " + codecDescription, { codecDescription, value, min, max });
+}
+function truncated(codecDescription, c, expected) {
+    const bytesLength = c.end - c.at;
+    codecError(bytesLength ? 8078001 : 8078000, "Binary layout exceeds read/write window",
+        bytesLength ? { bytesLength, codecDescription, expected } : { codecDescription });
+}
+
 // Semantic ordering for the supported canonical key subset. Comparing the
 // little-endian serialization would give the wrong order for integers.
 function keyComparator(shape) {
@@ -153,6 +245,114 @@ function compileArtemisLayout(schema, options = {}) {
         made.put ??= (v, c) => { made.size(v, c); made.write(v, c); };
         return made;
     }
+    function option(s, depth, tail, missing) {
+        if (s.noneValue !== undefined) {
+            if (s.remainder !== undefined || s.fixed !== undefined) fail("A custom none value supplies its own extent");
+            const width = integer(byteArray(s.noneValue).length, 1, maxBytes, "none value width");
+            const marker = new Uint8Array(s.noneValue);
+            const tag = s.tag === "none" ? null : counter(s.tag ?? "u8", TAGS, "option tag");
+            const head = tag ? tag.min : 0;
+            const item = node(s.item, depth + 1, undefined, tail);
+            if (!tag && !tail && item.min < width) fail("A none value could overlap the following field");
+            const matches = (c, at, end) => {
+                if (end - at < width) return false;
+                for (let i = 0; i < width; i++) if (c.bytes[at + i] !== marker[i]) return false;
+                return true;
+            };
+            function place(v, c, method) {
+                if (tag) tag.write(v === missing ? 0 : 1, c);
+                if (v === missing) {
+                    c.bytes.set(marker, take(c, width));
+                } else {
+                    const start = c.at;
+                    item[method](v, c);
+                    if (!tag && matches(c, start, c.at)) fail("Option value starts with its none value");
+                }
+            }
+            return { fixed: item.fixed === width ? head + width : undefined, min: head + Math.min(item.min, width),
+                size(v, b) {
+                    if (v !== missing && !tag) b.staged = true;
+                    return sum(head, v === missing ? width : item.size(v, b), maxBytes);
+                },
+                write(v, c) { place(v, c, "write"); },
+                put(v, c) { place(v, c, "put"); },
+                read(c) {
+                    if (tag) {
+                        const present = tag.read(c);
+                        if (present === 1) return item.read(c);
+                        if (present !== 0) fail("Invalid option tag");
+                        if (!matches(c, c.at, c.end)) fail("Invalid option none value");
+                    } else if (!matches(c, c.at, c.end)) return item.read(c);
+                    take(c, width);
+                    return missing;
+                }
+            };
+        }
+        // Four forms: a tag followed by the item when present (the default),
+        // a tag followed by a fixed-width slot that is zero-filled when
+        // absent, no tag at all, where a zero-filled slot means absent, and
+        // a trailing value that is present when any bytes remain.
+        if(s.remainder===true){
+            if(s.tag!==undefined||s.fixed!==undefined)fail("A remainder option takes no tag");
+            const item=node(s.item,depth+1,undefined,true);
+            // A present value must leave at least one byte to be seen.
+            if(!item.min)fail("A remainder option needs an item at least one byte wide");
+            return {min:0,
+                size(v,b){return v === missing?0:item.size(v,b);},
+                write(v,c){if(v !== missing)item.write(v,c);},
+                read(c){return c.at<c.end?item.read(c):missing;}};
+        }
+        const zeroable=s.tag==="none";
+        if(s.fixed!==undefined&&s.fixed!==true)fail("Invalid option form");
+        const slot=zeroable||s.fixed===true;
+        const item=node(s.item,depth+1,undefined,tail&&!slot);
+        const tag=zeroable?null:counter(s.tag??"u8",TAGS,"option tag"),head=tag?tag.min:0;
+        // Around a zero-width item the encoding is the tag alone.
+        if(!slot)return {fixed:item.fixed===0?head:undefined,min:head,
+            size(v,b){return v === missing?head:sum(head,item.size(v,b),maxBytes);},
+            write(v,c){tag.write(v === missing?0:1,c);if(v !== missing)item.write(v,c);},
+            read(c){const t=tag.read(c);if(t>1)fail("Invalid option tag");return t?item.read(c):missing;}};
+        const width=item.fixed;
+        if(width===undefined||(zeroable&&width===0))fail("A fixed option needs a fixed-width item");
+        const total=sum(head,width,maxBytes);
+        const blank=(c,at)=>{for(let i=0;i<width;i++)if(c.bytes[at+i]!==0)return false;return true;};
+        return {fixed:total,min:total,
+            size(v,b){
+                if(v !== missing){
+                    item.size(v,b);
+                    // Whether a value collides with the empty slot is only
+                    // known from its bytes, so write it privately first.
+                    if(zeroable)b.staged=true;
+                }
+                return total;
+            },
+            write(v,c){
+                if(tag)tag.write(v === missing?0:1,c);
+                if(v === missing){const at=take(c,width);c.bytes.fill(0,at,at+width);return;}
+                const at=c.at;item.write(v,c);
+                if(zeroable&&blank(c,at))fail("Option value encodes as the empty slot");
+            },
+            put(v,c){
+                if(tag)tag.write(v === missing?0:1,c);
+                // The bytes a put composes into start as zeros.
+                if(v === missing){take(c,width);return;}
+                const at=c.at;item.put(v,c);
+                if(zeroable&&blank(c,at))fail("Option value encodes as the empty slot");
+            },
+            read(c){
+                if(tag){
+                    const t=tag.read(c);
+                    if(t>1)fail("Invalid option tag");
+                    // An absent slot is skipped, not checked: programs
+                    // clear the tag and leave the old bytes in place.
+                    if(!t){take(c,width);return missing;}
+                    return item.read(c);
+                }
+                if(width>c.end-c.at)fail("Binary layout exceeds read/write window");
+                if(blank(c,c.at)){take(c,width);return missing;}
+                return item.read(c);
+            }};
+    }
     function build(s, depth, prior, tail) {
         if (++nodes > 4096 || depth > 32) fail("Binary schema complexity exceeded");
         const little = s?.kind !== "bigEndian";
@@ -193,7 +393,7 @@ function compileArtemisLayout(schema, options = {}) {
             const bound = 1n << BigInt(bits - (signed ? 1 : 0));
             const min = signed ? -bound : 0n, max = bound - 1n;
             function size(v) {
-                if (typeof v !== "bigint" || v < min || v > max) fail("Invalid " + s);
+                if (typeof v !== "bigint" || v < min || v > max) outOfRange(s, v, min, max);
                 return width;
             }
             if (bits > 64) {
@@ -220,13 +420,20 @@ function compileArtemisLayout(schema, options = {}) {
             const method = (bits === 64 ? "Big" : "") + (signed ? "Int" : "Uint") + bits;
             const get = DataView.prototype["get" + method], set = DataView.prototype["set" + method];
             const low = Number(min), high = Number(max);
+            function check(v) {
+                if (!Number.isSafeInteger(v) || v < low || v > high) outOfRange(s, v, low, high);
+                return width;
+            }
             return { fixed: width, min: width,
-                size: bits === 64 ? size : v => { integer(v, low, high, s); return width; },
+                size: bits === 64 ? size : check,
                 write(v, c) { set.call(c.view, take(c, width), v, little); },
                 put: bits === 64
                     ? (v, c) => { size(v); set.call(c.view, take(c, width), v, little); }
-                    : (v, c) => { integer(v, low, high, s); set.call(c.view, take(c, width), v, little); },
-                read(c) { return get.call(c.view, take(c, width), little); }
+                    : (v, c) => { check(v); set.call(c.view, take(c, width), v, little); },
+                read(c) {
+                    if (c.end - c.at < width) truncated(s, c, width);
+                    return get.call(c.view, take(c, width), little);
+                }
             };
         }
         if (!s || typeof s !== "object") fail("Invalid binary schema");
@@ -369,114 +576,31 @@ function compileArtemisLayout(schema, options = {}) {
                 }
             };
         }
-        if (s.kind === "option") {
-            if (s.noneValue !== undefined) {
-                if (s.remainder !== undefined || s.fixed !== undefined) fail("A custom none value supplies its own extent");
-                const width = integer(byteArray(s.noneValue).length, 1, maxBytes, "none value width");
-                const marker = new Uint8Array(s.noneValue);
-                const tag = s.tag === "none" ? null : counter(s.tag ?? "u8", TAGS, "option tag");
-                const head = tag ? tag.min : 0;
-                const item = node(s.item, depth + 1, undefined, tail);
-                if (!tag && !tail && item.min < width) fail("A none value could overlap the following field");
-                const matches = (c, at, end) => {
-                    if (end - at < width) return false;
-                    for (let i = 0; i < width; i++) if (c.bytes[at + i] !== marker[i]) return false;
-                    return true;
-                };
-                function place(v, c, method) {
-                    if (tag) tag.write(v === null ? 0 : 1, c);
-                    if (v === null) {
-                        c.bytes.set(marker, take(c, width));
-                    } else {
-                        const start = c.at;
-                        item[method](v, c);
-                        if (!tag && matches(c, start, c.at)) fail("Option value starts with its none value");
-                    }
+        if (s.kind === "option" && s.representation !== undefined) {
+            if (s.representation !== "kit") fail("Unknown option representation");
+            // A private marker keeps Some(null) distinct from None, even in nested layouts.
+            const missing = Symbol();
+            const inner = option(s, depth, tail, missing);
+            const unwrap = value => {
+                if (value === null) return missing;
+                if (typeof value !== "object" || !own(value, "__option")) return value;
+                const tag = fieldValue(value, "__option");
+                if (tag === "Some") return fieldValue(value, "value");
+                if (tag === "None") return missing;
+                fail("Invalid option variant");
+            };
+            return {
+                fixed: inner.fixed, min: inner.min,
+                size(v, b) { return inner.size(unwrap(v), b); },
+                write(v, c) { inner.write(unwrap(v), c); },
+                put: inner.put && ((v, c) => inner.put(unwrap(v), c)),
+                read(c) {
+                    const value = inner.read(c);
+                    return value === missing ? { __option: "None" } : { __option: "Some", value };
                 }
-                return { fixed: item.fixed === width ? head + width : undefined, min: head + Math.min(item.min, width),
-                    size(v, b) {
-                        if (v !== null && !tag) b.staged = true;
-                        return sum(head, v === null ? width : item.size(v, b), maxBytes);
-                    },
-                    write(v, c) { place(v, c, "write"); },
-                    put(v, c) { place(v, c, "put"); },
-                    read(c) {
-                        if (tag) {
-                            const present = tag.read(c);
-                            if (present === 1) return item.read(c);
-                            if (present !== 0) fail("Invalid option tag");
-                            if (!matches(c, c.at, c.end)) fail("Invalid option none value");
-                        } else if (!matches(c, c.at, c.end)) return item.read(c);
-                        take(c, width);
-                        return null;
-                    }
-                };
-            }
-            // Four forms: a tag followed by the item when present (the default),
-            // a tag followed by a fixed-width slot that is zero-filled when
-            // absent, no tag at all, where a zero-filled slot means absent, and
-            // a trailing value that is present when any bytes remain.
-            if(s.remainder===true){
-                if(s.tag!==undefined||s.fixed!==undefined)fail("A remainder option takes no tag");
-                const item=node(s.item,depth+1,undefined,true);
-                // A present value must leave at least one byte to be seen.
-                if(!item.min)fail("A remainder option needs an item at least one byte wide");
-                return {min:0,
-                    size(v,b){return v===null?0:item.size(v,b);},
-                    write(v,c){if(v!==null)item.write(v,c);},
-                    read(c){return c.at<c.end?item.read(c):null;}};
-            }
-            const zeroable=s.tag==="none";
-            if(s.fixed!==undefined&&s.fixed!==true)fail("Invalid option form");
-            const slot=zeroable||s.fixed===true;
-            const item=node(s.item,depth+1,undefined,tail&&!slot);
-            const tag=zeroable?null:counter(s.tag??"u8",TAGS,"option tag"),head=tag?tag.min:0;
-            // Around a zero-width item the encoding is the tag alone.
-            if(!slot)return {fixed:item.fixed===0?head:undefined,min:head,
-                size(v,b){return v===null?head:sum(head,item.size(v,b),maxBytes);},
-                write(v,c){tag.write(v===null?0:1,c);if(v!==null)item.write(v,c);},
-                read(c){const t=tag.read(c);if(t>1)fail("Invalid option tag");return t?item.read(c):null;}};
-            const width=item.fixed;
-            if(width===undefined||(zeroable&&width===0))fail("A fixed option needs a fixed-width item");
-            const total=sum(head,width,maxBytes);
-            const blank=(c,at)=>{for(let i=0;i<width;i++)if(c.bytes[at+i]!==0)return false;return true;};
-            return {fixed:total,min:total,
-                size(v,b){
-                    if(v!==null){
-                        item.size(v,b);
-                        // Whether a value collides with the empty slot is only
-                        // known from its bytes, so write it privately first.
-                        if(zeroable)b.staged=true;
-                    }
-                    return total;
-                },
-                write(v,c){
-                    if(tag)tag.write(v===null?0:1,c);
-                    if(v===null){const at=take(c,width);c.bytes.fill(0,at,at+width);return;}
-                    const at=c.at;item.write(v,c);
-                    if(zeroable&&blank(c,at))fail("Option value encodes as the empty slot");
-                },
-                put(v,c){
-                    if(tag)tag.write(v===null?0:1,c);
-                    // The bytes a put composes into start as zeros.
-                    if(v===null){take(c,width);return;}
-                    const at=c.at;item.put(v,c);
-                    if(zeroable&&blank(c,at))fail("Option value encodes as the empty slot");
-                },
-                read(c){
-                    if(tag){
-                        const t=tag.read(c);
-                        if(t>1)fail("Invalid option tag");
-                        // An absent slot is skipped, not checked: programs
-                        // clear the tag and leave the old bytes in place.
-                        if(!t){take(c,width);return null;}
-                        return item.read(c);
-                    }
-                    if(width>c.end-c.at)fail("Binary layout exceeds read/write window");
-                    if(blank(c,c.at)){take(c,width);return null;}
-                    return item.read(c);
-                }};
+            };
         }
+        if (s.kind === "option") return option(s, depth, tail, null);
         if (s.kind === "array") {
             const fixed=s.length!==undefined,rest=s.remainder===true,countFrom=countLink(s,prior),dependent=countFrom!==undefined;
             if(fixed&&s.maxLength!==undefined)fail("Choose fixed or prefixed array");
@@ -633,6 +757,7 @@ function compileArtemisLayout(schema, options = {}) {
                 put(v,c){const tag=fieldValue(v,"tag"),item=select(tag);head.write(tag,c);item.put(fieldValue(v,"value"),c);},
                 read(c){const tag=head.read(c),item=select(tag);return {tag,value:item.read(c)};} };
         }
+        if (s.kind === "tsEnum") return reflectedEnum(s.members, s.tag, s.useValuesAsDiscriminators);
         if (s.kind === "enum") {
             // A named variant is written as its position in the list.
             if(!Array.isArray(s.variants)||s.variants.length<1||s.variants.length>256)fail("Invalid enum variants");

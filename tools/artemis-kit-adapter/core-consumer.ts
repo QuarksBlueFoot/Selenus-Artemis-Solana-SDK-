@@ -413,3 +413,8 @@ void createArtemisTransactionMessageSender({ rpc: structuralRpc, signAndSendTran
 createArtemisTransactionMessageSender({ signTransactionMessage: signArtemisKitTransactionMessage });
 // @ts-expect-error an interval is a number of milliseconds
 createArtemisConfirmationTracker(structuralRpc, { pollIntervalMs: "fast" });
+
+enum Stage { New = "new", Sent = "sent" }
+const state = compileArtemisLayout({ kind: "option", representation: "kit", item: { kind: "tsEnum", members: Stage } });
+const present = state.decode(state.encode({ __option: "Some", value: Stage.New }));
+if (present.__option === "Some") { const stage: Stage = present.value; void stage; }

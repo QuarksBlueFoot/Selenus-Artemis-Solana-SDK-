@@ -97,3 +97,41 @@ test("offset rules see the window before and after a write, including a wrapped 
     assert.equal(variable.getSizeFromValue(130), 2);
     assert.deepEqual(variable.read(variable.encode(130), 0), [130, 0]);
 });
+
+test("reflected enums freeze the declaration order and reject accessors", () => {
+    const members = { 2: "Pending", 7: "Done", Pending: 2, Done: 7, None: "missing" };
+    const layout = compile({ kind: "tsEnum", members });
+    members.Pending = 4;
+    assert.deepEqual(layout.encode("Pending"), Uint8Array.of(0));
+    assert.equal(layout.decode(Uint8Array.of(0)), 2);
+    assert.equal(layout.decode(layout.encode("None")), "missing");
+    let called = false;
+    assert.throws(() => compile({ kind: "tsEnum", members: { get value() { called = true; } } }));
+    assert.equal(called, false);
+    const aliases = compile({ kind: "tsEnum", members: { 5: "B", A: 5, B: 5, C: "A" } });
+    assert.deepEqual(aliases.encode(5), Uint8Array.of(0));
+    assert.deepEqual(aliases.encode("B"), Uint8Array.of(1));
+    assert.deepEqual(aliases.encode("A"), Uint8Array.of(2));
+});
+
+test("tagged options preserve Some(null), nested None and marker collisions", () => {
+    const tagged = item => ({ kind: "option", representation: "kit", item });
+    const some = value => ({ __option: "Some", value });
+    const none = { __option: "None" };
+    const nested = compile(tagged({ kind: "option", item: "u8" }));
+    for (const expected of [none, some(null), some(5)]) {
+        assert.deepEqual(nested.decode(nested.encode(expected)), expected);
+    }
+    const both = compile(tagged(tagged("u8")));
+    assert.deepEqual(both.decode(Uint8Array.of(1, 0)), some(none));
+    const layout = compile({ ...tagged("u16"), tag: "none", noneValue: Uint8Array.of(0, 7) });
+    const target = Uint8Array.of(9, 8, 7);
+    for (const bad of [some(1792), { __option: "Some" }, { __option: "other" },
+        { __option: "Some", get value() { throw Error("invoked getter"); } }]) {
+        assert.throws(() => layout.write(bad, target, 1), RangeError);
+        assert.deepEqual(target, Uint8Array.of(9, 8, 7));
+    }
+    assert.deepEqual(layout.decode(layout.encode(none)), none);
+    assert.deepEqual(layout.decode(layout.encode(some(0))), some(0));
+    assert.throws(() => both.decode(Uint8Array.of(2)), /option tag/);
+});

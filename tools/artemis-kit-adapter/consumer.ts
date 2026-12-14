@@ -546,3 +546,11 @@ void createArtemisResourceEstimator({ rpc: ownRpc })(kitMessage).then(result => 
 });
 // @ts-expect-error the estimator requires a simulation RPC
 createArtemisResourceEstimator({ rpc: kitRpcSubscriptions });
+
+import { type Option, some, none } from "@solana/kit";
+enum Movement { Idle = 3, Sent = 8 }
+const movement: Codec<Option<Movement>> = asArtemisCodec(compileArtemisLayout({
+    kind: "option", representation: "kit", item: { kind: "tsEnum", members: Movement }
+}));
+void movement.encode(some(Movement.Idle));
+void movement.encode(none());

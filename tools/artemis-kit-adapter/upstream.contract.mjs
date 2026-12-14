@@ -3093,3 +3093,63 @@ test('the Fetch host and the RPC API work over the fetch and AbortController pac
         assert.equal(sent.length, 1, 'nothing is sent for a signal that had already aborted');
     } finally { Object.assign(globalThis, saved); }
 });
+
+test('TypeScript numeric, mixed and string enum members agree with Kit', () => {
+    const numeric = { 3: 'Run', 10: 'Stop', Run: 3, Stop: 10 };
+    for (const members of [numeric, { ...numeric, Other: 'other' }, { A: 'B', B: 'A' }]) {
+        for (const literal of members === numeric ? [true, false] : [false]) {
+            const reference = kitNs.getEnumCodec(members, { useValuesAsDiscriminators: literal, size: kitNs.getU16Codec() });
+            const layout = compileArtemisLayout({ kind: 'tsEnum', members, tag: 'u16', useValuesAsDiscriminators: literal });
+            for (const name of Object.keys(members).filter(x => isNaN(Number(x)))) {
+                for (const input of [name, members[name]]) {
+                    const bytes = reference.encode(input);
+                    assert.deepEqual(layout.encode(input), bytes);
+                    assert.deepEqual(layout.decode(bytes), reference.decode(bytes));
+                }
+            }
+        }
+    }
+});
+
+test('Kit options compose inside Artemis layouts and offset codecs', () => {
+    const word = kitNs.getU16Codec();
+    const item = { kind: 'option', representation: 'kit', item: 'u16' };
+    for (const [extra, config] of [[{}, {}], [{ fixed: true }, { noneValue: 'zeroes' }],
+        [{ tag: 'none', noneValue: Uint8Array.of(1, 7) }, { prefix: null, noneValue: Uint8Array.of(1, 7) }]]) {
+        const layout = asArtemisCodec(compileArtemisLayout({ ...item, ...extra }));
+        const kit = kitNs.getOptionCodec(word, config);
+        for (const input of [kitNs.none(), kitNs.some(7), kitNs.some(65535)]) {
+            const bytes = kit.encode(input);
+            assert.deepEqual(layout.encode(input), bytes);
+            assert.deepEqual(layout.read(bytes, 0), kit.read(bytes, 0));
+        }
+    }
+    const nested = compileArtemisLayout({ ...item, item });
+    const kit = kitNs.getOptionCodec(kitNs.getOptionCodec(word));
+    for (const value of [kitNs.none(), kitNs.some(kitNs.none()), kitNs.some(kitNs.some(3))]) {
+        assert.deepEqual(nested.encode(value), kit.encode(value));
+        assert.deepEqual(nested.decode(kit.encode(value)), value);
+    }
+});
+
+test('enum and integer failures expose Kit codes and context', () => {
+    const members = { 5: 'Red', 12: 'Blue', Red: 5, Blue: 12 };
+    const layout = compileArtemisLayout({ kind: 'tsEnum', members, useValuesAsDiscriminators: true });
+    const kit = kitNs.getEnumCodec(members, { useValuesAsDiscriminators: true });
+    const word = compileArtemisLayout('u16'), u16 = kitNs.getU16Codec();
+    function compare(left, right) {
+        let expected;
+        assert.throws(right, error => !!(expected = error.context));
+        assert.throws(left, error => {
+            assert.ok(kitNs.isSolanaError(error, expected.__code));
+            assert.deepEqual(error.context, expected);
+            return true;
+        });
+    }
+    compare(() => layout.encode('red'), () => kit.encode('red'));
+    compare(() => layout.decode(Uint8Array.of(2)), () => kit.decode(Uint8Array.of(2)));
+    compare(() => compileArtemisLayout({ kind: 'tsEnum', members: { A: 'a' }, useValuesAsDiscriminators: true }),
+        () => kitNs.getEnumCodec({ A: 'a' }, { useValuesAsDiscriminators: true }));
+    compare(() => word.encode(65536), () => u16.encode(65536));
+    for (const b of [new Uint8Array(), Uint8Array.of(1)]) compare(() => word.decode(b), () => u16.decode(b));
+});

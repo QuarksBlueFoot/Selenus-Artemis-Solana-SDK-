@@ -7,7 +7,7 @@ This private development package is the upstream-neutral boundary. It has no dec
 | Export | Responsibility |
 | --- | --- |
 | /text | Bounded canonical Base58, Base64, Base64url and hex with optional native acceleration for supported formats, and strict UTF-8 that gives the same result on every engine |
-| /binary | Compiled bounded binary layouts: integers through 256 bits and floats in either byte order, packed flags and addresses; selectable length prefixes, dependent lengths and remainder fields; custom absence markers and the fixed slots token accounts keep authorities in; tagged unions, enums, tuples, constants and padding; canonical collections, required sentinels, projected fields, one field encoded to the bytes it occupies, constants listed with their offsets, and a discriminator check that does not decode |
+| /binary | Compiled bounded binary layouts: integers through 256 bits and floats in either byte order, packed flags and addresses; selectable length prefixes, dependent lengths and remainder fields; custom absence markers and the fixed slots token accounts keep authorities in; tagged unions, TypeScript enums, tagged or nullable options, tuples, constants and padding; canonical collections, required sentinels, projected fields, one field encoded to the bytes it occupies, constants listed with their offsets, and a discriminator check that does not decode |
 | /address | Canonical 32-byte Base58 address/lifetime codec |
 | /keys | SHA-256, SHA-512, Ed25519 key pairs, signing and the validator's strict verification, program-derived addresses and Base58 signature text, all synchronous, with no WebCrypto and no bigint arithmetic |
 | /legacy | Prepared legacy/V0 wire compiler, lookup-table selection by wire cost and indexed packet inspection |
@@ -47,3 +47,5 @@ This is an unpublished component set, not a drop-in replacement for all Kit expo
 Use `asArtemisCodec` for fixed or variable composition and `offsetArtemisCodec` to customize the start and return positions within a byte view. The facade decodes a value at an offset; use the original compiled layout for exact-consumption validation and projected fields. The pinned Kit 8.6.0 contract places generated layouts inside Kit struct codecs through this facade and compares the bytes; a layout that ends in a remainder field needs the end of the input and is not composed that way.
 
 For a local repository checkout with Node, npm and TypeScript installed, run bash tools/artemis-kit-adapter/verify.sh --offline for the offline package and core declaration gate. Upstream Kit qualification remains a separate full gate.
+
+Run `node tools/artemis-kit-adapter/browser-check.cjs <absolute-browser-path>` with Chrome or Edge. This loads the staged ESM entry point from loopback, round-trips a binary record and verifies a signature with a disposable key. It uses a temporary browser profile.
