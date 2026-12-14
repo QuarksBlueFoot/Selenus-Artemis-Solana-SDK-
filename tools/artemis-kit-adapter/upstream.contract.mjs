@@ -2292,3 +2292,555 @@ test('devnet runs every transaction of a plan in simulation', { skip: !live }, a
     t.diagnostic('planned 71 instructions into ' + messages.length + ' transactions of ' +
         summary.successfulTransactions.map(single => single.context.bytes).join(', ') + ' bytes; each simulated without error');
 });
+
+import * as artemisConfirmation from '@selenus/artemis-kit-adapter/confirmation';
+
+// A cluster on a virtual clock, with the HTTP methods and the subscriptions
+// Kit's confirmation uses. A slot is 400 ms and every slot has a block;
+// `confirmed` trails the tip by two slots and `finalized` by thirty-two.
+function createConfirmationWorld() {
+    const BASE_SLOT = 1000n, BASE_HEIGHT = 800n, LEVELS = { processed: 0, confirmed: 1, finalized: 2 };
+    const text58 = createArtemisTextCodec('base58'), text64 = createArtemisTextCodec('base64');
+    let time = 0, serial = 0, tip = BASE_SLOT;
+    const timers = new Map(), channels = new Set();
+    const clock = {
+        now: () => time,
+        setTimeout(run, ms) { const id = ++serial; timers.set(id, { at: time + ms, run }); return id; },
+        clearTimeout(id) { timers.delete(id); }
+    };
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    function statusOf(signature) {
+        const landing = world.landed.get(signature);
+        if (landing === undefined || landing.slot > tip) return null;
+        const depth = tip - landing.slot;
+        return { slot: landing.slot, confirmations: depth >= 32n ? null : depth, err: landing.err,
+            confirmationStatus: depth >= 32n ? 'finalized' : depth >= 2n ? 'confirmed' : 'processed' };
+    }
+    // A subscription as Kit's client hands it over: a pending read is rejected when the subscriber aborts.
+    function open(kind, detail, signal) {
+        world.opened.push(kind);
+        const refusal = world.fail(kind + 'Subscribe');
+        if (refusal) throw refusal;
+        const queue = [];
+        let waiting = null, ended = false, failure = null;
+        const channel = { kind, ...detail,
+            push(value) {
+                if (ended) return;
+                if (waiting) { const { resolve } = waiting; waiting = null; resolve({ done: false, value }); } else queue.push(value);
+            },
+            fail(error) { failure = error; if (waiting) { const { reject } = waiting; waiting = null; reject(error); } } };
+        signal.addEventListener('abort', () => {
+            ended = true;
+            channels.delete(channel);
+            if (waiting) { const { reject } = waiting; waiting = null; reject(signal.reason); }
+        }, { once: true });
+        channels.add(channel);
+        channel.iterable = { [Symbol.asyncIterator]() { return this; },
+            next() {
+                if (failure) return Promise.reject(failure);
+                if (queue.length) return Promise.resolve({ done: false, value: queue.shift() });
+                if (ended) return Promise.resolve({ done: true, value: undefined });
+                return new Promise((resolve, reject) => { waiting = { resolve, reject }; });
+            },
+            return() { ended = true; channels.delete(channel); return Promise.resolve({ done: true, value: undefined }); } };
+        return channel;
+    }
+    function notifySignature(channel) {
+        if (world.muted.has('signature')) return;
+        const status = statusOf(channel.signature);
+        if (status === null || LEVELS[status.confirmationStatus] < channel.level) return;
+        channels.delete(channel);
+        channel.push({ context: { slot: tip }, value: { err: status.err } });
+    }
+    function nextSlot() {
+        tip++;
+        for (const channel of Array.from(channels)) {
+            if (channel.kind === 'signature') notifySignature(channel);
+            else if (channel.kind === 'slot' && !world.muted.has('slot')) channel.push({ parent: tip - 1n, root: tip - 32n, slot: tip });
+        }
+    }
+    function nonceAccountData(nonce) {
+        const data = new Uint8Array(80);
+        data.set(text58.encode(nonce), 40);
+        return data;
+    }
+    function request(method, params, answer) {
+        return { send: async () => {
+            world.requests.push({ method, params, at: time });
+            const error = world.fail(method, params);
+            if (error) throw error;
+            return answer();
+        } };
+    }
+    const account = { executable: false, lamports: 1447680n, owner: '11111111111111111111111111111111', space: 80n };
+    const world = {
+        clock, settle, requests: [], opened: [], landed: new Map(), nonces: new Map(),
+        /** Kinds of notification the node stops delivering while its socket stays open. */
+        muted: new Set(),
+        /** Return an error to fail a request, or the opening of a subscription, with it. */
+        fail: () => undefined,
+        onSend: () => {},
+        tip: () => tip,
+        slotAt: commitment => commitment === 'finalized' ? tip - 32n : commitment === 'confirmed' ? tip - 2n : tip,
+        heightOf: slot => BASE_HEIGHT + slot - BASE_SLOT,
+        /** A height that is passed, at `confirmed`, a little after `ms` from the start. */
+        lastValidAfter: ms => BASE_HEIGHT + BigInt(Math.floor(ms / 400)) - 2n,
+        land(signature, err) { world.landed.set(signature, { slot: tip, err: err === undefined ? null : err }); },
+        setNonce(address, nonce) {
+            world.nonces.set(address, nonce);
+            for (const channel of channels) {
+                if (channel.kind === 'account' && channel.address === address) {
+                    channel.push({ context: { slot: tip }, value: { ...account, data: [text64.decode(nonceAccountData(nonce)), 'base64'] } });
+                }
+            }
+        },
+        count: method => world.requests.filter(each => each.method === method).length,
+        /** Run timers and produce slots, in order, until `ms` have passed. */
+        async advance(ms) {
+            const end = time + ms;
+            for (;;) {
+                await settle();
+                let next = null;
+                for (const [id, timer] of timers) {
+                    if (timer.at <= end && (next === null || timer.at < next.timer.at)) next = { id, timer };
+                }
+                const boundary = (Number(tip - BASE_SLOT) + 1) * 400;
+                if (boundary <= end && (next === null || boundary <= next.timer.at)) {
+                    time = boundary;
+                    nextSlot();
+                    continue;
+                }
+                if (next === null) break;
+                timers.delete(next.id);
+                if (next.timer.at > time) time = next.timer.at;
+                next.timer.run();
+            }
+            time = end;
+            await settle();
+        }
+    };
+    world.rpc = {
+        getSignatureStatuses: (signatures, config) => request('getSignatureStatuses', [signatures, config],
+            () => ({ context: { slot: tip }, value: signatures.map(statusOf) })),
+        getEpochInfo: config => request('getEpochInfo', [config], () => {
+            const slot = world.slotAt(config?.commitment ?? 'finalized');
+            return { absoluteSlot: slot, blockHeight: world.heightOf(slot), epoch: 1n, slotIndex: 0n, slotsInEpoch: 432000n };
+        }),
+        getAccountInfo: (address, config) => request('getAccountInfo', [address, config], () => {
+            const nonce = world.nonces.get(address);
+            return { context: { slot: world.slotAt(config.commitment) }, value: nonce == null ? null : { ...account, data: [nonce, 'base58'] } };
+        }),
+        getMultipleAccounts: (addresses, config) => request('getMultipleAccounts', [addresses, config], () => ({
+            context: { slot: world.slotAt(config.commitment) },
+            value: addresses.map(address => {
+                const nonce = world.nonces.get(address);
+                return nonce == null ? null : { ...account, data: [text64.decode(text58.encode(nonce)), 'base64'] };
+            })
+        })),
+        sendTransaction: (wire, config) => request('sendTransaction', [wire, config], () => {
+            world.onSend(wire, config);
+            return 'sent';
+        })
+    };
+    world.rpcSubscriptions = {
+        signatureNotifications: (signature, config) => ({ subscribe: async ({ abortSignal }) => {
+            const channel = open('signature', { signature, level: LEVELS[config.commitment] }, abortSignal);
+            notifySignature(channel);
+            return channel.iterable;
+        } }),
+        slotNotifications: () => ({ subscribe: async ({ abortSignal }) => open('slot', {}, abortSignal).iterable }),
+        accountNotifications: address => ({ subscribe: async ({ abortSignal }) => open('account', { address }, abortSignal).iterable })
+    };
+    return world;
+}
+// Fixed-fill seeds: nothing here is a key anyone holds.
+const confirmationPayer = createArtemisKeyPairSigner(new Uint8Array(32).fill(7));
+const confirmationNonceAccount = encodeArtemisAddress(new Uint8Array(32).fill(11));
+const confirmationNonce = fill => createArtemisTextCodec('base58').decode(new Uint8Array(32).fill(fill));
+let confirmationSerial = 0;
+function confirmationTransaction(lifetimeConstraint) {
+    const data = new Uint8Array(12);
+    data[0] = 2;
+    new DataView(data.buffer).setBigUint64(4, BigInt(++confirmationSerial), true);
+    const instructions = [{ programAddress: '11111111111111111111111111111111', data, accounts: [
+        { address: confirmationPayer.address, role: 3, signer: confirmationPayer },
+        { address: encodeArtemisAddress(new Uint8Array(32).fill(9)), role: 1 }] }];
+    if (lifetimeConstraint.nonce !== undefined) {
+        instructions.unshift({ programAddress: '11111111111111111111111111111111', data: Uint8Array.of(4, 0, 0, 0), accounts: [
+            { address: confirmationNonceAccount, role: 1 }, { address: 'SysvarRecentB1ockHashes11111111111111111111', role: 0 },
+            { address: confirmationPayer.address, role: 2, signer: confirmationPayer }] });
+    }
+    return signArtemisKitTransactionMessage({ version: 0, feePayer: confirmationPayer, lifetimeConstraint, instructions });
+}
+const CONFIRMATION_BLOCKHASH = '4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi';
+/**
+ * Run one scripted case three times: through Kit's send-and-confirm, through
+ * the tracker over HTTP alone, and through the tracker with Kit's subscriptions.
+ */
+async function confirmationSides(build, sides = ['kit', 'polling', 'subscribed']) {
+    const outcomes = {};
+    for (const side of sides) {
+        const world = createConfirmationWorld();
+        const { transaction, commitment = 'confirmed', before, script, trackerOptions } = await build(world);
+        const durable = transaction.lifetimeConstraint.nonce !== undefined;
+        // The cluster is scripted before anything is sent: both sides send at once.
+        if (before) before(world, getArtemisKitTransactionSignature(transaction));
+        let promise, tracker = null;
+        if (side === 'kit') {
+            const factory = durable ? kitNs.sendAndConfirmDurableNonceTransactionFactory : kitNs.sendAndConfirmTransactionFactory;
+            promise = factory({ rpc: world.rpc, rpcSubscriptions: world.rpcSubscriptions })(transaction, { commitment });
+        } else {
+            tracker = artemisConfirmation.createArtemisConfirmationTracker(world.rpc, { clock: world.clock,
+                subscriptions: side === 'subscribed' ? world.rpcSubscriptions : undefined, ...trackerOptions });
+            promise = tracker.sendAndConfirm(transaction, { commitment });
+        }
+        const seen = { state: 'pending' };
+        promise.then(value => { seen.state = 'resolved'; seen.value = value; }, error => { seen.state = 'rejected'; seen.error = error; });
+        await script(world, seen, getArtemisKitTransactionSignature(transaction));
+        outcomes[side] = { ...seen, world, transaction, stats: tracker && tracker.stats() };
+        if (tracker) tracker.close();
+        await world.settle();
+    }
+    return outcomes;
+}
+
+test("the tracker and Kit's send-and-confirm reach the same verdict on a scripted cluster", async () => {
+    // Lands and is confirmed.
+    const landed = await confirmationSides(async world => ({
+        transaction: await confirmationTransaction({ blockhash: CONFIRMATION_BLOCKHASH, lastValidBlockHeight: world.lastValidAfter(60000) }),
+        before: (each, signature) => { each.onSend = () => each.land(signature); },
+        script: each => each.advance(4000)
+    }));
+    assert.equal(landed.kit.state, 'resolved');
+    for (const side of ['polling', 'subscribed']) {
+        assert.equal(landed[side].state, 'resolved', side);
+        assert.equal(landed[side].value.status, 'confirmed');
+    }
+    // A status names the slot of the transaction, and a notification the slot it was issued for.
+    assert.equal(landed.polling.value.slot, 1000n);
+    assert.equal(landed.subscribed.value.slot, 1002n);
+    assert.equal(landed.subscribed.stats.notifications, 1);
+    assert.equal(landed.subscribed.stats.statusRequests, 0);
+    // Each sends the bytes Kit encodes for its transaction, with the options Kit sends.
+    for (const side of ['kit', 'polling', 'subscribed']) {
+        const [wire, config] = landed[side].world.requests.find(each => each.method === 'sendTransaction').params;
+        assert.equal(wire, kitNs.getBase64EncodedWireTransaction(landed[side].transaction), side);
+        assert.deepEqual(config, { encoding: 'base64', preflightCommitment: 'confirmed' }, side);
+    }
+
+    // Lands with an error: the same error, by Kit's own reading of it.
+    const err = { InstructionError: [0n, { Custom: 6001n }] };
+    const failed = await confirmationSides(async world => ({
+        transaction: await confirmationTransaction({ blockhash: CONFIRMATION_BLOCKHASH, lastValidBlockHeight: world.lastValidAfter(60000) }),
+        before: (each, signature) => { each.onSend = () => each.land(signature, err); },
+        script: each => each.advance(4000)
+    }));
+    assert.equal(failed.kit.state, 'rejected');
+    assert.ok(kitNs.isSolanaError(failed.kit.error, kitNs.SOLANA_ERROR__INSTRUCTION_ERROR__CUSTOM));
+    for (const side of ['polling', 'subscribed']) {
+        assert.equal(failed[side].error.reason, 'failed', side);
+        const read = kitNs.getSolanaErrorFromTransactionError(failed[side].error.err);
+        assert.deepEqual(read.context, failed.kit.error.context);
+    }
+
+    // Never lands: both say the block height was exceeded, for the same last valid height.
+    const expired = await confirmationSides(async world => ({
+        transaction: await confirmationTransaction({ blockhash: CONFIRMATION_BLOCKHASH, lastValidBlockHeight: world.lastValidAfter(20000) }),
+        trackerOptions: { resendIntervalMs: 0 },
+        script: each => each.advance(24000)
+    }));
+    assert.ok(kitNs.isSolanaError(expired.kit.error, kitNs.SOLANA_ERROR__BLOCK_HEIGHT_EXCEEDED));
+    for (const side of ['polling', 'subscribed']) {
+        assert.equal(expired[side].error.reason, 'expired', side);
+        assert.equal(expired[side].error.lastValidBlockHeight, expired.kit.error.context.lastValidBlockHeight);
+        assert.ok(expired[side].error.blockHeight > expired[side].error.lastValidBlockHeight);
+    }
+
+    // A durable nonce transaction lands, and its own advance of the nonce is not taken for an invalidation.
+    const nonceLifetime = { nonce: confirmationNonce(1), nonceAccountAddress: confirmationNonceAccount };
+    const durable = await confirmationSides(async world => ({
+        transaction: await confirmationTransaction(nonceLifetime),
+        before: (each, signature) => {
+            each.nonces.set(confirmationNonceAccount, confirmationNonce(1));
+            each.onSend = () => { each.land(signature); each.setNonce(confirmationNonceAccount, confirmationNonce(2)); };
+        },
+        script: each => each.advance(6000)
+    }));
+    for (const side of ['kit', 'polling', 'subscribed']) assert.equal(durable[side].state, 'resolved', side);
+
+    // Another transaction consumes the nonce: both report the nonce found in its place.
+    const consumed = await confirmationSides(async world => ({
+        transaction: await confirmationTransaction(nonceLifetime),
+        before: each => { each.nonces.set(confirmationNonceAccount, confirmationNonce(1)); },
+        script: async each => {
+            await each.advance(3000);
+            each.setNonce(confirmationNonceAccount, confirmationNonce(3));
+            await each.advance(4000);
+        }
+    }));
+    assert.ok(kitNs.isSolanaError(consumed.kit.error, kitNs.SOLANA_ERROR__INVALID_NONCE));
+    for (const side of ['polling', 'subscribed']) {
+        assert.equal(consumed[side].error.reason, 'nonce-invalid', side);
+        assert.equal(consumed[side].error.actualNonce, consumed.kit.error.context.actualNonceValue);
+        assert.equal(consumed[side].error.expectedNonce, consumed.kit.error.context.expectedNonceValue);
+    }
+
+    // The nonce account does not exist.
+    const missing = await confirmationSides(async () => ({
+        transaction: await confirmationTransaction(nonceLifetime),
+        script: each => each.advance(4000)
+    }));
+    assert.ok(kitNs.isSolanaError(missing.kit.error, kitNs.SOLANA_ERROR__NONCE_ACCOUNT_NOT_FOUND));
+    for (const side of ['polling', 'subscribed']) {
+        assert.equal(missing[side].error.reason, 'nonce-invalid', side);
+        assert.equal(missing[side].error.actualNonce, null);
+        assert.equal(missing[side].error.nonceAccountAddress, missing.kit.error.context.nonceAccountAddress);
+    }
+});
+
+test('where the tracker and Kit differ: what each reports when the cluster or the connection misbehaves', async t => {
+    const blockhashLifetime = world => ({ blockhash: CONFIRMATION_BLOCKHASH, lastValidBlockHeight: world.lastValidAfter(20000) });
+    const expiredInKit = outcome => kitNs.isSolanaError(outcome.error, kitNs.SOLANA_ERROR__BLOCK_HEIGHT_EXCEEDED);
+
+    // The first copy never reaches a leader. Kit sends once and reports expiry; the tracker's second copy lands.
+    const dropped = await confirmationSides(async world => ({
+        transaction: await confirmationTransaction(blockhashLifetime(world)),
+        before: (each, signature) => {
+            let copies = 0;
+            each.onSend = () => { if (++copies === 2) each.land(signature); };
+        },
+        script: each => each.advance(24000)
+    }));
+    assert.ok(expiredInKit(dropped.kit));
+    assert.equal(dropped.kit.world.count('sendTransaction'), 1);
+    for (const side of ['polling', 'subscribed']) {
+        assert.equal(dropped[side].value.status, 'confirmed', side);
+        assert.equal(dropped[side].world.count('sendTransaction'), 2);
+    }
+
+    // The socket stays open and the signature notification never comes. The transaction lands all the
+    // same: Kit reports that its block height was exceeded, and the tracker confirms it by asking.
+    const silent = await confirmationSides(async world => ({
+        transaction: await confirmationTransaction(blockhashLifetime(world)),
+        before: each => { each.muted.add('signature'); },
+        script: async (each, seen, signature) => {
+            await each.advance(1200);
+            each.land(signature);
+            await each.advance(24000);
+        }
+    }));
+    assert.ok(expiredInKit(silent.kit), 'Kit reports a landed transaction as expired');
+    assert.equal(silent.kit.world.landed.size, 1);
+    for (const side of ['polling', 'subscribed']) assert.equal(silent[side].value.status, 'confirmed', side);
+
+    // A subscription cannot be opened. Kit fails the confirmation with that error; the tracker polls.
+    const refused = new Error('subscriptions are not available');
+    const closed = await confirmationSides(async world => ({
+        transaction: await confirmationTransaction(blockhashLifetime(world)),
+        before: (each, signature) => {
+            each.fail = method => method === 'signatureSubscribe' || method === 'slotSubscribe' ? refused : undefined;
+            each.onSend = () => each.land(signature);
+        },
+        script: each => each.advance(4000)
+    }));
+    assert.equal(closed.kit.error, refused);
+    for (const side of ['polling', 'subscribed']) assert.equal(closed[side].value.status, 'confirmed', side);
+
+    // One status request fails. Kit fails the confirmation with it; the tracker asks again.
+    const outage = new TypeError('fetch failed');
+    const flaky = await confirmationSides(async world => ({
+        transaction: await confirmationTransaction(blockhashLifetime(world)),
+        before: (each, signature) => {
+            let failures = 0;
+            each.fail = method => method === 'getSignatureStatuses' && failures++ === 0 ? outage : undefined;
+            each.onSend = () => each.land(signature);
+        },
+        script: each => each.advance(4000)
+    }));
+    assert.equal(flaky.kit.error, outage);
+    for (const side of ['polling', 'subscribed']) assert.equal(flaky[side].value.status, 'confirmed', side);
+
+    // The transaction fails in a block that is then dropped, and succeeds in the block that replaces it.
+    // Kit reports the failure it saw at `processed`; the tracker reports what was confirmed.
+    const forked = await confirmationSides(async world => ({
+        transaction: await confirmationTransaction(blockhashLifetime(world)),
+        before: (each, signature) => { each.onSend = () => each.land(signature, { InstructionError: [0n, { Custom: 1n }] }); },
+        script: async (each, seen, signature) => {
+            await each.advance(400);
+            each.landed.delete(signature);
+            await each.advance(400);
+            each.land(signature);
+            await each.advance(4000);
+        }
+    }));
+    assert.ok(kitNs.isSolanaError(forked.kit.error, kitNs.SOLANA_ERROR__INSTRUCTION_ERROR__CUSTOM));
+    for (const side of ['polling', 'subscribed']) assert.equal(forked[side].value.status, 'confirmed', side);
+    t.diagnostic('five scripted faults: Kit reports expiry twice for a transaction that could land or had landed, fails twice on a ' +
+        'connection error, and reports one failure from a dropped block; the tracker confirms all five');
+});
+
+test("requests for transactions in flight together: one status request for all, against Kit's two requests and two subscriptions each", async t => {
+    const counts = {};
+    for (const total of [1, 25, 100]) {
+        for (const side of ['kit', 'polling']) {
+            const world = createConfirmationWorld();
+            const transactions = [];
+            for (let i = 0; i < total; i++) {
+                transactions.push(await confirmationTransaction({ blockhash: CONFIRMATION_BLOCKHASH, lastValidBlockHeight: world.lastValidAfter(60000) }));
+            }
+            const signatures = new Map(transactions.map(transaction => [Buffer.from(encodeWithoutKit(transaction)).toString('base64'),
+                getArtemisKitTransactionSignature(transaction)]));
+            world.onSend = wire => world.land(signatures.get(wire));
+            const tracker = side === 'kit' ? null : artemisConfirmation.createArtemisConfirmationTracker(world.rpc, { clock: world.clock });
+            const send = side === 'kit' ? kitNs.sendAndConfirmTransactionFactory({ rpc: world.rpc, rpcSubscriptions: world.rpcSubscriptions })
+                : (transaction, config) => tracker.sendAndConfirm(transaction, config);
+            let confirmed = 0;
+            const all = Promise.all(transactions.map(transaction => send(transaction, { commitment: 'confirmed' }).then(() => { confirmed++; })));
+            await world.advance(2000);
+            await all;
+            assert.equal(confirmed, total);
+            counts[side + ' ' + total] = { sends: world.count('sendTransaction'), statuses: world.count('getSignatureStatuses'),
+                heights: world.count('getEpochInfo'), subscriptions: world.opened.length };
+        }
+        assert.deepEqual(counts['kit ' + total], { sends: total, statuses: total, heights: total, subscriptions: 2 * total });
+        assert.deepEqual(counts['polling ' + total], { sends: total, statuses: 2, heights: 0, subscriptions: 0 });
+    }
+    t.diagnostic('100 transactions landing together, requests after the sends: Kit 200 HTTP requests and 200 subscriptions; the tracker ' +
+        counts['polling 100'].statuses + ' HTTP requests and no subscription');
+});
+
+test('devnet tells a landed signature, a failed one and one that can no longer land apart', { skip: !live }, async t => {
+    const endpoint = process.env.ARTEMIS_DEVNET_RPC || 'https://api.devnet.solana.com';
+    const rpc = createArtemisRpc(endpoint);
+    const tracker = artemisConfirmation.createArtemisConfirmationTracker(rpc, { pollIntervalMs: 1000, lifetimeCheckDelayMs: 0 });
+    t.after(() => tracker.close());
+    // Recent signatures of a busy program: some landed without an error and some with one.
+    const recent = await rpc.getSignaturesForAddress('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', { limit: 40, commitment: 'confirmed' }).send();
+    const good = recent.find(each => each.err === null), bad = recent.find(each => each.err !== null);
+    assert.ok(good, 'a recent transaction without an error');
+    const confirmed = await tracker.confirm(good.signature, { commitment: 'confirmed' });
+    assert.equal(confirmed.slot, good.slot);
+    assert.ok(['confirmed', 'finalized'].includes(confirmed.confirmationStatus));
+    if (bad) {
+        const failure = await tracker.watch(bad.signature, { commitment: 'confirmed' });
+        assert.equal(failure.status, 'failed');
+        assert.deepEqual(failure.err, bad.err);
+        assert.equal(failure.slot, bad.slot);
+    }
+    // A transaction signed with a key made here and never sent, whose last valid block height has just
+    // passed. Nothing is submitted: the node is only asked what it knows.
+    const throwaway = createArtemisKeyPairSigner(crypto.getRandomValues(new Uint8Array(32)));
+    const [{ value: latest }, height] = await Promise.all([rpc.getLatestBlockhash({ commitment: 'confirmed' }).send(),
+        rpc.getBlockHeight({ commitment: 'confirmed' }).send()]);
+    const unsent = await signArtemisKitTransactionMessage({ version: 0, feePayer: throwaway,
+        lifetimeConstraint: { blockhash: latest.blockhash, lastValidBlockHeight: height - 1n }, instructions: [] });
+    const started = Date.now();
+    const before = tracker.stats();
+    const verdict = await tracker.watch(unsent);
+    const elapsed = Date.now() - started, after = tracker.stats();
+    assert.equal(verdict.status, 'expired');
+    assert.equal(verdict.signature, getArtemisKitTransactionSignature(unsent));
+    assert.ok(verdict.blockHeight >= height);
+    // One with its lifetime ahead of it is still being waited for when the test stops waiting.
+    const open = await signArtemisKitTransactionMessage({ version: 0, feePayer: throwaway, lifetimeConstraint: latest, instructions: [] });
+    const controller = new AbortController();
+    const waiting = tracker.watch(open, { abortSignal: controller.signal }).then(() => 'settled', () => 'aborted');
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    controller.abort();
+    assert.equal(await waiting, 'aborted');
+    const stats = tracker.stats();
+    assert.equal(stats.sendRequests + stats.resends, 0, 'nothing was sent');
+    // Kit's client reads the same statuses from the same node.
+    const viaKit = await createSolanaRpc(endpoint).getSignatureStatuses([good.signature, getArtemisKitTransactionSignature(unsent)]).send();
+    assert.equal(viaKit.value[0].slot, good.slot);
+    assert.equal(viaKit.value[1], null);
+    t.diagnostic('confirmed ' + good.signature.slice(0, 8) + '… at slot ' + good.slot + (bad ? ', read the failure of ' + bad.signature.slice(0, 8) + '…' : '') +
+        ', and found an unsent transaction expired in ' + elapsed + ' ms with ' + (after.statusRequests - before.statusRequests) +
+        ' status and ' + (after.heightRequests - before.heightRequests) + ' height requests');
+});
+
+// A local `solana-test-validator`, named by ARTEMIS_LOCAL_VALIDATOR (its HTTP address). Every key is made here and discarded.
+const localValidator = process.env.ARTEMIS_LOCAL_VALIDATOR;
+test('a local validator lands a plan through the sender, and reports a failure, a spent nonce and an expiry', { skip: !localValidator, timeout: 240000 }, async t => {
+    const rpc = createArtemisRpc(localValidator);
+    const tracker = artemisConfirmation.createArtemisConfirmationTracker(rpc);
+    t.after(() => tracker.close());
+    const system = artemisSystemProgram();
+    const fresh = () => createArtemisKeyPairSigner(crypto.getRandomValues(new Uint8Array(32)));
+    const payer = fresh();
+    await tracker.airdrop({ recipientAddress: payer.address, lamports: 50_000_000_000n });
+    assert.equal((await rpc.getBalance(payer.address, { commitment: 'confirmed' }).send()).value, 50_000_000_000n);
+
+    // 240 transfers: planned, given a blockhash, signed, sent and confirmed.
+    const recipients = Array.from({ length: 240 }, () => fresh().address);
+    const plan = artemisPlans.planArtemisTransactions(
+        artemisPlans.artemisParallelPlan(recipients.map(destination => system.instructions.transferSol({ source: payer, destination, amount: 1_000_000n }))),
+        { createTransactionMessage: () => ({ version: 0, feePayer: payer, instructions: [] }) });
+    const execute = artemisConfirmation.createArtemisTransactionMessageSender({ rpc, tracker, signTransactionMessage: signArtemisKitTransactionMessage });
+    const before = tracker.stats();
+    const started = Date.now();
+    const summary = artemisPlans.summarizeArtemisPlanResult(await artemisPlans.createArtemisTransactionPlanExecutor({ executeTransactionMessage: execute })(plan));
+    const elapsed = Date.now() - started, after = tracker.stats();
+    assert.equal(summary.successful, true);
+    const held = await rpc.getMultipleAccounts(recipients.slice(0, 100), { commitment: 'confirmed' }).send();
+    assert.ok(held.value.every(account => account !== null && account.lamports === 1_000_000n));
+    const statuses = await rpc.getSignatureStatuses(summary.successfulTransactions.map(single => single.context.signature)).send();
+    assert.ok(statuses.value.every((status, i) => status !== null && status.err === null && status.slot === summary.successfulTransactions[i].context.slot));
+
+    // A failure on chain carries the node's error, and preflight refuses the same transfer before it is sent.
+    const { value: latest } = await rpc.getLatestBlockhash({ commitment: 'confirmed' }).send();
+    const overdraft = amount => signArtemisKitTransactionMessage({ version: 0, feePayer: payer, lifetimeConstraint: latest,
+        instructions: [system.instructions.transferSol({ source: payer, destination: recipients[0], amount })] });
+    const failure = await tracker.sendAndConfirm(await overdraft(900_000_000_000n), { skipPreflight: true }).catch(error => error);
+    assert.equal(failure.reason, 'failed');
+    assert.deepEqual(failure.err, { InstructionError: [0n, { Custom: 1n }] });
+    assert.equal(system.findError(failure).name, 'resultWithNegativeLamports');
+    const refusal = await tracker.sendAndConfirm(await overdraft(900_000_000_001n)).catch(error => error);
+    assert.ok(refusal instanceof ArtemisRpcError);
+    assert.equal(tracker.stats().pending, 0);
+
+    // Kit's send-and-confirm and the tracker confirm transfers on the same node.
+    const transfer = async amount => signArtemisKitTransactionMessage({ version: 0, feePayer: payer,
+        lifetimeConstraint: (await rpc.getLatestBlockhash({ commitment: 'confirmed' }).send()).value,
+        instructions: [system.instructions.transferSol({ source: payer, destination: recipients[1], amount })] });
+    const kitSend = kitNs.sendAndConfirmTransactionFactory({ rpc: createSolanaRpc(localValidator),
+        rpcSubscriptions: createSolanaRpcSubscriptions(localValidator.replace(/^http/, 'ws').replace(/:(\d+)$/, (all, port) => ':' + (Number(port) + 1))) });
+    await kitSend(await transfer(11n), { commitment: 'confirmed' });
+    assert.equal((await tracker.sendAndConfirm(await transfer(12n))).status, 'confirmed');
+    assert.equal((await rpc.getBalance(recipients[1], { commitment: 'confirmed' }).send()).value, 1_000_023n);
+
+    // A transaction that is signed and never sent. It is watched while the nonce steps below run.
+    const unsent = await overdraft(5n);
+    const expiryStarted = Date.now();
+    const expiry = artemisConfirmation.createArtemisConfirmationTracker(rpc);
+    t.after(() => expiry.close());
+    const expired = expiry.watch(unsent);
+
+    // A durable nonce is spent by one transaction, and a second one signed on it can no longer land.
+    const nonceKey = fresh();
+    await execute({}, { version: 0, feePayer: payer, instructions: [
+        system.instructions.createAccount({ payer, newAccount: nonceKey, lamports: 1_447_680n, space: 80n, programAddress: '11111111111111111111111111111111' }),
+        system.instructions.initializeNonceAccount({ nonceAccount: nonceKey.address, nonceAuthority: payer.address })] });
+    const nonceOf = async () => system.accounts.nonce.decode(Buffer.from((await rpc.getAccountInfo(nonceKey.address,
+        { commitment: 'confirmed', encoding: 'base64' }).send()).value.data[0], 'base64')).blockhash;
+    const nonce = await nonceOf();
+    const durable = amount => signArtemisKitTransactionMessage({ version: 0, feePayer: payer,
+        lifetimeConstraint: { nonce, nonceAccountAddress: nonceKey.address },
+        instructions: [system.instructions.advanceNonceAccount({ nonceAccount: nonceKey.address, nonceAuthority: payer }),
+            system.instructions.transferSol({ source: payer, destination: recipients[2], amount })] });
+    const spend = await durable(7n), stale = await durable(8n);
+    assert.equal((await tracker.sendAndConfirm(spend)).status, 'confirmed');
+    const invalid = await tracker.watch(stale);
+    assert.equal(invalid.status, 'nonce-invalid');
+    assert.equal(invalid.expectedNonce, nonce);
+    assert.equal(invalid.actualNonce, await nonceOf());
+
+    const outcome = await expired;
+    assert.equal(outcome.status, 'expired');
+    assert.equal(outcome.lastValidBlockHeight, latest.lastValidBlockHeight);
+    assert.equal((await rpc.getSignatureStatuses([getArtemisKitTransactionSignature(unsent)]).send()).value[0], null);
+    t.diagnostic('240 transfers in ' + summary.successfulTransactions.length + ' transactions confirmed in ' + elapsed + ' ms with ' +
+        (after.statusRequests - before.statusRequests) + ' status requests; an unsent transaction was reported expired after ' +
+        Math.round((Date.now() - expiryStarted) / 1000) + ' s at block height ' + outcome.blockHeight + ', one past its last valid height, with ' +
+        expiry.stats().statusRequests + ' status and ' + expiry.stats().heightRequests + ' height requests');
+});

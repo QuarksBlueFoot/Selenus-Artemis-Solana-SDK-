@@ -24,7 +24,8 @@ const coreModules = [
     ["programs", "programs-core", "module.exports = { defineArtemisProgram, ArtemisProgramError };"],
     ["codama", "codama-core", "module.exports = { artemisProgramDefinitionFromCodama, artemisProgramFromCodama, ArtemisCodamaError };"],
     ["solana-programs", "solana-programs-core", "module.exports = { artemisSystemProgram, artemisTokenProgram, artemisAssociatedTokenProgram, artemisComputeBudgetProgram, artemisMemoProgram, artemisAddressLookupTableProgram, artemisStakeProgram, artemisToken2022Program, artemisSolanaProgramDefinition };"],
-    ["plans", "plans-core", "module.exports = { artemisInstructionPlan, artemisSequentialPlan, artemisParallelPlan, artemisAtomicPlan, artemisInstructionsPackerPlan, artemisLinearPackerPlan, artemisReallocPackerPlan, createArtemisTransactionPlanner, planArtemisTransactions, createArtemisTransactionPlanExecutor, flattenArtemisPlan, summarizeArtemisPlanResult, remainingArtemisTransactionPlan, ArtemisPlanError };"]
+    ["plans", "plans-core", "module.exports = { artemisInstructionPlan, artemisSequentialPlan, artemisParallelPlan, artemisAtomicPlan, artemisInstructionsPackerPlan, artemisLinearPackerPlan, artemisReallocPackerPlan, createArtemisTransactionPlanner, planArtemisTransactions, createArtemisTransactionPlanExecutor, flattenArtemisPlan, summarizeArtemisPlanResult, remainingArtemisTransactionPlan, ArtemisPlanError };"],
+    ["confirmation", "confirmation-core", "module.exports = { createArtemisConfirmationTracker, createArtemisTransactionMessageSender, ArtemisConfirmationError };"]
 ];
 const signerFooter = "module.exports = { createArtemisKitPartialSigner, createArtemisKitSendingSigner, ArtemisKitSubmissionError };";
 

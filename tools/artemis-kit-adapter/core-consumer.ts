@@ -356,3 +356,41 @@ void coreExecutor(corePlanned).then(result => {
 planArtemisTransactions(corePlanTree, { createTransactionMessage: corePlanHead, maxInstructionsPerTransaction: "many" });
 // @ts-expect-error an estimate is a number
 planArtemisTransactions(corePlanTree, { createTransactionMessage: corePlanHead, computeUnits: { estimate: () => "heavy" } });
+
+import {
+    createArtemisConfirmationTracker, createArtemisTransactionMessageSender, ArtemisConfirmationError,
+    type ArtemisConfirmationTracker, type ArtemisConfirmationOutcome, type ArtemisConfirmationClock
+} from "@selenus/artemis-core/confirmation";
+
+const coreTracker: ArtemisConfirmationTracker = createArtemisConfirmationTracker(structuralRpc, { commitment: "confirmed", unreachableAfterMs: 30000 });
+const coreClock: ArtemisConfirmationClock = { now: () => 0, setTimeout: () => 0, clearTimeout: () => {} };
+async function coreConfirmationFixture(session: ReturnType<typeof createArtemisSubscriptionSession>): Promise<bigint> {
+    const fast = createArtemisConfirmationTracker(structuralRpc, { subscriptions: session, clock: coreClock, lifetimeCheckDelayMs: 0 });
+    const signed = await signArtemisKitTransactionMessage({ ...corePlanHead(), feePayer: structuralPayer,
+        lifetimeConstraint: { blockhash: "hash", lastValidBlockHeight: 9n } });
+    const confirmed = await fast.sendAndConfirm(signed, { skipPreflight: true });
+    const outcome: ArtemisConfirmationOutcome = await coreTracker.watch(confirmed.signature,
+        { nonce: { nonce: "nonce", nonceAccountAddress: "account" }, timeoutMs: 1000 });
+    if (outcome.status === "nonce-invalid") { const actual: string | null = outcome.actualNonce; void actual; }
+    // @ts-expect-error a timeout carries no slot
+    if (outcome.status === "timeout") void outcome.slot;
+    const airdropped: string = await coreTracker.airdrop({ recipientAddress: "to", lamports: 1n });
+    void [airdropped, coreTracker.stats().resends, await coreTracker.send(signed)];
+    fast.close();
+    return confirmed.slot;
+}
+void coreConfirmationFixture;
+// A plan runs end to end: the sender gives each message a blockhash, signs it, sends it and confirms it.
+const coreSender = createArtemisTransactionMessageSender({ rpc: structuralRpc, tracker: coreTracker,
+    signTransactionMessage: signArtemisKitTransactionMessage, skipPreflight: true });
+void createArtemisTransactionPlanExecutor({ executeTransactionMessage: coreSender, maxConcurrency: 16 })(corePlanned).then(result => {
+    const signatures: string[] = summarizeArtemisPlanResult(result).successfulTransactions.map(single => single.context.signature);
+    return signatures;
+}).catch((error: unknown) => {
+    if (error instanceof ArtemisConfirmationError && error.reason === "failed") { const err: unknown = error.err; void err; }
+});
+void createArtemisTransactionMessageSender({ rpc: structuralRpc, signAndSendTransactionMessage: async () => new Uint8Array(64) });
+// @ts-expect-error a sender needs an RPC object
+createArtemisTransactionMessageSender({ signTransactionMessage: signArtemisKitTransactionMessage });
+// @ts-expect-error an interval is a number of milliseconds
+createArtemisConfirmationTracker(structuralRpc, { pollIntervalMs: "fast" });

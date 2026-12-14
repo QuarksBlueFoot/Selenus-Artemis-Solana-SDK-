@@ -477,3 +477,54 @@ createArtemisTransactionPlanner({});
 createArtemisTransactionPlanExecutor({ maxConcurrency: 2 });
 // @ts-expect-error a plan result is not a transaction plan
 void planExecutor(kitPlanResult);
+
+import { type RpcSubscriptions, type SolanaRpcSubscriptionsApi, type SolanaRpcApiMainnet } from "@solana/kit";
+import {
+    createArtemisConfirmationTracker, createArtemisTransactionMessageSender, ArtemisConfirmationError,
+    type ArtemisConfirmationOutcome, type ArtemisConfirmationTracker
+} from "@selenus/artemis-kit-adapter/confirmation";
+
+declare const kitRpcForConfirmation: Rpc<SolanaRpcApi>;
+declare const kitMainnetRpc: Rpc<SolanaRpcApiMainnet>;
+declare const kitRpcSubscriptions: RpcSubscriptions<SolanaRpcSubscriptionsApi>;
+// Kit's RPC and subscriptions are taken as they are, and so are the Artemis ones.
+const overKit: ArtemisConfirmationTracker = createArtemisConfirmationTracker(kitRpcForConfirmation, { subscriptions: kitRpcSubscriptions, commitment: "confirmed" });
+void [createArtemisConfirmationTracker(kitMainnetRpc), createArtemisConfirmationTracker(ownRpc, { subscriptions: subscriptionSession }),
+    createArtemisConfirmationTracker(ownRpc, { subscriptions: subscriptionPool, pollIntervalMs: 500, resendIntervalMs: 0 })];
+async function confirmationFixture(abortSignal: AbortSignal): Promise<Signature> {
+    // A transaction signed by Kit is sent as it is, and the signature keeps Kit's brand when it is named.
+    const signedForKit: Transaction = await signedByKit;
+    const confirmed = await overKit.sendAndConfirm<Signature>(signedForKit, { abortSignal, commitment: "confirmed", skipPreflight: true, maxRetries: 0n });
+    const slot: bigint = confirmed.slot;
+    const outcome: ArtemisConfirmationOutcome = await overKit.watch(confirmed.signature, { lastValidBlockHeight: 10n });
+    if (outcome.status === "expired") { const height: bigint = outcome.blockHeight; void height; }
+    if (outcome.status === "failed") { const err: unknown = outcome.err; void err; }
+    // @ts-expect-error only a failed transaction carries the node's error
+    if (outcome.status === "confirmed") void outcome.err;
+    void [slot, await overKit.send<Signature>(signedForKit), overKit.stats().statusRequests];
+    return confirmed.signature;
+}
+void confirmationFixture;
+// The sender is the function a plan executor runs, for a plan of Kit's messages.
+const planSender = createArtemisTransactionMessageSender({ rpc: kitRpcForConfirmation, tracker: overKit,
+    signTransactionMessage: signArtemisKitTransactionMessage, blockhashMaxAgeMs: 2000 });
+void createArtemisTransactionPlanExecutor({ executeTransactionMessage: planSender, maxConcurrency: 8 })(plannedNow).then(result => {
+    const slots: bigint[] = summarizeArtemisPlanResult(result).successfulTransactions.map(single => single.context.slot);
+    return slots;
+});
+// A wallet that sends what it signs returns the signature, and the sender follows it.
+void createArtemisTransactionMessageSender({ rpc: ownRpc, commitment: "finalized", timeoutMs: 90000,
+    signAndSendTransactionMessage: (message: typeof withOwnSigner) => signAndSendArtemisKitTransactionMessage(message) });
+function confirmationFailure(error: unknown): string | undefined {
+    if (!(error instanceof ArtemisConfirmationError)) return undefined;
+    return error.reason === "expired" ? String(error.lastValidBlockHeight) : error.signature;
+}
+void confirmationFailure;
+// @ts-expect-error a tracker needs an RPC object
+createArtemisConfirmationTracker();
+// @ts-expect-error a commitment is one of the three
+createArtemisConfirmationTracker(ownRpc, { commitment: "recent" });
+// @ts-expect-error a block height is a bigint
+void overKit.confirm("signature", { lastValidBlockHeight: 10 });
+// @ts-expect-error a subscription source is not an RPC object
+createArtemisConfirmationTracker(kitRpcSubscriptions);
