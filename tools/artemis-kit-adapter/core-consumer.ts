@@ -36,7 +36,10 @@ layout.encode({amount:4,name:"hello",keys:[]});
 // @ts-expect-error unknown field
 layout.readField(raw,"missing");
 
-import {asArtemisCodec, type ArtemisComposableCodec} from "@selenus/artemis-core/binary";
+import {asArtemisCodec, offsetArtemisCodec, type ArtemisComposableCodec} from "@selenus/artemis-core/binary";
+const packed = compileArtemisLayout({kind:"bitArray",size:2,backward:true});
+const flags: readonly boolean[] = packed.decode(packed.encode([true, false]));
+void offsetArtemisCodec(asArtemisCodec(packed), { preOffset: ({ wrapBytes }) => wrapBytes(-2) }).encode(flags);
 const composable:ArtemisComposableCodec<bigint>=asArtemisCodec(compileArtemisLayout("u64"));
 const readonlyBytes:Omit<Uint8Array,"copyWithin"|"fill"|"reverse"|"set"|"sort">=new Uint8Array(8);
 const decodedAmount:bigint=composable.read(readonlyBytes,0)[0];
@@ -137,6 +140,8 @@ declare const realtimeHost: ArtemisSubscriptionHost;
 async function realtimeConsumerFixture() {
     const session=createArtemisSubscriptionSession(realtimeHost,artemisRpcJsonCodec);
     const lease=session.subscribe("blockSubscribe",["all",{maxSupportedTransactionVersion:1}]);
+    const pending: Promise<ArtemisSubscriptionValue[]> = lease.readMany(4);
+    await pending;
     try { for await(const event of lease){const value:ArtemisSubscriptionValue=event;void value;break;} }
     finally { lease.close();session.close(); }
     // @ts-expect-error HTTP-only methods are not subscription methods

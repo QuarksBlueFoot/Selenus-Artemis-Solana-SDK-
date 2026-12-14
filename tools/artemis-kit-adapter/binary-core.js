@@ -155,6 +155,11 @@ function compileArtemisLayout(schema, options = {}) {
     }
     function build(s, depth, prior, tail) {
         if (++nodes > 4096 || depth > 32) fail("Binary schema complexity exceeded");
+        const little = s?.kind !== "bigEndian";
+        if (!little) {
+            if (typeof s.item !== "string" || !/^(?:[iu](?:8|16|32|64|128|256)|f32|f64)$/.test(s.item)) fail("Expected a fixed-width number");
+            s = s.item;
+        }
         if (typeof s === "string") {
             if (s === "bool") return { fixed:1, min:1,
                 size(v){ if (typeof v !== "boolean") fail("Expected boolean"); return 1; },
@@ -177,9 +182,9 @@ function compileArtemisLayout(schema, options = {}) {
                 const set = width === 4 ? DataView.prototype.setFloat32 : DataView.prototype.setFloat64;
                 return { fixed: width, min: width,
                     size(v) { if (typeof v !== "number") fail("Invalid " + s); return width; },
-                    write(v, c) { set.call(c.view, take(c, width), v, true); },
-                    put(v, c) { if (typeof v !== "number") fail("Invalid " + s); set.call(c.view, take(c, width), v, true); },
-                    read(c) { return get.call(c.view, take(c, width), true); }
+                    write(v, c) { set.call(c.view, take(c, width), v, little); },
+                    put(v, c) { if (typeof v !== "number") fail("Invalid " + s); set.call(c.view, take(c, width), v, little); },
+                    read(c) { return get.call(c.view, take(c, width), little); }
                 };
             }
             const match = /^([ui])(8|16|32|64|128|256)$/.exec(s);
@@ -196,17 +201,17 @@ function compileArtemisLayout(schema, options = {}) {
                     write(v, c) {
                         const start = take(c, width);
                         for (let i = 0; i < width; i += 8) {
-                            c.view.setBigUint64(start + i, v, true);
+                            c.view.setBigUint64(start + (little ? i : width - i - 8), v, little);
                             v >>= 64n;
                         }
                     },
                     read(c) {
                         const start = take(c, width);
-                        let at = start + width - 8;
-                        let value = signed ? c.view.getBigInt64(at, true) : c.view.getBigUint64(at, true);
-                        while (at > start) {
-                            at -= 8;
-                            value = (value << 64n) | c.view.getBigUint64(at, true);
+                        let at = little ? start + width - 8 : start;
+                        let value = signed ? c.view.getBigInt64(at, little) : c.view.getBigUint64(at, little);
+                        for (let i = 8; i < width; i += 8) {
+                            at += little ? -8 : 8;
+                            value = (value << 64n) | c.view.getBigUint64(at, little);
                         }
                         return value;
                     }
@@ -217,11 +222,11 @@ function compileArtemisLayout(schema, options = {}) {
             const low = Number(min), high = Number(max);
             return { fixed: width, min: width,
                 size: bits === 64 ? size : v => { integer(v, low, high, s); return width; },
-                write(v, c) { set.call(c.view, take(c, width), v, true); },
+                write(v, c) { set.call(c.view, take(c, width), v, little); },
                 put: bits === 64
-                    ? (v, c) => { size(v); set.call(c.view, take(c, width), v, true); }
-                    : (v, c) => { integer(v, low, high, s); set.call(c.view, take(c, width), v, true); },
-                read(c) { return get.call(c.view, take(c, width), true); }
+                    ? (v, c) => { size(v); set.call(c.view, take(c, width), v, little); }
+                    : (v, c) => { integer(v, low, high, s); set.call(c.view, take(c, width), v, little); },
+                read(c) { return get.call(c.view, take(c, width), little); }
             };
         }
         if (!s || typeof s !== "object") fail("Invalid binary schema");
@@ -332,7 +337,81 @@ function compileArtemisLayout(schema, options = {}) {
                     return c.borrow?v:Uint8Array.from(v);
                 } };
         }
+        if (s.kind === "bitArray") {
+            const width = cap(s.size);
+            const count = integer(width * 8, 0, maxItems, "bit count");
+            if (s.backward !== undefined && typeof s.backward !== "boolean") fail("Invalid bit order");
+            const backward = s.backward === true;
+            // A backward view numbers bits from the low end of the whole integer.
+            const origin = backward ? count - 1 : 0, step = backward ? -1 : 1;
+            function pack(v, budget, dest, at) {
+                if (!Array.isArray(v) || v.length > count) fail("Invalid bit array length");
+                charge(budget, count);
+                if (dest) dest.fill(0, at, at + width);
+                for (let i = 0, bit = origin; i < v.length; i++, bit += step) {
+                    const flag = v[i];
+                    if (typeof flag !== "boolean") fail("Expected boolean bit");
+                    if (dest && flag) dest[at + (bit >>> 3)] |= 128 >>> (bit & 7);
+                }
+                return width;
+            }
+            return { fixed: width, min: width,
+                size(v, b) { b.staged = true; return pack(v, b); },
+                write(v, c) { pack(v, c, c.bytes, take(c, width)); },
+                put(v, c) { pack(v, c, c.bytes, take(c, width)); },
+                read(c) {
+                    charge(c, count);
+                    const at = take(c, width), flags = new Array(count);
+                    for (let i = 0, bit = origin; i < count; i++, bit += step) {
+                        flags[i] = !!(c.bytes[at + (bit >>> 3)] & (128 >>> (bit & 7)));
+                    }
+                    return flags;
+                }
+            };
+        }
         if (s.kind === "option") {
+            if (s.noneValue !== undefined) {
+                if (s.remainder !== undefined || s.fixed !== undefined) fail("A custom none value supplies its own extent");
+                const width = integer(byteArray(s.noneValue).length, 1, maxBytes, "none value width");
+                const marker = new Uint8Array(s.noneValue);
+                const tag = s.tag === "none" ? null : counter(s.tag ?? "u8", TAGS, "option tag");
+                const head = tag ? tag.min : 0;
+                const item = node(s.item, depth + 1, undefined, tail);
+                if (!tag && !tail && item.min < width) fail("A none value could overlap the following field");
+                const matches = (c, at, end) => {
+                    if (end - at < width) return false;
+                    for (let i = 0; i < width; i++) if (c.bytes[at + i] !== marker[i]) return false;
+                    return true;
+                };
+                function place(v, c, method) {
+                    if (tag) tag.write(v === null ? 0 : 1, c);
+                    if (v === null) {
+                        c.bytes.set(marker, take(c, width));
+                    } else {
+                        const start = c.at;
+                        item[method](v, c);
+                        if (!tag && matches(c, start, c.at)) fail("Option value starts with its none value");
+                    }
+                }
+                return { fixed: item.fixed === width ? head + width : undefined, min: head + Math.min(item.min, width),
+                    size(v, b) {
+                        if (v !== null && !tag) b.staged = true;
+                        return sum(head, v === null ? width : item.size(v, b), maxBytes);
+                    },
+                    write(v, c) { place(v, c, "write"); },
+                    put(v, c) { place(v, c, "put"); },
+                    read(c) {
+                        if (tag) {
+                            const present = tag.read(c);
+                            if (present === 1) return item.read(c);
+                            if (present !== 0) fail("Invalid option tag");
+                            if (!matches(c, c.at, c.end)) fail("Invalid option none value");
+                        } else if (!matches(c, c.at, c.end)) return item.read(c);
+                        take(c, width);
+                        return null;
+                    }
+                };
+            }
             // Four forms: a tag followed by the item when present (the default),
             // a tag followed by a fixed-width slot that is zero-filled when
             // absent, no tag at all, where a zero-filled slot means absent, and
@@ -732,4 +811,53 @@ function asArtemisCodec(layout) {
         : { ...common, fixedSize: layout.fixedSize });
 }
 
-module.exports = { compileArtemisLayout, asArtemisCodec };
+// A post-offset may inspect the encoded bytes or reject the cursor. Compose
+// that case in a private window and commit only after validating both offsets.
+function offsetArtemisCodec(codec, { preOffset, postOffset } = {}) {
+    if (!codec || typeof codec.read !== "function" || typeof codec.write !== "function") fail("Expected a codec");
+    for (const rule of [preOffset, postOffset]) {
+        if (rule !== undefined && typeof rule !== "function") fail("Invalid offset rule");
+    }
+    const check = (i, bytes) => integer(i, 0, bytes.length, "codec offset");
+    function position(bytes, offset) {
+        check(offset, byteArray(bytes));
+        const length = bytes.length;
+        function wrapBytes(n) {
+            if (!Number.isSafeInteger(n)) fail("Invalid wrapped offset");
+            if (!length) return 0;
+            const rest = n % length;
+            return rest < 0 ? length + rest : rest || 0;
+        }
+        const scope = { bytes, preOffset: offset, wrapBytes };
+        const start = preOffset ? check(preOffset(scope), bytes) : offset;
+        return { ...scope, newPreOffset: start };
+    }
+    function advance(scope, end) {
+        check(end, scope.bytes);
+        return postOffset ? check(postOffset({ ...scope, postOffset: end }), scope.bytes) : end;
+    }
+    function read(bytes, offset = 0) {
+        const scope = position(bytes, offset);
+        const [value, next] = codec.read(bytes, scope.newPreOffset);
+        return [value, advance(scope, next)];
+    }
+    function write(value, bytes, offset = 0) {
+        const scope = position(bytes, offset), start = scope.newPreOffset;
+        if (!postOffset) return check(codec.write(value, bytes, start), bytes);
+        const window = new Uint8Array(bytes);
+        const end = codec.write(value, window, start);
+        const next = advance({ ...scope, bytes: window }, end);
+        bytes.set(window);
+        return next;
+    }
+    const size = codec.fixedSize === undefined ? value => codec.getSizeFromValue(value) : () => codec.fixedSize;
+    function encode(value) {
+        const bytes = new Uint8Array(integer(size(value), 0, HARD_BYTES, "codec size"));
+        write(value, bytes, 0);
+        return bytes;
+    }
+    const spec = codec.fixedSize === undefined ? { maxSize: codec.maxSize, getSizeFromValue: size } : { fixedSize: codec.fixedSize };
+    return Object.freeze({ ...spec, read, write, encode, decode: (bytes, offset) => read(bytes, offset)[0] });
+}
+
+module.exports = { compileArtemisLayout, asArtemisCodec, offsetArtemisCodec };

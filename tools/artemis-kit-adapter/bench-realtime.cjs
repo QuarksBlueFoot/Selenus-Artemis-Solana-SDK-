@@ -76,7 +76,7 @@ async function openClient(mode, consumers, fixture, messages) {
         const rpc = mode === 'kit' ? kit.createSolanaRpcSubscriptions(url) :
             kit.createSolanaRpcSubscriptionsFromTransport(createArtemisKitSubscriptionsTransport(pool));
         const readers = await Promise.all(controllers.map(async ({ signal }) => {
-            if (mode === 'core') {
+            if (mode === 'core' || mode === 'batch') {
                 const lease = pool.subscribe(method, fixture.params, { signal });
                 await lease.ready();
                 return lease;
@@ -89,6 +89,15 @@ async function openClient(mode, consumers, fixture, messages) {
             const start = performance.now();
             for (let offset = 0; offset < frames; offset += batch) {
                 const reads = readers.map(async reader => {
+                    if (mode === 'batch') {
+                        let i = offset;
+                        while (i < offset + batch) {
+                            const values = await reader.readMany(offset + batch - i);
+                            assert.ok(values.length > 0);
+                            for (const value of values) fixture.validate(value, BigInt(i++ + 2));
+                        }
+                        return;
+                    }
                     for (let i = offset; i < offset + batch; i++) {
                         const step = await reader.next();
                         fixture.validate(step.value, BigInt(i + 2));
@@ -114,7 +123,7 @@ async function benchmark(consumers, fixture) {
     const clients = [];
     const samples = new Map();
     try {
-        for (const mode of ['kit', 'core', 'adapter']) {
+        for (const mode of ['kit', 'core', 'adapter', 'batch']) {
             clients.push(await openClient(mode, consumers, fixture, messages));
             samples.set(mode, []);
         }
@@ -137,11 +146,11 @@ async function benchmark(consumers, fixture) {
 async function main() {
     const results = [];
     for (const fixture of fixtures) {
-        for (const consumers of [1, 16, 64]) results.push(await benchmark(consumers, fixture));
+        for (const consumers of [1, 16, 64, 256]) results.push(await benchmark(consumers, fixture));
     }
     console.log(JSON.stringify({ node: process.version, platform: process.platform, arch: process.arch,
         frames, batch, rounds, results }, null, 2));
 }
 
-const deadline = setTimeout(() => { throw new Error('Loopback benchmark timed out'); }, 120000);
+const deadline = setTimeout(() => { throw new Error('Loopback benchmark timed out'); }, 300000);
 main().finally(() => clearTimeout(deadline));

@@ -17,7 +17,10 @@ export type ArtemisWireKeySchema = Exclude<ArtemisWireScalar, "f32" | "f64">
     | { readonly kind: "bytes"; readonly maxLength: number; readonly length?: never; readonly prefix?: ArtemisWireLengthPrefix; readonly countFrom?: never }
     | { readonly kind: "utf8"; readonly maxLength: number; readonly length?: never; readonly prefix?: ArtemisWireLengthPrefix };
 export type ArtemisWireSchema = ArtemisWireScalar
+    | { readonly kind: "bigEndian"; readonly item: Exclude<ArtemisWireScalar, "bool" | "address" | "shortU16"> }
     | ({ readonly kind: "bytes" } & (ArtemisWireExtent | ArtemisWireCounted))
+    /** A fixed byte width. Short flag lists are padded with false. */
+    | { readonly kind: "bitArray"; readonly size: number; readonly backward?: boolean }
     /** A fixed-length string is NUL padded and cannot contain NUL. */
     | ({ readonly kind: "utf8" } & ArtemisWireExtent)
     /**
@@ -26,6 +29,8 @@ export type ArtemisWireSchema = ArtemisWireScalar
      * `tag: "none"`: no tag, and a zero-filled slot means absent.
      */
     | { readonly kind: "option"; readonly item: ArtemisWireSchema; readonly tag?: ArtemisWireTag | "none"; readonly fixed?: true; readonly remainder?: never }
+    /** A nonempty byte marker in place of the omitted item. With no tag its prefix is reserved. */
+    | { readonly kind: "option"; readonly item: ArtemisWireSchema; readonly noneValue: Uint8Array; readonly tag?: ArtemisWireTag | "none"; readonly fixed?: never; readonly remainder?: never }
     /** No tag: present when bytes remain. Only valid as the last thing in the layout. */
     | { readonly kind: "option"; readonly item: ArtemisWireSchema; readonly remainder: true; readonly tag?: never; readonly fixed?: never }
     /** The prefix counts payload bytes. The child must consume exactly that window. */
@@ -55,8 +60,9 @@ export type ArtemisWireValue<S extends ArtemisWireSchema> =
     S extends "u64" | "i64" | "u128" | "i128" | "u256" | "i256" ? bigint :
     S extends ArtemisWireScalar ? number :
     S extends { kind: "bytes" } ? Uint8Array :
+    S extends { kind: "bitArray" } ? readonly boolean[] :
     S extends { kind: "utf8" } ? string :
-    S extends { kind: "sizePrefix" | "hiddenPrefix"; item: infer I extends ArtemisWireSchema } ? ArtemisWireValue<I> :
+    S extends { kind: "bigEndian" | "sizePrefix" | "hiddenPrefix"; item: infer I extends ArtemisWireSchema } ? ArtemisWireValue<I> :
     S extends { kind: "option"; item: infer I extends ArtemisWireSchema } ? ArtemisWireValue<I> | null :
     S extends { kind: "array" | "sentinelArray"; item: infer I extends ArtemisWireSchema } ? readonly ArtemisWireValue<I>[] :
     S extends { kind: "map"; key: infer K extends ArtemisWireKeySchema; value: infer V extends ArtemisWireSchema } ? ReadonlyMap<ArtemisWireValue<K>, ArtemisWireValue<V>> :
@@ -123,3 +129,15 @@ export type ArtemisComposableCodec<T> = ArtemisOffsetCodec<T> & (
 );
 /** Adapt a trusted compiled layout to the structural fixed/variable codec contract. */
 export function asArtemisCodec<T>(layout: ArtemisBinaryLayout<T>): ArtemisComposableCodec<T>;
+
+export interface ArtemisOffsetScope {
+    readonly preOffset: number;
+    readonly bytes: ArtemisReadonlyBytes;
+    readonly wrapBytes: (offset: number) => number;
+}
+export interface ArtemisOffsetRules {
+    readonly preOffset?: (scope: ArtemisOffsetScope) => number;
+    readonly postOffset?: (scope: ArtemisOffsetScope & { readonly newPreOffset: number; readonly postOffset: number }) => number;
+}
+/** Reposition one operation without changing its encoded size. Offset rules must be pure. */
+export function offsetArtemisCodec<T>(codec: ArtemisComposableCodec<T>, rules?: ArtemisOffsetRules): ArtemisComposableCodec<T>;

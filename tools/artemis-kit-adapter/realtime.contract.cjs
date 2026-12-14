@@ -365,9 +365,24 @@ test("pool packs unique groups and shares canonical registrations before and aft
     const values = await Promise.all(consumers.map(lease => lease.next()));
     assert.deepEqual(values[0].value, event);
     assert.ok(values.every(v => v.value === values[0].value));
+    assert.ok(Object.isFrozen(values[0]));
+    assert.ok(values.every(v => v === values[0]));
     assert.equal(pool.stats().bufferedChars, 0);
     assert.equal(pool.stats().notifications, 1);
+    const batch = first.readMany();
+    await assert.rejects(first.next(), TypeError);
+    assert.throws(() => first.readMany(0), RangeError);
+    for (let n = 0; n < 3; n++) a.notify(id, "accountNotification", { n: BigInt(n) });
+    assert.deepEqual(await batch, [{ n: 0n }]);
+    assert.deepEqual(await first.readMany(1), [{ n: 1n }]);
+    assert.deepEqual((await first.next()).value, { n: 2n });
+    assert.deepEqual(await consumers[1].readMany(), [{ n: 0n }, { n: 1n }, { n: 2n }]);
+    assert.ok(pool.stats().bufferedChars > 0);
+    const closed = first.readMany();
     for (const lease of consumers) lease.close();
+    assert.deepEqual(await closed, []);
+    assert.deepEqual(await first.readMany(), []);
+    assert.equal(pool.stats().bufferedChars, 0);
     assert.equal(a.sent.length, 3);
     assert.deepEqual(a.sent[2].params, [id]);
     assert.throws(equivalent, /retirement/);
@@ -392,7 +407,7 @@ test("pool packs unique groups and shares canonical registrations before and aft
     assert.deepEqual(a.counts, { closed: 1, detached: 1 });
     assert.deepEqual(b.counts, { closed: 1, detached: 1 });
     assert.deepEqual(pool.stats(), { closed: true, connections: 0, connecting: 0, groups: 0,
-        remoteSubscriptions: 0, pendingRequests: 0, leases: 0, bufferedChars: 0, requestsSent: 6, notifications: 2 });
+        remoteSubscriptions: 0, pendingRequests: 0, leases: 0, bufferedChars: 0, requestsSent: 6, notifications: 5 });
     assert.throws(() => pool.subscribe("rootSubscribe"), { reason: "closed" });
 });
 
@@ -565,6 +580,21 @@ test("WebSocket opening transfers ownership and detaches handshake listeners on 
         assert.equal(ws.events.size, 0);
         assert.equal(ws.closes, 1);
     }
+    const mobile = socket(1);
+    delete mobile.bufferedAmount;
+    const host = api.createArtemisWebSocketHost(mobile, { maxBufferedBytes: 9 });
+    host.send("ab");
+    host.send("c");
+    assert.throws(() => host.send("d"), RangeError);
+    for (const invalid of [NaN, -1, null, "0", 0.5, 7]) {
+        mobile.bufferedAmount = invalid;
+        assert.throws(() => host.send("a"), RangeError);
+    }
+    mobile.bufferedAmount = 0;
+    host.send("xy");
+    delete mobile.bufferedAmount;
+    assert.throws(() => host.send("xy"), RangeError);
+    host.close();
     const invalid = socket(1);
     await assert.rejects(api.openArtemisWebSocketHost(invalid, new AbortController().signal, { maxBufferedBytes: 0 }), RangeError);
     assert.equal(invalid.closes, 1);

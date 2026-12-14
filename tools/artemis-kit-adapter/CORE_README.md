@@ -7,7 +7,7 @@ This private development package is the upstream-neutral boundary. It has no dec
 | Export | Responsibility |
 | --- | --- |
 | /text | Bounded canonical Base58, Base64, Base64url and hex with optional native acceleration for supported formats, and strict UTF-8 that gives the same result on every engine |
-| /binary | Compiled bounded binary layouts: integers through 256 bits, floats and addresses; selectable length prefixes, dependent lengths and remainder fields; four option forms, including the fixed slots token accounts keep authorities in; tagged unions, enums, tuples, constants and padding; canonical collections, required sentinels, projected fields, one field encoded to the bytes it occupies, constants listed with their offsets, and a discriminator check that does not decode |
+| /binary | Compiled bounded binary layouts: integers through 256 bits and floats in either byte order, packed flags and addresses; selectable length prefixes, dependent lengths and remainder fields; custom absence markers and the fixed slots token accounts keep authorities in; tagged unions, enums, tuples, constants and padding; canonical collections, required sentinels, projected fields, one field encoded to the bytes it occupies, constants listed with their offsets, and a discriminator check that does not decode |
 | /address | Canonical 32-byte Base58 address/lifetime codec |
 | /keys | SHA-256, SHA-512, Ed25519 key pairs, signing and the validator's strict verification, program-derived addresses and Base58 signature text, all synchronous, with no WebCrypto and no bigint arithmetic |
 | /legacy | Prepared legacy/V0 wire compiler, lookup-table selection by wire cost and indexed packet inspection |
@@ -24,7 +24,7 @@ This private development package is the upstream-neutral boundary. It has no dec
 | /plans | Instruction plans turned into transactions and run: Kit's plan and result objects, the same transactions as Kit's planner from a running size instead of a compile per question, planning without a promise, lookup tables and a compute unit budget while planning, and an executor with a concurrency bound, atomic groups and a plan for what is left after a failure |
 | /resources | Estimate compute units and loaded account bytes by unsigned simulation, reserve space while packing and fill limits before signing |
 | /confirmation | Send a signed transaction and follow it to a verdict over HTTP alone: one status request for everything pending, resending while the transaction can land, expiry reported only once it cannot, durable nonces, optional subscriptions from /realtime or Kit, and the function a plan executor runs to sign, send and confirm each transaction |
-| /realtime | Lossless subscription sessions, on-demand WebSocket pooling, heartbeat probes, a finalized account watch that resynchronizes after a gap, bounded consumer leases, explicit gap errors and a structural Kit subscriptions transport |
+| /realtime | Lossless subscription sessions, on-demand WebSocket pooling, heartbeat probes, a finalized account watch that resynchronizes after a gap, bounded consumer leases with individual and batched reads, explicit gap errors and a structural Kit subscriptions transport |
 
 Use individual subpaths to avoid loading unrelated components. Both CommonJS and ESM have matching declarations. The root exports the same primitives. The optional Kit adapter retains its own signer type peer; this core never imports it.
 
@@ -44,6 +44,6 @@ The example expects raw normalized instruction account/program keys and appropri
 
 This is an unpublished component set, not a drop-in replacement for all Kit exports, the complete generic codec API, wallet APIs or the complete upstream subscription API. Pinned fixture, isolated oracle, and package-isolation evidence does not substitute for upstream API, validator and device qualification. See the repository's adapter guide and parity matrix.
 
-The binary surface also exposes asArtemisCodec for fixed/variable offset-based composition. The facade decodes a value at an offset; use the original compiled layout for exact-consumption validation and projected fields. The pinned Kit 8.6.0 contract places generated layouts inside Kit struct codecs through this facade and compares the bytes; a layout that ends in a remainder field needs the end of the input and is not composed that way.
+Use `asArtemisCodec` for fixed or variable composition and `offsetArtemisCodec` to customize the start and return positions within a byte view. The facade decodes a value at an offset; use the original compiled layout for exact-consumption validation and projected fields. The pinned Kit 8.6.0 contract places generated layouts inside Kit struct codecs through this facade and compares the bytes; a layout that ends in a remainder field needs the end of the input and is not composed that way.
 
 For a local repository checkout with Node, npm and TypeScript installed, run bash tools/artemis-kit-adapter/verify.sh --offline for the offline package and core declaration gate. Upstream Kit qualification remains a separate full gate.

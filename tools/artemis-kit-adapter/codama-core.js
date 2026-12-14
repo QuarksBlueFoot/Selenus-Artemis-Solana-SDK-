@@ -28,10 +28,13 @@ const refuse = (path, message) => { throw new ArtemisCodamaError(path, message);
 const kindOf = node => node !== null && typeof node === "object" && typeof node.kind === "string" ? node.kind : typeof node;
 const list = value => Array.isArray(value) ? value : [];
 
-function numberOf(node, path) {
+function numberOf(node, path, scalar = false) {
     while (node !== null && typeof node === "object" && NUMBER_WRAPPERS.has(node.kind)) node = node.number;
     if (!isNode(node, "numberTypeNode") || !NUMBERS.has(node.format)) refuse(path, "Expected a number type, found " + kindOf(node));
-    if (node.endian === "be" && node.format !== "u8" && node.format !== "i8") refuse(path, "Big-endian numbers are not supported");
+    if (node.endian === "be" && node.format !== "u8" && node.format !== "i8") {
+        if (!scalar || node.format === "shortU16") refuse(path, "Expected a little-endian prefix");
+        return { kind: "bigEndian", item: node.format };
+    }
     return node.format;
 }
 function prefixOf(node, path) {
@@ -143,7 +146,7 @@ function reader(root, options) {
     }
     function typeOf(node, limit, path) {
         switch (kindOf(node)) {
-            case "numberTypeNode": case "amountTypeNode": case "dateTimeTypeNode": case "solAmountTypeNode": return numberOf(node, path);
+            case "numberTypeNode": case "amountTypeNode": case "dateTimeTypeNode": case "solAmountTypeNode": return numberOf(node, path, true);
             case "publicKeyTypeNode": return "address";
             case "booleanTypeNode":
                 if (node.size !== undefined && numberOf(node.size, path) !== "u8") refuse(path, "A boolean wider than one byte is not supported");
@@ -171,7 +174,10 @@ function reader(root, options) {
             }
             case "remainderOptionTypeNode": return { kind: "option", item: typeOf(node.item, limit, path), remainder: true };
             case "zeroableOptionTypeNode":
-                if (node.zeroValue !== undefined) refuse(path, "A custom empty value is not supported");
+                if (node.zeroValue !== undefined) return {
+                    kind: "option", item: typeOf(node.item, limit, path), tag: "none",
+                    noneValue: constantOf(node.zeroValue, limit, path)
+                };
                 return { kind: "option", item: typeOf(node.item, limit, path), tag: "none" };
             case "arrayTypeNode": return { kind: "array", item: typeOf(node.item, limit, path), ...extentOf(node.count, limit, path) };
             case "setTypeNode": {

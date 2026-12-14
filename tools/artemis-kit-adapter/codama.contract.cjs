@@ -227,6 +227,9 @@ test("each type node becomes the layout schema that writes the same bytes", () =
         [{ kind: "optionTypeNode", item: key, prefix: num("u32") }, { kind: "option", item: "address", tag: "u32" }],
         [{ kind: "optionTypeNode", item: key, prefix: num("u8"), fixed: true }, { kind: "option", item: "address", tag: "u8", fixed: true }],
         [{ kind: "remainderOptionTypeNode", item: num("u16") }, { kind: "option", item: "u16", remainder: true }],
+        [num("u32", "be"), { kind: "bigEndian", item: "u32" }],
+        [{ kind: "zeroableOptionTypeNode", item: num("u8"), zeroValue: constant(num("u8"), numberValue(255)) },
+            { kind: "option", item: "u8", tag: "none", noneValue: Uint8Array.of(255) }],
         [{ kind: "zeroableOptionTypeNode", item: key }, { kind: "option", item: "address", tag: "none" }],
         [array(num("u16"), { kind: "fixedCountNode", value: 3 }), { kind: "array", item: "u16", length: 3 }],
         [array(key, prefixed("u32")), { kind: "array", item: "address", maxLength: 4096 }],
@@ -332,13 +335,13 @@ test("a node this reader cannot express is refused by name and path, or listed w
     const array = (item, count) => ({ kind: "arrayTypeNode", item, count });
     const types = [defined("node", struct(field("next", { kind: "optionTypeNode", item: link("node") }))), defined("word", num("u16"))];
     for (const [node, message, path] of [
-        [num("u32", "be"), "Big-endian numbers are not supported", at],
+        [{ kind: "sizePrefixTypeNode", prefix: num("u32", "be"), type: text }, "Expected a little-endian prefix", at],
         [num("u512"), "Expected a number type, found numberTypeNode", at],
         [{ kind: "postOffsetTypeNode", offset: 4, strategy: "padded", type: num("u8") }, "Unsupported type postOffsetTypeNode", at],
         [{ kind: "preOffsetTypeNode", offset: 4, strategy: "absolute", type: num("u8") }, "Unsupported type preOffsetTypeNode", at],
         [{ kind: "hiddenPrefixTypeNode", prefix: [], type: num("u8") }, "Expected one hidden prefix", at],
         [{ kind: "stringTypeNode", encoding: "base58" }, "Text encoded as base58 is not supported", at],
-        [{ kind: "zeroableOptionTypeNode", item: num("u8"), zeroValue: constant(num("u8"), numberValue(255)) }, "A custom empty value is not supported", at],
+        [{ kind: "zeroableOptionTypeNode", item: num("u8"), zeroValue: numberValue(255) }, "Expected a constant, found numberValueNode", at],
         [{ kind: "enumTypeNode", variants: [empty("a", { discriminator: 1 }), empty("b", { discriminator: 0 })] }, "Enum variants numbered out of order are not supported", at],
         [{ kind: "booleanTypeNode", size: num("u32") }, "A boolean wider than one byte is not supported", at],
         [{ kind: "setTypeNode", item: key, count: { kind: "fixedCountNode", value: 2 } }, "A set needs a count prefix", at],
@@ -386,14 +389,14 @@ test("a node this reader cannot express is refused by name and path, or listed w
     const idl = counterIdl(), bad = { kind: "postOffsetTypeNode", offset: 4, type: num("u8") };
     idl.program.instructions.push(instruction("patch", { arguments: [argument("discriminator", num("u8"), omitted(4)), argument("where", bad)], discriminators: [byField] }));
     idl.program.accounts.push({ kind: "accountNode", name: "sparse", data: struct(field("flags", { kind: "bitArrayTypeNode" })) });
-    idl.program.pdas.push({ kind: "pdaNode", name: "odd", seeds: [{ kind: "variablePdaSeedNode", name: "seed", type: num("u64", "be") }] });
+    idl.program.pdas.push({ kind: "pdaNode", name: "odd", seeds: [{ kind: "variablePdaSeedNode", name: "seed", type: num("u512") }] });
     assert.throws(() => artemisProgramDefinitionFromCodama(idl), ArtemisCodamaError);
     assert.equal(artemisProgramDefinitionFromCodama(counterIdl()).unsupported, undefined);
     const partial = artemisProgramDefinitionFromCodama(idl, { skipUnsupported: true });
     assert.deepStrictEqual(partial, { ...counterDefinition(), unsupported: [
         { group: "instructions", name: "patch", path: "counter.instructions.patch.arguments.where", reason: "Unsupported type postOffsetTypeNode at counter.instructions.patch.arguments.where" },
         { group: "accounts", name: "sparse", path: "counter.accounts.sparse.flags", reason: "Unsupported type bitArrayTypeNode at counter.accounts.sparse.flags" },
-        { group: "pdas", name: "odd", path: "counter.pdas.odd.seeds[0]", reason: "Big-endian numbers are not supported at counter.pdas.odd.seeds[0]" }
+        { group: "pdas", name: "odd", path: "counter.pdas.odd.seeds[0]", reason: "Expected a number type, found numberTypeNode at counter.pdas.odd.seeds[0]" }
     ] });
     const client = artemisProgramFromCodama(idl, { skipUnsupported: true, payer: signer(3) });
     assert.deepStrictEqual([Object.keys(client.instructions), Object.keys(client.accounts), Object.keys(client.pdas)], [["increment"], ["counter"], ["counter"]]);

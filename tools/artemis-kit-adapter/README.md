@@ -1319,7 +1319,32 @@ Where the behavior differs from Kit, it is stricter on purpose:
 
 The comparison also found two places where Kit was more precise, and Artemis now matches it: a fixed array of length zero is zero bytes wide whatever its item, and a tagged option around a zero-width item is exactly its tag. Both keep static offsets for the fields that follow.
 
-Not covered: Kit's custom noneValue byte patterns, offset and pre/post-offset codecs, bit arrays, `getEnumCodec` over TypeScript enums, the `Option<T>` object form (Artemis uses null), big-endian numbers and Kit's error codes. Behavior on malformed input is not compared; the lists above name the known differences.
+### Packed flags, option markers and offsets
+
+```ts
+import { compileArtemisLayout, asArtemisCodec, offsetArtemisCodec } from "@selenus/artemis-core/binary";
+
+const record = compileArtemisLayout({ kind: "struct", fields: [
+    ["flags", { kind: "bitArray", size: 2, backward: true }],
+    ["code", { kind: "option", tag: "none", noneValue: Uint8Array.of(255, 255),
+        item: { kind: "bigEndian", item: "u16" } }]
+] } as const);
+const tail = offsetArtemisCodec(asArtemisCodec(record), {
+    preOffset: ({ wrapBytes }) => wrapBytes(-4),
+    postOffset: ({ preOffset }) => preOffset
+});
+const buffer = new Uint8Array(12);
+tail.write({ flags: [true, false, true], code: null }, buffer, 3);
+const [value, next] = tail.read(buffer, 3); // 00 05 ff ff at the tail, next === 3
+```
+
+`size` counts bytes. The first flag occupies the high bit of byte zero by default, or the low bit of the last byte with `backward`. Short inputs fill with false. A read always yields eight booleans per byte and charges each against the item budget.
+
+A custom `noneValue` is copied when the schema compiles. With a tag it follows the absent tag and may differ in width from a present value. Without a tag the prefix is reserved. The example refuses 65535 because it would decode as null. A non-final untagged field must always occupy at least the marker width to keep the following field out of the comparison.
+
+Offset callbacks are pure and work within the supplied byte view. `preOffset` moves the operation and `postOffset` decides where the next field starts. A post-offset write stages that view so a rejected cursor leaves the destination unchanged. The codec's encoded size stays the same. Use `write` with an existing buffer when a rule needs extra space.
+
+The pinned comparison covers valid inputs. TypeScript enum reflection, Kit's `Option<T>` object and its error codes remain outside this interface. Artemis uses null.
 
 Evidence. The local contract binary-forms.contract.cjs compiles 4,500 generated schemas over three seeds and checks 13,500 values against an encoder written in the test from plain arrays and BigInt arithmetic, with Base58 by long division: encoded bytes, measured size, decode, a write at an offset that must leave neighboring bytes alone, and rejection of truncated and over-long input. It also holds hand-built Mint (82 bytes) and token account (165 bytes) fixtures with stale bytes in absent slots, every prefix at its boundary lengths, and address keys ordered against a byte sort. The upstream contract builds 1,200 schema pairs and compares 3,600 values with Kit 8.6.0 for encoded bytes, size, decode, read at an offset and fixed size, then places each self-delimiting layout inside a Kit struct through asArtemisCodec and compares again. Both passed on Node 22.16.0 and Node 26.15.0; the type fixtures passed TypeScript 5.9.3 with their expected rejections.
 
@@ -1485,20 +1510,24 @@ Until a consumer starts iterating, notifications wait in the lease's bounded que
 
 Equivalent Kit requests made through one transport share one publisher: the plan runs once, each notification passes through Kit's transformers once, and every reader receives the same value. Each reader still counts against the session's lease limit, and aborting one reader does not disturb the others. Signature subscriptions are never shared, because the terminal notification belongs to the readers already waiting for it. A failed registration leaves the transport usable for a retry. Pass `sharePublisher: false` when a custom plan executor needs a private channel per plan.
 
-A Kit stream does not resubscribe by itself after a gap; watchArtemisFinalizedAccount is the one consumer here that does. Browser and React Native qualification remain open. The pinned Kit tests exercise signature confirmation, reactive stores, one publisher serving 64 leases and pooled connection loss with scripted hosts. The opt-in devnet tests compare slot streams with Kit's default client, check shared slot delivery and retirement across two real WebSockets, wait for a heartbeat reply on an idle subscription, and close a live socket under a finalized clock watch to confirm a fresh snapshot follows.
+A Kit stream does not resubscribe by itself after a gap; watchArtemisFinalizedAccount is the one consumer here that does. On React Native a WebSocket can omit `bufferedAmount`. In that case the host charges each outbound write against `maxBufferedBytes` until the platform reports a backlog or the socket is closed. Use a new connection after the budget is exhausted. The pinned Kit tests exercise signature confirmation, reactive stores, one publisher serving 64 leases and pooled connection loss with scripted hosts. The opt-in devnet tests compare slot streams with Kit's default client, check shared slot delivery and retirement across two real WebSockets, wait for a heartbeat reply on an idle subscription, and close a live socket under a finalized clock watch to confirm a fresh snapshot follows.
 
 ### Subscription benchmark against Kit
 
-bench-realtime.cjs starts a local WebSocket server and delivers 1,024 notifications to 1, 16 and 64 consumers of the same subscription through three clients: Kit's default createSolanaRpcSubscriptions, Kit on the Artemis pool, and the Artemis pool alone. One run per Node version on an Intel Core i9-13900K (Windows 11), median of nine rounds, milliseconds for all 1,024 frames:
+Pool and session leases share one immutable iterator result per notification. Each reader keeps its own position and can call `await lease.readMany(limit)` to drain up to its queue capacity. With an empty queue this waits for the next value and returns immediately on arrival. A normal close returns an empty array. A gap rejects the read. Use either `next()` or `readMany()` for a pending read on a lease.
 
-| Subscription | Consumers | Node 22.16.0: Kit | Kit on Artemis | Artemis | Node 26.15.0: Kit | Kit on Artemis | Artemis |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Slot | 1 | 52.8 | 20.3 | 19.7 | 19.1 | 10.2 | 8.5 |
-| Slot | 16 | 55.7 | 28.3 | 22.5 | 23.8 | 12.5 | 10.7 |
-| Slot | 64 | 59.1 | 39.5 | 26.2 | 36.0 | 28.9 | 18.8 |
-| Account, 384 bytes | 1 | 93.0 | 18.5 | 22.2 | 69.0 | 25.9 | 19.1 |
-| Account, 384 bytes | 16 | 105.7 | 35.5 | 27.9 | 67.1 | 29.8 | 24.1 |
-| Account, 384 bytes | 64 | 104.2 | 33.4 | 32.1 | 95.3 | 48.4 | 31.5 |
+`bench-realtime.cjs --kit <fixture-directory>` sends 1,024 notifications over a local WebSocket in bursts of 32 and checks every delivery. One subscription serves 1, 16, 64 or 256 readers. The table shows milliseconds for all frames, median of nine measured rounds after three warmups. [Raw samples](bench-realtime-results.json) include the smaller cases.
 
-Both Artemis paths finished ahead of Kit's default client in all twelve comparisons, by 1.25 to 5.0 times with Kit's API on top and 1.9 to 4.2 times alone. The comparison is not like for like at the socket: Kit's Node client uses the `ws` package and Artemis uses the runtime's built-in WebSocket, so part of the difference belongs to the socket implementation. It is a loopback server on one machine with one run per Node version; it says nothing about a real provider, a browser or a phone.
+| Node | Payload | Readers | Kit 8.6.0 | Kit on Artemis | Core next | Core readMany |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 22.16.0 | slot | 64 | 38.69 | 21.68 | 13.77 | 11.35 |
+| 22.16.0 | slot | 256 | 71.79 | 55.36 | 28.50 | 18.92 |
+| 22.16.0 | account | 64 | 120.44 | 38.24 | 34.46 | 30.28 |
+| 22.16.0 | account | 256 | 193.34 | 115.12 | 67.61 | 46.92 |
+| 26.15.0 | slot | 64 | 40.34 | 31.89 | 12.53 | 10.83 |
+| 26.15.0 | slot | 256 | 123.03 | 105.62 | 46.57 | 35.03 |
+| 26.15.0 | account | 64 | 98.58 | 50.63 | 31.61 | 27.46 |
+| 26.15.0 | account | 256 | 160.96 | 108.98 | 56.35 | 37.69 |
+
+At 256 readers each run validates 262,144 deliveries. Batched reads took 25–34% less time than individual Core reads at this fan-out. At 1 or 16 readers they sometimes cost more. These are single Windows x64 runs with visible timing variation. Kit uses `ws` and Artemis uses the runtime WebSocket, so the totals include different socket implementations. The measurements exclude provider latency and phone performance.
 

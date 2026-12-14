@@ -68,7 +68,11 @@ const legacyPrepared = prepareArtemisLegacy(legacyInput);
 void [legacyPrepared.measure(), compileArtemisLegacy(legacyInput), legacyPrepared.materialize(legacyInput.recentBlockhash)];
 
 import { type Codec, getStructCodec, getU8Codec } from "@solana/kit";
-import { compileArtemisLayout, asArtemisCodec } from "@selenus/artemis-kit-adapter/binary";
+import { compileArtemisLayout, asArtemisCodec, offsetArtemisCodec } from "@selenus/artemis-kit-adapter/binary";
+const optionalWord: Codec<number | null> = offsetArtemisCodec(asArtemisCodec(compileArtemisLayout({
+    kind: "option", tag: "none", item: "u16", noneValue: Uint8Array.of(255, 255)
+})), { postOffset: ({ preOffset }) => preOffset });
+void optionalWord;
 const artemisI256: Codec<bigint> = asArtemisCodec(compileArtemisLayout("i256"));
 const artemisF32: Codec<number> = asArtemisCodec(compileArtemisLayout("f32"));
 void [artemisI256, artemisF32];

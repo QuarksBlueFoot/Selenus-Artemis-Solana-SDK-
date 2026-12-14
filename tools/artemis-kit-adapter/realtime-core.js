@@ -356,7 +356,7 @@ function openSession(host, codec, limits, pool) {
         if(lease.state!=="active")return;
         if(lease.waiter){
             const waiter=lease.waiter;lease.waiter=null;
-            waiter.resolve({done:false,value:entry.value});return;
+            waiter.resolve(entry.step);return;
         }
         if(lease.size>=lease.capacity||(entry.refs===0&&entry.chars>maxBufferedChars-queuedChars)){
             settle(lease,"failed",gap("overflow","Subscription consumer exceeded its notification budget"));
@@ -366,6 +366,29 @@ function openSession(host, codec, limits, pool) {
         lease.queue[(lease.head+lease.size)%lease.capacity]=entry;
         lease.size++;retain(entry);
     }
+    function readMany(lease, limit) {
+        bounded(limit, 1, lease.capacity, "read limit");
+        if (lease.state === "failed") return Promise.reject(lease.error);
+        if (lease.waiter) return Promise.reject(new TypeError("Only one pending read per subscription lease"));
+        if (!lease.size) {
+            if (lease.state !== "active") return Promise.resolve([]);
+            return new Promise((resolve, reject) => {
+                lease.waiter = { reject, resolve: step => resolve(step.done ? [] : [step.value]) };
+            });
+        }
+        const count = Math.min(lease.size, limit);
+        const values = new Array(count);
+        for (let i = 0; i < count; i++) {
+            const entry = lease.queue[lease.head];
+            values[i] = entry.step.value;
+            lease.queue[lease.head] = undefined;
+            lease.head = (lease.head + 1) % lease.capacity;
+            release(entry);
+        }
+        lease.size -= count;
+        if (!lease.size && lease.state === "draining") settle(lease, "closed");
+        return Promise.resolve(values);
+    }
     function next(lease){
         if(lease.state==="failed")return Promise.reject(lease.error);
         if(lease.size){
@@ -373,7 +396,7 @@ function openSession(host, codec, limits, pool) {
             lease.queue[lease.head]=undefined;lease.head=(lease.head+1)%lease.capacity;lease.size--;
             release(entry);
             if(!lease.size&&lease.state==="draining")settle(lease,"closed");
-            return Promise.resolve({done:false,value:entry.value});
+            return entry.ready ??= Promise.resolve(entry.step);
         }
         if(lease.state!=="active")return Promise.resolve(done);
         if(lease.waiter)return Promise.reject(new TypeError("Only one pending read per subscription lease"));
@@ -446,7 +469,10 @@ function openSession(host, codec, limits, pool) {
             }
         }
         if(final)forgetGroup(group);
-        const entry={value:freezeJson(result),chars,refs:0};
+        // Every reader observes the same immutable step. Queued readers can
+        // await a single settled promise while their queue positions stay independent.
+        const step = Object.freeze({ done: false, value: freezeJson(result) });
+        const entry = { step, ready: null, chars, refs: 0 };
         notifications++;
         for(const lease of group.members)deliver(lease,entry);
         if(final)for(const lease of group.members)drain(lease);
@@ -505,6 +531,7 @@ function openSession(host, codec, limits, pool) {
         if(signal?.aborted)lease.abort();
         const handle=Object.freeze({
             next:()=>next(lease),
+            readMany:(limit = capacity)=>readMany(lease, limit),
             ready:()=>ready(lease),
             return(){settle(lease,"closed");return Promise.resolve(done);},
             close(){settle(lease,"closed");},
@@ -783,13 +810,18 @@ function createArtemisWebSocketHost(socket,options={}){
         typeof socket.close!=="function")throw new TypeError("Expected an open WebSocket");
     const maxBufferedBytes=bounded(options.maxBufferedBytes??1_048_576,1,67_108_864,"socket write budget");
     let attached=false,closed=false;
+    let reserved = 0;
     return Object.freeze({
         send(text){
-            // Three bytes per UTF-16 code unit is a conservative UTF-8 bound.
+            // React Native may omit bufferedAmount. Keep every unobserved
+            // write charged until the socket reports its backlog or closes.
+            const observed = socket.bufferedAmount;
+            const pending = observed === undefined ? reserved : observed;
             if(closed||socket.readyState!==1||typeof text!=="string"||
-                !Number.isSafeInteger(socket.bufferedAmount)||socket.bufferedAmount<0||
-                socket.bufferedAmount+3*text.length>maxBufferedBytes)
+                !Number.isSafeInteger(pending)||pending<0||
+                pending+3*text.length>maxBufferedBytes)
                 throw new RangeError("WebSocket write budget or state exceeded");
+            reserved = pending + 3 * text.length;
             socket.send(text);
         },
         listen(receiver){

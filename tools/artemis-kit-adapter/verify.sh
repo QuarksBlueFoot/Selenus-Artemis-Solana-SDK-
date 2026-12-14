@@ -43,6 +43,7 @@ node --test ${ARTEMIS_TEST_CONCURRENCY:+--test-concurrency="$ARTEMIS_TEST_CONCUR
   tools/artemis-kit-adapter/text-runtime.contract.cjs \
   tools/artemis-kit-adapter/binary-dependent.contract.cjs \
   tools/artemis-kit-adapter/binary-collections.contract.cjs \
+  tools/artemis-kit-adapter/binary-bits.contract.cjs \
   tools/artemis-kit-adapter/binary-forms.contract.cjs \
   tools/artemis-kit-adapter/realtime.contract.cjs
 

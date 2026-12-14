@@ -65,7 +65,7 @@ function normalizer(schema) {
     if (typeof schema === "string") return WIDE.has(schema) ? widen : null;
     if (schema === null || typeof schema !== "object") return null;
     switch (schema.kind) {
-        case "sizePrefix": case "hiddenPrefix": return normalizer(schema.item);
+        case "bigEndian": case "sizePrefix": case "hiddenPrefix": return normalizer(schema.item);
         case "option": {
             const inner = normalizer(schema.item);
             return value => {

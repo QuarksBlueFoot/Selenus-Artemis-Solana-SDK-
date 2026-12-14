@@ -37,6 +37,8 @@ export interface ArtemisSubscriptionOptions {
 }
 export interface ArtemisSubscriptionLease extends AsyncIterableIterator<ArtemisSubscriptionValue, undefined> {
     next(): Promise<IteratorResult<ArtemisSubscriptionValue, undefined>>;
+    /** Take up to limit queued values, waiting only for the first. Empty on close. */
+    readMany(limit?: number): Promise<ArtemisSubscriptionValue[]>;
     return(): Promise<IteratorResult<ArtemisSubscriptionValue, undefined>>;
     /** Resolves once the node acknowledges the registration; rejects if the lease fails first. */
     ready(): Promise<void>;
@@ -117,12 +119,14 @@ export function watchArtemisFinalizedAccount(
     pool: ArtemisSubscriptionPool, transport: ArtemisRpcTransport, address: string, options?: ArtemisAccountWatchOptions
 ): AsyncIterableIterator<ArtemisFinalizedAccountEvent, undefined>;
 
+/** When bufferedAmount is unavailable, writes count cumulatively against the budget. */
+export interface ArtemisWebSocketOptions { readonly maxBufferedBytes?: number }
 /** Take ownership of a connecting or open WebSocket. Abort or opening failure closes the socket. */
 export function openArtemisWebSocketHost(socket: WebSocket, signal: AbortSignal,
-    options?: {readonly maxBufferedBytes?: number}): Promise<ArtemisSubscriptionHost>;
+    options?: ArtemisWebSocketOptions): Promise<ArtemisSubscriptionHost>;
 /** Takes exclusive ownership of a standard, already-open text WebSocket. */
 export function createArtemisWebSocketHost(socket: WebSocket,
-    options?: {readonly maxBufferedBytes?: number}): ArtemisSubscriptionHost;
+    options?: ArtemisWebSocketOptions): ArtemisSubscriptionHost;
 
 /**
  * The private per-plan channel handed to Kit's plan executor. Structural; no Kit import.

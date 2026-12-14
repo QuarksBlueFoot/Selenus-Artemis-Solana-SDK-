@@ -620,7 +620,59 @@ test('failed Kit registrations leave the same transport usable on retry', async 
 });
 
 import { getI256Codec, getU256Codec, getF32Codec, getF64Codec, getStructCodec } from '@solana/kit';
-import { asArtemisCodec, compileArtemisLayout } from '@selenus/artemis-kit-adapter/binary';
+import { asArtemisCodec, compileArtemisLayout, offsetArtemisCodec } from '@selenus/artemis-kit-adapter/binary';
+
+test('big-endian scalar layouts agree with Kit in both directions', () => {
+    for (const item of ['u16', 'i16', 'u32', 'i32', 'u64', 'i64', 'u128', 'i128', 'u256', 'i256', 'f32', 'f64']) {
+        const codec = kitNs['get' + item.toUpperCase() + 'Codec']({ endian: kitNs.Endian.Big });
+        const layout = compileArtemisLayout({ kind: 'bigEndian', item });
+        const bits = Number(item.slice(1));
+        for (let i = 0; i < 64; i++) {
+            const data = Uint8Array.from({ length: bits / 8 }, (_, j) => (i * 237 + j * 113) & 255);
+            const expected = codec.decode(data);
+            assert.deepEqual(layout.decode(data), expected);
+            if (!Number.isNaN(expected)) assert.deepEqual(layout.encode(expected), codec.encode(expected));
+        }
+    }
+});
+
+test('bit order, explicit null bytes and cursor rules match Kit on framed records', () => {
+    const fixed = asArtemisCodec(compileArtemisLayout('u16'));
+    const marker = Uint8Array.of(255, 255);
+    const choices = ['u8', 'none'].map(tag => [
+        compileArtemisLayout({ kind: 'option', item: 'u16', tag, noneValue: marker }),
+        kitNs.getNullableCodec(kitNs.getU16Codec(), { noneValue: marker, ...(tag === 'none' ? { prefix: null } : {}) })
+    ]);
+    choices.push([compileArtemisLayout({ kind: 'option', tag: 'u16', item: 'u16', noneValue: Uint8Array.of(4) }),
+        kitNs.getNullableCodec(kitNs.getU16Codec(), { prefix: kitNs.getU16Codec(), noneValue: Uint8Array.of(4) })]);
+    for (const backward of [false, true]) {
+        const ours = compileArtemisLayout({ kind: 'bitArray', size: 16, backward });
+        const reference = kitNs.getBitArrayCodec(16, { backward });
+        for (let i = 0; i < 512; i++) {
+            const flags = Array.from({ length: i % 129 }, (_, j) => ((i + 11) * (j + 3) % 31) < 14);
+            const data = reference.encode(flags);
+            assert.deepEqual(ours.encode(flags), data);
+            assert.deepEqual(ours.decode(data), reference.decode(data));
+            const value = i % 11 === 0 ? null : i * 97;
+            for (const [layout, codec] of choices) {
+                const wire = codec.encode(value);
+                assert.deepEqual(layout.encode(value), wire);
+                assert.deepEqual(layout.read(wire), codec.read(wire, 0));
+            }
+            const rules = {
+                preOffset: ({ wrapBytes, preOffset }) => wrapBytes(preOffset + (backward ? -26 : 8)),
+                postOffset: ({ postOffset, bytes, newPreOffset, wrapBytes }) => wrapBytes(postOffset + bytes[newPreOffset])
+            };
+            const left = offsetArtemisCodec(fixed, rules);
+            const right = kitNs.offsetCodec(kitNs.getU16Codec(), rules);
+            const a = new Uint8Array(32), b = a.slice(), at = i % 16;
+            assert.equal(left.write(i, a, at), right.write(i, b, at));
+            assert.deepEqual(a, b);
+            assert.deepEqual(left.read(a, at), right.read(b, at));
+        }
+    }
+});
+
 
 test('wide integers and floats match Kit at every offset in a mixed record', () => {
     const fields = [['delta', 'i256'], ['rate', 'f32'], ['balance', 'u256'], ['limit', 'f64']];
