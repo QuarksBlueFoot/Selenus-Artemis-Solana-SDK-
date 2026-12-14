@@ -670,9 +670,8 @@ The /plans entry point turns a set of instructions into the transactions that ca
 import { artemisSystemProgram } from '@selenus/artemis-core/solana-programs';
 import { artemisParallelPlan, planArtemisTransactions, createArtemisTransactionPlanExecutor,
     remainingArtemisTransactionPlan, ArtemisPlanError } from '@selenus/artemis-core/plans';
-import { signArtemisKitTransactionMessage, getArtemisKitTransactionSignature } from '@selenus/artemis-core/signers';
-import { encodeArtemisKitTransaction } from '@selenus/artemis-core/transaction';
-import { createArtemisTextCodec } from '@selenus/artemis-core/text';
+import { createArtemisTransactionMessageSender } from '@selenus/artemis-core/confirmation';
+import { signArtemisKitTransactionMessage } from '@selenus/artemis-core/signers';
 
 const system = artemisSystemProgram();
 const transfers = recipients.map(destination => system.instructions.transferSol({ source: payer, destination, amount: 1_000_000 }));
@@ -682,17 +681,10 @@ const plan = planArtemisTransactions(artemisParallelPlan(transfers), {
     createTransactionMessage: () => ({ version: 0, feePayer: payer, instructions: [] })
 });
 
-const base64 = createArtemisTextCodec('base64');
+// Each message is given a blockhash, signed, sent and followed to confirmation.
 const execute = createArtemisTransactionPlanExecutor({
     maxConcurrency: 4,
-    async executeTransactionMessage(context, message) {
-        const { value: lifetimeConstraint } = await rpc.getLatestBlockhash().send();
-        const transaction = await signArtemisKitTransactionMessage({ ...message, lifetimeConstraint });
-        context.signature = getArtemisKitTransactionSignature(transaction);   // kept even if the next line throws
-        await rpc.sendTransaction(base64.decode(encodeArtemisKitTransaction(transaction)), { encoding: 'base64' }).send();
-        await confirmed(context.signature);                                   // your application's confirmation
-        return { signature: context.signature };
-    }
+    executeTransactionMessage: createArtemisTransactionMessageSender({ rpc, signTransactionMessage: signArtemisKitTransactionMessage })
 });
 
 try {
@@ -721,7 +713,7 @@ planArtemisTransactions(work, {
 artemisLinearPackerPlan({ totalLength: bytes.length, getInstruction: (offset, length) => write(offset, bytes.subarray(offset, offset + length)) });
 ```
 
-`payer` is a signer, as in the program client examples. The planner starts every transaction from the message `createTransactionMessage` returns, so anything each transaction needs, such as a compute unit limit, goes there. The lifetime is set when a message is executed, not when it is planned.
+`payer` is a signer, as in the program client examples, and `rpc` is the object `createArtemisRpc` or Kit's `createSolanaRpc` returns. The sender is described under [Sending and confirming](#sending-and-confirming); any function with its shape can take its place. The planner starts every transaction from the message `createTransactionMessage` returns, so anything each transaction needs, such as a compute unit limit, goes there. The lifetime is set when a message is executed, not when it is planned.
 
 A sequence keeps its order and fills each transaction until the next instruction does not fit. Unordered instructions go to the first open transaction with room. A group made with `artemisAtomicPlan`, and any sequence inside an unordered plan, goes into one transaction whole when one has room for all of it. A group that no single transaction can hold spans several, and for an atomic group those are marked as having to land together. A packer plan fills whatever room is left, a call at a time: `artemisLinearPackerPlan` writes a long payload to the last byte of each transaction, and `artemisInstructionsPackerPlan` places a list.
 
@@ -747,7 +739,7 @@ A sequence keeps its order and fills each transaction until the next instruction
 - An instruction that cannot share a message with what a transaction already holds, such as one that invokes an account an earlier instruction writes to, makes Kit's planner fail. Here it is a `RangeError` with the same meaning, except when that transaction has no room for the instruction's bytes either: then it is refused for size first and starts the next transaction.
 - A plan Kit refuses for size is refused here for the instruction count when both are exceeded.
 - The helpers that test, find and transform plan trees (`isSingleTransactionPlan`, `findInstructionPlan`, `transformTransactionPlanResult` and the rest), `appendTransactionMessageInstructionPlan`, `createTransactionPlanExecutorWithConcurrentLeaves`, `passthroughFailedTransactionPlanExecution` and the error builders have no counterpart. Kit's own work on the objects this entry point returns.
-- Nothing here signs, sends or confirms: the executor is given the function that does. /signers and /rpc-api supply signing and sending; there is no confirmation helper in Artemis Core yet.
+- Nothing in /plans signs, sends or confirms: the executor is given the function that does. `createArtemisTransactionMessageSender` in [/confirmation](#sending-and-confirming) is one.
 
 ### Evidence
 
@@ -786,6 +778,110 @@ Every transfer goes to its own destination, as in an airdrop. Kit's planner took
 
 `planArtemisTransactions` and the planner that returns a promise took the same time within the spread of the samples, so the table gives the promise-returning one. Kit's slowest rows are one plan per sample. Other programs were running on the machine. An earlier run was faster on both sides, 0.81 ms against 12.2 s for the unordered transfers on Node 26, with ratios in similar ranges. One machine, no Hermes, browser or device measurement; [raw samples](bench-kit-results.json).
 
+## Sending and confirming
+
+The /confirmation entry point sends a signed transaction and follows it to a verdict. It covers Kit's `sendAndConfirmTransactionFactory`, its durable nonce twin, `sendTransactionWithoutConfirmingFactory`, `airdropFactory` and the waits of `@solana/transaction-confirmation`, without Kit and over HTTP alone. A WebSocket is optional. It also supplies the function a [plan executor](#transaction-plans) runs for each transaction.
+
+| Kit 8.6.0 | Artemis |
+| --- | --- |
+| `sendAndConfirmTransactionFactory({ rpc, rpcSubscriptions })` | `createArtemisConfirmationTracker(rpc).sendAndConfirm` |
+| `sendAndConfirmDurableNonceTransactionFactory` | the same call: the transaction's lifetime decides |
+| `sendTransactionWithoutConfirmingFactory` | `tracker.send` |
+| `waitForRecentTransactionConfirmation`, `waitForDurableNonceTransactionConfirmation`, `waitForRecentTransactionConfirmationUntilTimeout` | `tracker.confirm`, and `tracker.watch` for the ending as a value |
+| `airdropFactory` | `tracker.airdrop` |
+| none | `tracker.sendAndWatch`, `tracker.stats` |
+| none | `createArtemisTransactionMessageSender` |
+
+```ts
+import { createArtemisRpc } from '@selenus/artemis-core/rpc-api';
+import { createArtemisConfirmationTracker, ArtemisConfirmationError } from '@selenus/artemis-core/confirmation';
+import { signArtemisKitTransactionMessage } from '@selenus/artemis-core/signers';
+
+const rpc = createArtemisRpc('https://api.devnet.solana.com');
+const tracker = createArtemisConfirmationTracker(rpc);                  // one for the application
+
+const { value: lifetimeConstraint } = await rpc.getLatestBlockhash().send();
+const transaction = await signArtemisKitTransactionMessage({ version: 0, feePayer: payer, lifetimeConstraint, instructions });
+
+try {
+    const { signature, slot } = await tracker.sendAndConfirm(transaction);   // `confirmed` unless another commitment is named
+} catch (error) {
+    if (!(error instanceof ArtemisConfirmationError)) throw error;      // the node refused the transaction, or the call was aborted
+    if (error.reason === 'failed') console.log(token.findError(error)); // landed with an error: error.err is the node's
+    if (error.reason === 'expired') { /* it cannot land: sign it again on a new blockhash */ }
+}
+
+// The ending as a value, for a transaction or a signature sent by anything.
+const outcome = await tracker.watch(signature, { lastValidBlockHeight });
+// 'confirmed' | 'failed' | 'expired' | 'nonce-invalid' | 'timeout' | 'unreachable'
+```
+
+The tracker takes the RPC object `createArtemisRpc` returns, or Kit's `createSolanaRpc`, and a transaction signed by either side.
+
+`createArtemisTransactionMessageSender` returns the function a plan executor runs for each transaction, as in the [plan example](#transaction-plans) above. Given the application's tracker, every transaction of every plan shares its requests:
+
+```ts
+import { createArtemisTransactionMessageSender } from '@selenus/artemis-core/confirmation';
+
+const execute = createArtemisTransactionPlanExecutor({
+    maxConcurrency: 8,
+    executeTransactionMessage: createArtemisTransactionMessageSender({ rpc, tracker, signTransactionMessage: signArtemisKitTransactionMessage })
+});
+const result = await execute(plan);   // the context of each transaction carries signature, slot and confirmationStatus
+```
+
+The sender gives a planned message a lifetime when it has none, from one `getLatestBlockhash` shared by every message that asks within `blockhashMaxAgeMs` (five seconds unless set), runs `prepareTransactionMessage` if one is given, signs, writes the signature to the plan context before anything is sent, and follows the transaction through the tracker. For a wallet that sends what it signs, give `signAndSendTransactionMessage` in place of `signTransactionMessage` and return the signature as Base58 text or as its 64 bytes.
+
+### What the tracker does that Kit's does not
+
+- **It needs no WebSocket.** Kit's factories require `rpcSubscriptions` and open a signature subscription and a slot subscription for each transaction. The tracker asks over HTTP. Given `subscriptions` (an Artemis session or pool from /realtime, or Kit's `rpcSubscriptions`) it also listens, and a notification ends the wait early. A subscription that cannot be opened, or that stays silent, costs nothing but the time saved.
+- **One request for everything pending.** All transactions being followed share one `getSignatureStatuses` request, up to 256 signatures in each, and one reading of the block height. A hundred transactions landing together cost Kit 200 HTTP requests and 200 subscriptions after the sends, and cost the tracker two HTTP requests.
+- **It sends again.** Leaders drop transactions, and a node forwards one for a limited time. While the node does not know the signature and the lifetime is open, the same bytes go out every `resendIntervalMs` (two seconds unless set) with `maxRetries: 0` and no preflight. Kit sends once.
+- **`expired` means it cannot land.** The tracker reports it only when the block height read at `confirmed` is past the last valid height, and a status reply from a slot at or after that reading does not know the signature. Kit rejects with `BLOCK_HEIGHT_EXCEEDED` as soon as the height passes, without a last look, so a transaction that landed while its notification was lost is reported as expired.
+- **A connection error is not a verdict.** A failed status or height request is retried with a growing pause. Kit rejects the confirmation with the error of any request or subscription, while the transaction is still in flight. Here a wait ends as `unreachable` only after the node has given no answer for `unreachableAfterMs` (a minute unless set).
+- **A send without an answer is followed.** When the first send gets no reply (a timeout, a dropped connection, a 5xx, 408 or 429), the node may hold the transaction all the same. `sendAndConfirm` goes on to resend and ask. A refusal from the node, such as a failed preflight, is thrown as it is and nothing is followed.
+- **A failure is reported at the commitment asked for.** Kit rejects on an error seen at `processed` whatever commitment it was asked to wait for. A block at `processed` can be dropped, and the transaction can succeed in the block that replaces it.
+- **The block height is read when it can matter.** The first reading is made two seconds after a transaction is added, and the next no sooner than the blocks left would take at 320 ms each, thirty seconds at most. Kit holds a slot subscription open for every transaction.
+
+### Differences from Kit
+
+- Endings other than success are `ArtemisConfirmationError` with a `reason`: `failed`, `expired`, `nonce-invalid`, `timeout`, `unreachable`, `closed` and `invalid`, and the fields of the matching outcome. Kit's error codes are not thrown. `err` is the node's error as it was read, so a program client's `findError` and Kit's `getSolanaErrorFromTransactionError` both read it.
+- A missing nonce account and a nonce that changed are both `nonce-invalid`, with `actualNonce` null for the first. Kit has a code for each.
+- `slot` is the slot the transaction was processed in when a status request ended the wait, and the slot the notification was issued for when a subscription did. The second is later.
+- The lifetime is read at `confirmed` whatever commitment is waited for. Kit reads it at the commitment asked for, so its expiry for a `finalized` wait comes about 32 slots later.
+- A wait for a signature with no lifetime given ends as `timeout` after Kit's limits, 30 seconds for `processed` and 60 otherwise, unless `timeoutMs` is set. With a lifetime there is no time limit unless one is set.
+- Without a subscription a confirmation is seen at the next status request, so it is reported later than a WebSocket reports it: 400 ms between requests for the first four seconds, 800 ms to twelve, then two seconds. The [timings](#confirmation-timings) below show the difference. With a subscription the requests are two seconds apart and act as the fallback.
+- The wallet path trusts the lifetime of the message it was given. A wallet that replaces the blockhash makes that wrong, so set `timeoutMs` for one.
+- Nothing here estimates compute units or sets priority fees. `prepareTransactionMessage` is where an application does it.
+
+### Evidence
+
+confirmation.contract.cjs runs without Kit, on a clock the tests move and a scripted cluster with a 400 ms slot. It checks the request counts and times of a confirmation, the batches, the pace of status requests, a failure at each commitment, expiry and the height readings that lead to it, a status node that lags the height node, a transaction seen and then dropped, resending, sends that get no answer and sends that are refused, a node that stops answering, time limits, durable nonces, both subscription shapes, cancellation and closing, each refused input, the faucet, a 40-transfer plan through the sender on one blockhash and two status requests, and the wallet path.
+
+Against the installed Kit 8.6.0 the contract script requires:
+
+- **The same verdicts.** Each of six scripted cases runs three times: through Kit's factory, through the tracker over HTTP, and through the tracker with Kit's subscriptions. A transaction that lands is confirmed by all three, and each sends the bytes Kit encodes with the options Kit sends. One that lands with an error gives the error Kit reads, by `getSolanaErrorFromTransactionError`. One that never lands is reported past the same last valid height. A durable nonce transaction lands without its own advance being taken for an invalidation, a nonce spent by another transaction gives the expected and actual nonce Kit reports, and a missing nonce account is reported by both.
+- **Where they differ.** Five scripted faults: the first copy of a transaction is dropped; the signature notification never comes though the transaction lands; a subscription cannot be opened; one status request fails; a transaction fails in a block that is dropped and succeeds in its replacement. Kit reports expiry for the first two, rejects with the connection error for the next two, and reports the failure from the dropped block. The tracker confirms all five, with and without subscriptions.
+- **The requests.** For 1, 25 and 100 transactions sent together and landing at once, Kit makes one status request, one height request and two subscriptions for each. The tracker makes two status requests in all and no other request.
+
+A seeded-fault check changed the tracker and the sender in 182 places. The tests failed for 181 of them, all in the repository's own tests. The one left cannot change a result: it removes the guard against ending a wait twice, and settling a promise a second time does nothing. A first run of 185 missed 18. Assertions were added for thirteen, and the code around four that could not change a result was simplified away.
+
+With `ARTEMIS_DEVNET_LIVE=1`, a devnet node (December 13, 2026) was asked about signatures it already held. The tracker confirmed a recent transaction at the slot `getSignaturesForAddress` gave for it, read a failed one's error, and reported a transaction signed with a key made for the test and never sent, whose last valid height had just passed, as expired with one status request and one height request, in 75 to 245 ms over the runs made that day and the next. A second one with its lifetime ahead was still being waited for three seconds later. Nothing was sent.
+
+With `ARTEMIS_LOCAL_VALIDATOR` set to the HTTP address of a `solana-test-validator` (Agave 4.4.2 here), the last case sends real transactions with keys made in the test: an airdrop; 240 transfers planned into 15 transactions and run through the sender, confirmed in 423 to 855 ms over four runs with one or two status requests and one blockhash request; an overdraft that fails on chain and is read as `resultWithNegativeLamports`, and the same transfer refused by preflight with nothing followed; a transfer confirmed by Kit's factory and one by the tracker on the same node; a nonce account created and spent, with a second transaction signed on the spent nonce reported `nonce-invalid`; and a transaction never sent, reported expired after 61 or 62 seconds, one block past its last valid height each time, with 46 status requests and 7 height requests. The gate does not start a validator, so this case is skipped there.
+
+### Confirmation timings
+
+Thirty transfers were sent one at a time to the local validator through each of three paths, in rotating order and after a random pause of up to 400 ms so that no path kept the same place in a slot. Milliseconds from the send to the confirmation, at `confirmed`:
+
+| Path | Median | Range | Requests after the send |
+| --- | ---: | ---: | --- |
+| Kit 8.6.0, WebSocket | 247 | 51 to 451 | one status, one height, two subscriptions |
+| Tracker, HTTP only | 407 | 402 to 809 | one or two status |
+| Tracker with a subscription | 226 | 50 to 441 | one subscription |
+
+Over HTTP alone the tracker reports a confirmation at its next status request, a median 160 ms after Kit's WebSocket did here. With a subscription it reported as soon as Kit. A validator on the same machine has no network delay and no load, so on a cluster every figure is larger, and the difference between polling and listening stays within one polling interval. One machine, one run, a local validator; not a measurement of any cluster.
+
 ## Upstream-neutral Artemis Core package
 
 Stage a separate private @selenus/artemis-core package with no runtime, optional or peer dependencies and no upstream SDK imports in its declarations:
@@ -795,7 +891,7 @@ node tools/artemis-kit-adapter/stage.cjs --core
 npm pack --dry-run ./build/artemis-core
 ```
 
-Both packages use identical implementations for the address, keys, legacy, transaction, signers, V1, RPC, RPC API, accounts, programs, Codama, Solana programs, plans, JSON and realtime subpaths. The standalone RPC transport exposes a neutral createArtemisRpcTransport spelling and returns a structural generic interface matching the Kit transport shape, without importing its types. The existing adapter retains its optional Kit peer for signer types and backward-compatible RPC spelling. The core omits the Kit signer adapter for the native bridge. Its own keys and signers are the /keys and /signers entry points described above.
+Both packages use identical implementations for the address, keys, legacy, transaction, signers, V1, RPC, RPC API, accounts, programs, Codama, Solana programs, plans, confirmation, JSON and realtime subpaths. The standalone RPC transport exposes a neutral createArtemisRpcTransport spelling and returns a structural generic interface matching the Kit transport shape, without importing its types. The existing adapter retains its optional Kit peer for signer types and backward-compatible RPC spelling. The core omits the Kit signer adapter for the native bridge. Its own keys and signers are the /keys and /signers entry points described above.
 
 The verification script stages both packages, checks their source equality, CJS/ESM exports and declaration boundaries, installs core into an empty offline consumer and type-checks it separately. The upstream type fixture remains isolated from this consumer. No publication or reduction to Kit's installed graph is implied: replacing Kit's implementation and requalifying its public exports is a separate step.
 
