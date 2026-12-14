@@ -624,7 +624,7 @@ The package remains private and unpublished. CommonJS and ESM entry points are g
 | `/rpc-api` | The Solana RPC API in Kit's calling shape with Kit's result values, read once from the response text |
 | `/accounts` | Account reads through a layout: decoded records, single fields fetched as a byte range, and filters written from the layout |
 | `/programs`, `/codama` | Program clients compiled from a definition or a Codama IDL at run time, with no generated code: instructions, parsing, accounts, derived addresses and errors |
-| `/solana-programs` | System, Token, Associated Token, Compute Budget, Memo, Address Lookup Table and Stake, building the same instructions as the generated `@solana-program/*` clients |
+| `/solana-programs` | System, Token, Token-2022, Associated Token, Compute Budget, Memo, Address Lookup Table and Stake, building the same instructions as the generated `@solana-program/*` clients |
 | `/realtime` | Pooled WebSocket subscriptions with heartbeat, explicit gaps and a transport for Kit's subscriptions API |
 
 ```ts

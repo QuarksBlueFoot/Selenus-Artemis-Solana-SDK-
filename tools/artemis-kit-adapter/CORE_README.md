@@ -20,7 +20,7 @@ This private development package is the upstream-neutral boundary. It has no dec
 | /accounts | Account reads through a compiled layout over any RPC object of that shape: decoded records, any number of addresses, single fields fetched as a byte range, and node-side filters written from the layout |
 | /programs | Program clients compiled from a definition held as data: instruction builders with account and argument defaults, identification and parsing by discriminator table, account types with reads and node-side selection, synchronous derived addresses, and program errors found in a failed transaction |
 | /codama | Reads a Codama IDL into a program definition at run time, refusing by path what it cannot express |
-| /solana-programs | System, Token, Associated Token, Compute Budget, Memo, Address Lookup Table and Stake as definitions written from their published IDLs at pinned commits, each compiled on first use |
+| /solana-programs | System, Token, Token-2022, Associated Token, Compute Budget, Memo, Address Lookup Table and Stake as definitions written from their published IDLs at pinned commits, each compiled on first use |
 | /realtime | Lossless subscription sessions, on-demand WebSocket pooling, heartbeat probes, a finalized account watch that resynchronizes after a gap, bounded consumer leases, explicit gap errors and a structural Kit subscriptions transport |
 
 Use individual subpaths to avoid loading unrelated components. Both CommonJS and ESM have matching declarations. The root exports the same primitives. The optional Kit adapter retains its own signer type peer; this core never imports it.
