@@ -92,7 +92,11 @@ class SignInWithSolana {
             resources = null
         )
 
-        /** Default message uses the payload's own [address] field. */
+        fun prepareMessage(publicKey: ByteArray): String {
+            require(publicKey.size == 32)
+            return prepareMessage(com.selenus.artemis.runtime.Base58.encode(publicKey))
+        }
+
         fun prepareMessage(): String = buildMessageString(address ?: "")
 
         /**

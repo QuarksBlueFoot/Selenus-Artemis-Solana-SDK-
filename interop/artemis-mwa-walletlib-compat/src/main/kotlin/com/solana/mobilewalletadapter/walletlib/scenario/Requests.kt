@@ -28,6 +28,10 @@ class AuthorizedAccount(
     @JvmField val chains: Array<String>?,
     @JvmField val features: Array<String>?
 ) {
+    constructor(publicKey: ByteArray, accountLabel: String?, accountIcon: Uri?,
+                chains: Array<String>?, features: Array<String>?) :
+        this(publicKey, accountLabel, null, null, accountIcon, chains, features)
+
     internal fun toArtemis(): ArtemisAuthorizedAccount = ArtemisAuthorizedAccount(
         publicKey = publicKey,
         displayAddress = displayAddress,
@@ -157,6 +161,7 @@ class AuthorizeRequest internal constructor(
     )
 
     fun completeWithDecline() = artemis.completeWithDecline()
+    fun completeWithInternalError(cause: Throwable) = artemis.completeWithInternalError(cause)
     fun completeWithChainNotSupported() = artemis.completeWithChainNotSupported()
 
     /**
@@ -193,6 +198,7 @@ class ReauthorizeRequest internal constructor(
 
     fun completeWithReauthorize() = artemis.completeWithReauthorize()
     fun completeWithDecline() = artemis.completeWithDecline()
+    fun completeWithInternalError(cause: Throwable) = artemis.completeWithInternalError(cause)
 }
 
 class SignTransactionsRequest internal constructor(
@@ -215,6 +221,7 @@ class SignTransactionsRequest internal constructor(
         artemis.completeWithSignedPayloads(signedPayloads.toList())
 
     fun completeWithDecline() = artemis.completeWithDecline()
+    fun completeWithInternalError(cause: Throwable) = artemis.completeWithInternalError(cause)
 
     fun completeWithInvalidPayloads(valid: BooleanArray) =
         artemis.completeWithInvalidPayloads(valid.toList())
@@ -244,6 +251,7 @@ class SignMessagesRequest internal constructor(
         artemis.completeWithSignedPayloads(signedPayloads.toList())
 
     fun completeWithDecline() = artemis.completeWithDecline()
+    fun completeWithInternalError(cause: Throwable) = artemis.completeWithInternalError(cause)
 
     fun completeWithInvalidPayloads(valid: BooleanArray) =
         artemis.completeWithInvalidPayloads(valid.toList())
@@ -284,6 +292,7 @@ class SignAndSendTransactionsRequest internal constructor(
         artemis.completeWithSignatures(signatures.toList())
 
     fun completeWithDecline() = artemis.completeWithDecline()
+    fun completeWithInternalError(cause: Throwable) = artemis.completeWithInternalError(cause)
 
     fun completeWithInvalidSignatures(valid: BooleanArray) =
         artemis.completeWithInvalidSignatures(valid.toList())

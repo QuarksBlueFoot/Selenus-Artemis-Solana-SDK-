@@ -165,18 +165,9 @@ open class LocalAssociationScenario private constructor(
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val started = AtomicBoolean(false)
 
-    override fun startAsync(): CompletableFuture<String> {
-        return scope.future {
-            try {
-                if (!started.compareAndSet(false, true)) {
-                    error("startAsync() already invoked")
-                }
-                artemis.start(buildArtemisCallbacks())
-            } catch (t: Throwable) {
-                mCallbacks.onScenarioError()
-                throw t
-            }
-        }
+    override fun startAsync(): CompletableFuture<String> = scope.future {
+        check(started.compareAndSet(false, true)) { "startAsync() already invoked" }
+        artemis.start(buildArtemisCallbacks())
     }
 
     override fun start() {

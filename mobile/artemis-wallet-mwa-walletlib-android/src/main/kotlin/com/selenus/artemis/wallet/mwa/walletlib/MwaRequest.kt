@@ -57,7 +57,12 @@ abstract class MwaRequest internal constructor() {
      * fails with [java.util.concurrent.CancellationException] if the
      * scenario was closed before the wallet replied.
      */
-    internal suspend fun awaitCompletion(): MwaCompletion = completion.await()
+    internal suspend fun awaitCompletion(): MwaCompletion = try {
+        completion.await()
+    } catch (failure: java.util.concurrent.CancellationException) {
+        cancel("Session ended")
+        throw failure
+    }
 
     /** Non-suspending [Deferred] view used by the dispatcher's select loops. */
     internal fun completionAsDeferred(): Deferred<MwaCompletion> = completion
@@ -74,6 +79,10 @@ abstract class MwaRequest internal constructor() {
             throw IllegalStateException("MwaRequest already completed")
         }
         completion.complete(value)
+    }
+
+    fun completeWithInternalError(@Suppress("UNUSED_PARAMETER") cause: Throwable) {
+        completeInternal(MwaCompletion.Error(MwaErrorCodes.INTERNAL_ERROR, "Wallet operation failed"))
     }
 
     /**

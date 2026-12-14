@@ -46,4 +46,5 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.mockk)
+    testImplementation(project(":artemis-wallet-mwa-walletlib-android"))
 }

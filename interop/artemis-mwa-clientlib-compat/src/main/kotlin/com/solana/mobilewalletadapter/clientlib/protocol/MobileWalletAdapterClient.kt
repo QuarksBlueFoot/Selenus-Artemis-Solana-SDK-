@@ -185,8 +185,12 @@ open class MobileWalletAdapterClient(
         return SignPayloadsFuture(
             requireBridge("signMessages").signMessagesDetached(messages, addresses).thenApply { det ->
                 val packed = det.messages.map { sm ->
-                    val sig = sm.signatures.firstOrNull() ?: ByteArray(0)
-                    sm.message + sig
+                    val packed = sm.message.copyOf(sm.message.size + sm.signatures.size * 64)
+                    sm.signatures.forEachIndexed { i, signature ->
+                        require(signature.size == 64)
+                        signature.copyInto(packed, sm.message.size + i * 64)
+                    }
+                    packed
                 }.toTypedArray()
                 SignPayloadsResult(packed)
             }

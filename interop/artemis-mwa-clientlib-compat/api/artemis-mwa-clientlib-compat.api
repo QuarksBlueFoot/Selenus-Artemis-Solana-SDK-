@@ -22,73 +22,95 @@
   L101  class SignAndSendTransactionsFuture internal constructor(backing: CompletableFuture<SignAndSendTransactionsResult>) :
   L164  val b = bridge
   L187  val packed = det.messages.map { sm ->
-  L188  val sig = sm.signatures.firstOrNull() ?: ByteArray(0)
-  L244  class SessionNotReadyException(method: String) : IllegalStateException(
-  L264  class AuthorizationResult(
-  L272  val publicKey: ByteArray
-  L276  val accountLabel: String?
-  L280  fun with(signInResult: SignInResult?): AuthorizationResult = AuthorizationResult(
-  L299  var h = authToken.hashCode()
-  L307  class AuthorizedAccount(
-  L329  var h = publicKey.contentHashCode()
-  L343  class SignInResult(
-  L359  var h = publicKey.contentHashCode()
-  L368  class GetCapabilitiesResult(
-  L379  class SignPayloadsResult(@JvmField val signedPayloads: Array<ByteArray>)
-  L381  class SignMessagesResult(@JvmField val messages: Array<SignedMessage>) {
-  L382  class SignedMessage(
-  L389  class SignAndSendTransactionsResult(@JvmField val signatures: Array<ByteArray>)
-  L397  class InvalidPayloadsException(
-  L411  class NotSubmittedException(
-  L422  class NotClonedException(
-  L436  abstract class MobileWalletAdapterSessionCommon {
-  L453  class MobileWalletAdapterSession @JvmOverloads constructor(
-  L468  val pk = keyPair.public as ECPublicKey
-  L469  val point = pk.w
-  L470  fun pad(b: java.math.BigInteger): ByteArray {
-  L471  val raw = b.toByteArray()
-  L478  val x = pad(point.affineX)
-  L479  val y = pad(point.affineY)
-  L494  fun generateAssociationKeyPair(): java.security.KeyPair {
-  L495  val kpg = java.security.KeyPairGenerator.getInstance("EC")
+  L188  val packed = sm.message.copyOf(sm.message.size + sm.signatures.size * 64)
+  L248  class SessionNotReadyException(method: String) : IllegalStateException(
+  L268  class AuthorizationResult(
+  L276  val publicKey: ByteArray
+  L280  val accountLabel: String?
+  L284  fun with(signInResult: SignInResult?): AuthorizationResult = AuthorizationResult(
+  L303  var h = authToken.hashCode()
+  L311  class AuthorizedAccount(
+  L333  var h = publicKey.contentHashCode()
+  L347  class SignInResult(
+  L363  var h = publicKey.contentHashCode()
+  L372  class GetCapabilitiesResult(
+  L383  class SignPayloadsResult(@JvmField val signedPayloads: Array<ByteArray>)
+  L385  class SignMessagesResult(@JvmField val messages: Array<SignedMessage>) {
+  L386  class SignedMessage(
+  L393  class SignAndSendTransactionsResult(@JvmField val signatures: Array<ByteArray>)
+  L401  class InvalidPayloadsException(
+  L415  class NotSubmittedException(
+  L426  class NotClonedException(
+  L440  abstract class MobileWalletAdapterSessionCommon {
+  L457  class MobileWalletAdapterSession @JvmOverloads constructor(
+  L472  val pk = keyPair.public as ECPublicKey
+  L473  val point = pk.w
+  L474  fun pad(b: java.math.BigInteger): ByteArray {
+  L475  val raw = b.toByteArray()
+  L482  val x = pad(point.affineX)
+  L483  val y = pad(point.affineY)
+  L498  fun generateAssociationKeyPair(): java.security.KeyPair {
+  L499  val kpg = java.security.KeyPairGenerator.getInstance("EC")
+
+## main/kotlin/com/solana/mobilewalletadapter/clientlib/scenario/LocalSessionCalls.kt (package com.solana.mobilewalletadapter.clientlib.scenario)
+  L40  val signIn = signInPayload?.let {
+  L48  val grant = rpc.authorize(
+  L53  val endpoint = grant.walletUriBase?.let {
+  L54  val uri = Uri.parse(it)
+  L61  val accounts = grant.accounts.map {
+  L62  val key = decoder.decode(it.address)
+  L69  val signed = grant.signInResult?.let {
+  L70  val key = decoder.decode(it.address)
+  L86  val c = rpc.getCapabilities(session, timeout)
+  L99  val originals = Array(messages.size) { messages[it].copyOf() }
+  L100  val keys = Array(addresses.size) { addresses[it].copyOf() }
+  L101  val groups = rpc.signMessageGroups(session, originals.asList(), keys.asList(), timeout)
+  L111  val options = MwaSendOptions(
+  L115  val signatures = rpc.signAndSend(session, transactions.asList(), options, timeout)
 
 ## main/kotlin/com/solana/mobilewalletadapter/clientlib/scenario/Scenario.kt (package com.solana.mobilewalletadapter.clientlib.scenario)
-  L60  abstract class Scenario
-  L88  val associationKeyPair: java.security.KeyPair
-  L99  val associationPublicKey: ByteArray = sessionEngine.currentAssociation().publicKey
-  L116  fun getMobileWalletAdapterClient(): MobileWalletAdapterClient = mMobileWalletAdapterClient
-  L126  val base = endpointPrefix ?: Uri.parse("${AssociationContract.SCHEME_MOBILE_WALLET_ADAPTER}://")
-  L127  val associationToken = android.util.Base64.encodeToString(
-  L146  interface Callbacks {
-  L147  fun onScenarioReady()
-  L148  fun onScenarioServingClients()
-  L149  fun onScenarioServingComplete()
-  L150  fun onScenarioComplete()
-  L151  fun onScenarioError()
-  L152  fun onScenarioTeardownComplete()
-  L157  const val DEFAULT_CLIENT_TIMEOUT_MS: Int = 90_000
-  L172  open class LocalAssociationScenario
-  L186  fun getPort(): Int = transport.port
-  L213  fun startAsync(): NotifyOnCompleteFuture<MobileWalletAdapterClient> {
-  L223  fun closeAsync(): NotifyOnCompleteFuture<Void?> {
-  L237  fun createAssociationUri(endpointPrefix: Uri?): Uri =
-  L241  class ConnectionFailedException : Exception {
-  L248  const val CONNECT_MAX_ATTEMPTS: Int = 34
-  L256  val CONNECT_BACKOFF_SCHEDULE_MS: IntArray = intArrayOf(
-  L261  const val CONNECT_TIMEOUT_MS: Int = 200
-  L272  object LocalAssociationIntentCreator {
-  L275  fun createAssociationIntent(
-  L289  fun isWalletEndpointAvailable(pm: PackageManager): Boolean {
-  L290  val probe = Intent(
+  L52  abstract class Scenario
+  L80  val associationKeyPair: java.security.KeyPair
+  L91  val associationPublicKey: ByteArray = sessionEngine.currentAssociation().publicKey
+  L108  fun getMobileWalletAdapterClient(): MobileWalletAdapterClient = mMobileWalletAdapterClient
+  L122  val base = endpointPrefix ?: Uri.parse("solana-wallet:/")
+  L123  val associationToken = android.util.Base64.encodeToString(
+  L144  interface Callbacks {
+  L145  fun onScenarioReady()
+  L146  fun onScenarioServingClients()
+  L147  fun onScenarioServingComplete()
+  L148  fun onScenarioComplete()
+  L149  fun onScenarioError()
+  L150  fun onScenarioTeardownComplete()
+  L155  const val DEFAULT_CLIENT_TIMEOUT_MS: Int = 90_000
+  L160  open class LocalAssociationScenario
+  L176  val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+  L177  val ready = CompletableFuture<MobileWalletAdapterClient>()
+  L178  var session: MwaSession? = null
+  L181  fun getPort(): Int = transport.port
+  L193  val pending = synchronized(this) {
+  L194  val current = connection
+  L210  fun startAsync(): NotifyOnCompleteFuture<MobileWalletAdapterClient> {
+  L213  val port = transport.port
+  L214  val attempt = Connection()
+  L223  val session = MwaSession.connectLocal(port, associationKeyPair, timeoutMs = clientTimeoutMs.toLong())
+  L249  fun closeAsync(): NotifyOnCompleteFuture<Void?> =
+  L252  fun createAssociationUri(endpointPrefix: Uri?): Uri {
+  L258  class ConnectionFailedException : Exception {
+  L265  const val CONNECT_MAX_ATTEMPTS: Int = 34
+  L273  val CONNECT_BACKOFF_SCHEDULE_MS: IntArray = intArrayOf(
+  L278  const val CONNECT_TIMEOUT_MS: Int = 200
+  L289  object LocalAssociationIntentCreator {
+  L292  fun createAssociationIntent(
+  L306  fun isWalletEndpointAvailable(pm: PackageManager): Boolean {
+  L307  val probe = Intent(
 
 ## main/kotlin/com/solana/mobilewalletadapter/clientlib/scenario/SecureTransport.kt (package com.solana.mobilewalletadapter.clientlib.scenario)
-  L28  interface SecureTransport {
-  L37  fun reservePort(): Int
-  L44  val port: Int
-  L51  fun close()
-  L61  class LocalSocketTransport : SecureTransport {
-  L70  val ss = ServerSocket(0).apply { reuseAddress = true }
-  L77  val s = socket
+  L6  interface SecureTransport {
+  L7  fun reservePort(): Int
+  L8  val port: Int
+  L9  fun close()
+  L12  class LocalSocketTransport : SecureTransport {
 
 ## main/kotlin/com/solana/mobilewalletadapter/clientlib/scenario/SessionEngine.kt (package com.solana.mobilewalletadapter.clientlib.scenario)
   L22  interface SessionEngine {
@@ -218,3 +240,33 @@
   L742  val encoded = ByteArray(65).also {
   L759  var reserveCalls = 0
   L760  var closeCalls = 0
+
+## test/kotlin/com/solana/mobilewalletadapter/clientlib/scenario/LocalSessionTest.kt (package com.solana.mobilewalletadapter.clientlib.scenario)
+  L16  class LocalSessionTest {
+  L22  val closed = CountDownLatch(1)
+  L23  val teardowns = AtomicInteger()
+  L24  val errors = mutableListOf<Throwable>()
+  L25  var sign: (SignMessagesRequest) -> Unit = { request ->
+  L66  val error = assertThrows(ExecutionException::class.java) { future.result() }
+  L67  val cause = error.cause as JsonRpc20Client.JsonRpc20RemoteException
+  L73  val link = LocalAssociationScenario(8000)
+  L75  val uri = AssociationUri.Local(link.associationPublicKey, link.getPort(), listOf(AssociationUri.ProtocolVersion.V1))
+  L76  val config = MobileWalletAdapterConfig(optionalFeatures = setOf(MobileWalletAdapterConfig.FEATURE_SIGN_TRANSACTIONS))
+  L77  val wallet = LocalScenario(uri, config, grants)
+  L78  val approvals = Approvals()
+  L80  val listening = async(Dispatchers.IO) { wallet.start(approvals) }
+  L81  val first = link.startAsync()
+  L82  val client = link.startAsync().result()
+  L85  val value = block(client, approvals)
+  L99  val token = session { client, _ ->
+  L100  val grant = client.authorize(null, null, "Terminal", "solana:devnet", null).result()
+  L102  val result = client.signMessagesDetached(messages, keys).result()
+  L116  val refreshed = client.reauthorize(null, null, "Terminal", token).result()
+  L125  val token = client.authorize(null, null, "Terminal", "solana:devnet", null).result().authToken
+  L126  val pending = CompletableDeferred<SignMessagesRequest>()
+  L128  val response = client.signMessagesDetached(messages, keys)
+  L129  val request = withTimeout(5000) { pending.await() }
+  L140  val pending = CompletableDeferred<SignMessagesRequest>()
+  L141  val response = session { client, callbacks ->
+  L144  val response = client.signMessagesDetached(messages, keys)
+  L148  val request = pending.await()

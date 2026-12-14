@@ -57,13 +57,13 @@
 
 ## main/kotlin/com/solana/mobilewalletadapter/walletlib/protocol/MobileWalletAdapterConfig.kt (package com.solana.mobilewalletadapter.walletlib.protocol)
   L25  class MobileWalletAdapterConfig(
-  L33  fun toArtemis(): ArtemisMobileWalletAdapterConfig {
-  L34  val versions = supportedTransactionVersions.map {
-  L52  const val OPTIONAL_FEATURE_SIGN_TRANSACTIONS: String = "solana:signTransactions"
-  L53  const val OPTIONAL_FEATURE_SIGN_AND_SEND_TRANSACTIONS: String =
-  L55  const val OPTIONAL_FEATURE_SIGN_MESSAGES: String = "solana:signMessages"
-  L56  const val OPTIONAL_FEATURE_SIGN_IN_WITH_SOLANA: String = "solana:signInWithSolana"
-  L57  const val OPTIONAL_FEATURE_CLONE_AUTHORIZATION: String = "solana:cloneAuthorization"
+  L36  fun toArtemis(): ArtemisMobileWalletAdapterConfig {
+  L37  val versions = supportedTransactionVersions.map {
+  L55  const val OPTIONAL_FEATURE_SIGN_TRANSACTIONS: String = "solana:signTransactions"
+  L56  const val OPTIONAL_FEATURE_SIGN_AND_SEND_TRANSACTIONS: String =
+  L58  const val OPTIONAL_FEATURE_SIGN_MESSAGES: String = "solana:signMessages"
+  L59  const val OPTIONAL_FEATURE_SIGN_IN_WITH_SOLANA: String = "solana:signInWithSolana"
+  L60  const val OPTIONAL_FEATURE_CLONE_AUTHORIZATION: String = "solana:cloneAuthorization"
 
 ## main/kotlin/com/solana/mobilewalletadapter/walletlib/protocol/MobileWalletAdapterServer.kt (package com.solana.mobilewalletadapter.walletlib.protocol)
   L29  class MobileWalletAdapterServer {
@@ -92,43 +92,48 @@
 
 ## main/kotlin/com/solana/mobilewalletadapter/walletlib/scenario/Requests.kt (package com.solana.mobilewalletadapter.walletlib.scenario)
   L22  class AuthorizedAccount(
-  L56  class SignInResult(
-  L70  class AuthorizeRequest internal constructor(
-  L86  val signInPayload: com.solana.mobilewalletadapter.common.protocol.SignInWithSolana.Payload? =
-  L110  val cluster: String? = chain?.let {
-  L115  fun completeWithAuthorize(
-  L137  fun completeWithAuthorize(
-  L159  fun completeWithDecline() = artemis.completeWithDecline()
-  L160  fun completeWithChainNotSupported() = artemis.completeWithChainNotSupported()
-  L170  fun completeWithClusterNotSupported() = completeWithChainNotSupported()
-  L173  class ReauthorizeRequest internal constructor(
-  L191  val cluster: String =
-  L194  fun completeWithReauthorize() = artemis.completeWithReauthorize()
-  L195  fun completeWithDecline() = artemis.completeWithDecline()
-  L198  class SignTransactionsRequest internal constructor(
-  L212  val publicKey: ByteArray = authorizedAccounts.firstOrNull()?.publicKey ?: ByteArray(0)
-  L214  fun completeWithSignedPayloads(signedPayloads: Array<ByteArray>) =
-  L217  fun completeWithDecline() = artemis.completeWithDecline()
-  L219  fun completeWithInvalidPayloads(valid: BooleanArray) =
-  L222  fun completeWithTooManyPayloads() = artemis.completeWithTooManyPayloads()
-  L223  fun completeWithAuthorizationNotValid() = artemis.completeWithAuthorizationNotValid()
-  L226  class SignMessagesRequest internal constructor(
-  L241  val publicKey: ByteArray = authorizedAccounts.firstOrNull()?.publicKey ?: ByteArray(0)
-  L243  fun completeWithSignedPayloads(signedPayloads: Array<ByteArray>) =
-  L246  fun completeWithDecline() = artemis.completeWithDecline()
-  L248  fun completeWithInvalidPayloads(valid: BooleanArray) =
-  L251  fun completeWithTooManyPayloads() = artemis.completeWithTooManyPayloads()
-  L252  fun completeWithAuthorizationNotValid() = artemis.completeWithAuthorizationNotValid()
-  L255  class SignAndSendTransactionsRequest internal constructor(
-  L281  val publicKey: ByteArray = authorizedAccounts.firstOrNull()?.publicKey ?: ByteArray(0)
-  L283  fun completeWithSignatures(signatures: Array<ByteArray>) =
-  L286  fun completeWithDecline() = artemis.completeWithDecline()
-  L288  fun completeWithInvalidSignatures(valid: BooleanArray) =
-  L291  fun completeWithNotSubmitted(signatures: Array<ByteArray?>) =
-  L294  fun completeWithTooManyPayloads() = artemis.completeWithTooManyPayloads()
-  L295  fun completeWithAuthorizationNotValid() = artemis.completeWithAuthorizationNotValid()
-  L298  class DeauthorizedEvent internal constructor(
-  L303  fun complete() = artemis.complete()
+  L60  class SignInResult(
+  L74  class AuthorizeRequest internal constructor(
+  L90  val signInPayload: com.solana.mobilewalletadapter.common.protocol.SignInWithSolana.Payload? =
+  L114  val cluster: String? = chain?.let {
+  L119  fun completeWithAuthorize(
+  L141  fun completeWithAuthorize(
+  L163  fun completeWithDecline() = artemis.completeWithDecline()
+  L164  fun completeWithInternalError(cause: Throwable) = artemis.completeWithInternalError(cause)
+  L165  fun completeWithChainNotSupported() = artemis.completeWithChainNotSupported()
+  L175  fun completeWithClusterNotSupported() = completeWithChainNotSupported()
+  L178  class ReauthorizeRequest internal constructor(
+  L196  val cluster: String =
+  L199  fun completeWithReauthorize() = artemis.completeWithReauthorize()
+  L200  fun completeWithDecline() = artemis.completeWithDecline()
+  L201  fun completeWithInternalError(cause: Throwable) = artemis.completeWithInternalError(cause)
+  L204  class SignTransactionsRequest internal constructor(
+  L218  val publicKey: ByteArray = authorizedAccounts.firstOrNull()?.publicKey ?: ByteArray(0)
+  L220  fun completeWithSignedPayloads(signedPayloads: Array<ByteArray>) =
+  L223  fun completeWithDecline() = artemis.completeWithDecline()
+  L224  fun completeWithInternalError(cause: Throwable) = artemis.completeWithInternalError(cause)
+  L226  fun completeWithInvalidPayloads(valid: BooleanArray) =
+  L229  fun completeWithTooManyPayloads() = artemis.completeWithTooManyPayloads()
+  L230  fun completeWithAuthorizationNotValid() = artemis.completeWithAuthorizationNotValid()
+  L233  class SignMessagesRequest internal constructor(
+  L248  val publicKey: ByteArray = authorizedAccounts.firstOrNull()?.publicKey ?: ByteArray(0)
+  L250  fun completeWithSignedPayloads(signedPayloads: Array<ByteArray>) =
+  L253  fun completeWithDecline() = artemis.completeWithDecline()
+  L254  fun completeWithInternalError(cause: Throwable) = artemis.completeWithInternalError(cause)
+  L256  fun completeWithInvalidPayloads(valid: BooleanArray) =
+  L259  fun completeWithTooManyPayloads() = artemis.completeWithTooManyPayloads()
+  L260  fun completeWithAuthorizationNotValid() = artemis.completeWithAuthorizationNotValid()
+  L263  class SignAndSendTransactionsRequest internal constructor(
+  L289  val publicKey: ByteArray = authorizedAccounts.firstOrNull()?.publicKey ?: ByteArray(0)
+  L291  fun completeWithSignatures(signatures: Array<ByteArray>) =
+  L294  fun completeWithDecline() = artemis.completeWithDecline()
+  L295  fun completeWithInternalError(cause: Throwable) = artemis.completeWithInternalError(cause)
+  L297  fun completeWithInvalidSignatures(valid: BooleanArray) =
+  L300  fun completeWithNotSubmitted(signatures: Array<ByteArray?>) =
+  L303  fun completeWithTooManyPayloads() = artemis.completeWithTooManyPayloads()
+  L304  fun completeWithAuthorizationNotValid() = artemis.completeWithAuthorizationNotValid()
+  L307  class DeauthorizedEvent internal constructor(
+  L312  fun complete() = artemis.complete()
 
 ## main/kotlin/com/solana/mobilewalletadapter/walletlib/scenario/Scenario.kt (package com.solana.mobilewalletadapter.walletlib.scenario)
   L51  abstract class Scenario protected constructor(
@@ -147,7 +152,7 @@
   L92  fun onDeauthorizedEvent(event: DeauthorizedEvent) {}
   L93  fun onLowPowerAndNoConnection() {}
   L104  open class LocalAssociationScenario private constructor(
-  L232  open class RemoteWebSocketServerScenario(
+  L223  open class RemoteWebSocketServerScenario(
 
 ## main/kotlin/com/solana/mobilewalletadapter/walletlib/scenario/WalletIconProvider.kt (package com.solana.mobilewalletadapter.walletlib.scenario)
   L21  interface WalletIconProvider {

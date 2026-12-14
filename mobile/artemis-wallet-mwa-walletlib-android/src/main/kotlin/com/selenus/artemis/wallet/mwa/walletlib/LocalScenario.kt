@@ -1,6 +1,6 @@
 package com.selenus.artemis.wallet.mwa.walletlib
 
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -11,8 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
-import java.security.SecureRandom
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -90,100 +89,109 @@ class LocalScenario internal constructor(
 
     private val closed = AtomicBoolean(false)
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val lifecycle = Any()
     private var server: WalletMwaServer? = null
     private var transport: WalletTransport? = null
-    private val started = AtomicBoolean(false)
+    private var owner: Scenario.Callbacks? = null
+    private var repositoryOpen = false
 
     override suspend fun start(callbacks: Scenario.Callbacks): String {
-        check(started.compareAndSet(false, true)) { "Scenario.start() already invoked" }
-        // Open AuthRepository resources before the first request can
-        // land. Upstream walletlib calls `mAuthRepository.start()` on
-        // session establishment so SQLite-backed impls can open the DB
-        // exactly once. Idempotent default for in-memory impls.
-        authRepository.start()
-        _state.value = ScenarioState.Starting
-
-        val warningJob = scope.launch {
-            delay(config.noConnectionWarningTimeoutMs)
-            // Upstream gate: only show the "battery optimisation may be
-            // blocking us" hint when the device is actually in low-power
-            // mode. On a charged device the connect just hasn't landed
-            // yet, firing the warning would mislead the user.
-            if (_state.value is ScenarioState.Starting && powerConfigProvider.isLowPowerMode()) {
-                callbacks.onLowPowerAndNoConnection()
+        synchronized(lifecycle) {
+            check(!closed.get() && owner == null) { "Scenario is not available" }
+            owner = callbacks
+            _state.value = ScenarioState.Starting
+        }
+        try {
+            authRepository.start()
+            val stopped = synchronized(lifecycle) {
+                repositoryOpen = !closed.get()
+                !repositoryOpen
             }
-        }
-
-        val transport = try {
-            transportFactory.invoke(associationUri.port)
-        } catch (e: Throwable) {
-            warningJob.cancel()
-            _state.value = ScenarioState.Failed(e)
-            callbacks.onScenarioError(e)
-            throw e
-        }
-        warningJob.cancel()
-        this.transport = transport
-        _state.value = ScenarioState.Ready
-        callbacks.onScenarioReady()
-
-        val handshake = try {
-            WalletSideHandshake.perform(
-                transport = transport,
+            if (stopped) {
+                authRepository.stop()
+                error("Scenario closed during repository startup")
+            }
+            val warning = scope.launch {
+                delay(config.noConnectionWarningTimeoutMs)
+                if (_state.value is ScenarioState.Starting && powerConfigProvider.isLowPowerMode()) {
+                    callbacks.onLowPowerAndNoConnection()
+                }
+            }
+            val socket = try {
+                transportFactory(associationUri.port)
+            } finally {
+                warning.cancel()
+            }
+            synchronized(lifecycle) {
+                if (closed.get()) {
+                    socket.close(1000, "closed before handshake")
+                    error("Scenario closed before handshake")
+                }
+                transport = socket
+                _state.value = ScenarioState.Ready
+            }
+            callbacks.onScenarioReady()
+            val handshake = WalletSideHandshake.perform(
+                transport = socket,
                 associationPublicKey = associationUri.associationPublicKey,
                 supportedVersions = supportedVersions,
                 dappAdvertisedVersions = associationUri.protocolVersions
             )
-        } catch (e: Throwable) {
-            transport.close(1002, "handshake failed")
-            _state.value = ScenarioState.Failed(e)
-            callbacks.onScenarioError(e)
-            throw e
-        }
-
-        val sessionId = newSessionId()
-        _sessionId = sessionId
-
-        val server = WalletMwaServer(
-            transport = transport,
-            cipher = handshake.cipher,
-            callbacks = wrapCallbacksWithLifecycle(callbacks),
-            config = config,
-            authRepository = authRepository,
-            identityResolver = DefaultIdentityResolver(authRepository),
-            initialRecvSeq = handshake.initialRecvSeq,
-            initialSendSeq = handshake.initialSendSeq,
-            parentJob = scope.coroutineContext[Job]
-        )
-        this.server = server
-        server.start()
-        _state.value = ScenarioState.ServingClients
-        callbacks.onScenarioServingClients()
-        return sessionId
-    }
-
-    override suspend fun close() {
-        if (!closed.compareAndSet(false, true)) return
-        try {
-            server?.close("scenario close")
-        } finally {
-            try { transport?.close(1000, "scenario close") } catch (_: Throwable) {}
-            // Match upstream `mAuthRepository.stop()` on close: SQLite
-            // impls release their DB handle here. Errors swallowed so a
-            // misbehaving repo cannot leak a transport handle.
-            try { authRepository.stop() } catch (_: Throwable) {}
-            scope.cancel(java.util.concurrent.CancellationException("scenario close"))
-            if (_state.value !is ScenarioState.Failed) {
-                _state.value = ScenarioState.Closed("scenario close")
+            val id = newSessionId()
+            val dispatcher = synchronized(lifecycle) {
+                check(!closed.get()) { "Scenario closed during handshake" }
+                _sessionId = id
+                WalletMwaServer(
+                    transport = socket,
+                    cipher = handshake.cipher,
+                    callbacks = callbacks,
+                    config = config,
+                    authRepository = authRepository,
+                    identityResolver = DefaultIdentityResolver(authRepository),
+                    initialRecvSeq = handshake.initialRecvSeq,
+                    initialSendSeq = handshake.initialSendSeq,
+                    parentJob = scope.coroutineContext[Job]
+                ).also {
+                    server = it
+                    _state.value = ScenarioState.ServingClients
+                }
             }
+            callbacks.onScenarioServingClients()
+            dispatcher.start { close() }
+            return id
+        } catch (failure: Throwable) {
+            finish(failure)
+            throw failure
         }
     }
 
-    private fun wrapCallbacksWithLifecycle(inner: Scenario.Callbacks): Scenario.Callbacks {
-        // Forward every callback verbatim. The scenario itself drives
-        // the higher-level state transitions and the inner callbacks
-        // never need to know about them.
-        return inner
+    override suspend fun close() = finish(null)
+
+    private suspend fun finish(failure: Throwable?) {
+        val callbacks: Scenario.Callbacks?
+        val serving: Boolean
+        val stopRepository: Boolean
+        synchronized(lifecycle) {
+            if (!closed.compareAndSet(false, true)) return
+            callbacks = owner
+            owner = null
+            serving = server != null
+            stopRepository = repositoryOpen
+            if (failure != null) _state.value = ScenarioState.Failed(failure)
+            else if (serving) _state.value = ScenarioState.ServingComplete
+        }
+        withContext(NonCancellable) {
+            if (serving) server?.close("scenario close")
+            else runCatching { transport?.close(1000, "scenario close") }
+            scope.cancel()
+            if (stopRepository) runCatching { authRepository.stop() }
+            if (serving) runCatching { callbacks?.onScenarioServingComplete() }
+            if (failure == null) {
+                _state.value = ScenarioState.Closed("scenario close")
+                runCatching { callbacks?.onScenarioComplete() }
+            } else runCatching { callbacks?.onScenarioError(failure) }
+            callbacks?.onScenarioTeardownComplete()
+        }
     }
 
     private fun newSessionId(): String = UUID.randomUUID().toString()

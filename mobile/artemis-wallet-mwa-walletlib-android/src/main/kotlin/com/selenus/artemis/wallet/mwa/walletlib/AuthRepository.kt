@@ -212,34 +212,17 @@ class InMemoryAuthRepository(
 
     override suspend fun lookup(authToken: String): AuthRecord? {
         val now = clock()
-        val cur = records[authToken] ?: return null
-        if (isExpired(cur, now)) {
-            records.remove(authToken, cur)
-            return null
+        // Touch only a live entry. A concurrent revoke must never be undone by a reader.
+        return records.computeIfPresent(authToken) { _, record ->
+            when {
+                isExpired(record, now) -> null
+                now <= record.lastUsedAtEpochMs -> record
+                else -> record.copy(lastUsedAtEpochMs = now)
+            }
         }
-        val refreshed = cur.copy(lastUsedAtEpochMs = now)
-        records[authToken] = refreshed
-        return refreshed
     }
 
-    override suspend fun reissue(authToken: String): AuthRecord? {
-        val now = clock()
-        val cur = records[authToken] ?: return null
-        if (isExpired(cur, now)) {
-            records.remove(authToken, cur)
-            return null
-        }
-        // Hard upper bound on the original issuance: a token cannot
-        // outlive `reauthorizationValidity` past its `issuedAt`,
-        // regardless of how often the dApp pings reauthorize.
-        if (now - cur.issuedAtEpochMs > config.reauthorizationValidityMs) {
-            records.remove(authToken, cur)
-            return null
-        }
-        val refreshed = cur.copy(lastUsedAtEpochMs = now)
-        records[authToken] = refreshed
-        return refreshed
-    }
+    override suspend fun reissue(authToken: String): AuthRecord? = lookup(authToken)
 
     override suspend fun revoke(authToken: String): Boolean {
         return records.remove(authToken) != null

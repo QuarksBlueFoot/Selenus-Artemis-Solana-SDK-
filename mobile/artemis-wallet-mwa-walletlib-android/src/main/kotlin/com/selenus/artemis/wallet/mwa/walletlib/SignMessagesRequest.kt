@@ -2,21 +2,7 @@ package com.selenus.artemis.wallet.mwa.walletlib
 
 import android.net.Uri
 
-/**
- * Wallet-side view of a `sign_messages` JSON-RPC request.
- *
- * Per the MWA 2.0 spec, the wallet returns one signature per
- * `(payload, address)` pair, and the on-wire `signed_payloads` field
- * is the concatenation of the original message bytes and the produced
- * signature. The wallet's [completeWithSignedPayloads] takes the
- * already-concatenated form so callers that build SIWS signatures
- * with their own framing keep full control.
- *
- * @property payloads One opaque message per entry. Wallets typically
- *   render the bytes as UTF-8 text plus a hex fallback in the prompt.
- * @property addresses One per payload. The wallet must use the
- *   matching keypair (resolved through [authorizedAccounts]).
- */
+/** Each payload carries one Ed25519 signature per requested address, in address order. */
 open class SignMessagesRequest internal constructor(
     val payloads: List<ByteArray>,
     val addresses: List<ByteArray>,
@@ -27,28 +13,18 @@ open class SignMessagesRequest internal constructor(
 ) : MwaRequest() {
 
     init {
-        // Caller of the constructor (the dispatcher) is expected to
-        // have verified payloads.size == addresses.size; assert here so
-        // a future refactor that bypasses that path fails fast in
-        // tests instead of producing skewed signed payloads at runtime.
-        require(payloads.size == addresses.size) {
-            "payloads.size (${payloads.size}) must match addresses.size (${addresses.size})"
-        }
+        require(payloads.isNotEmpty() && addresses.isNotEmpty())
     }
 
-    /**
-     * Wallet signed every message. Each entry of [signedPayloads] is
-     * `message || 64-byte ed25519 signature` per the MWA spec; the
-     * dApp parses the trailing 64 bytes as the signature.
-     */
     fun completeWithSignedPayloads(signedPayloads: List<ByteArray>) {
         require(signedPayloads.size == payloads.size) {
             "signedPayloads.size (${signedPayloads.size}) must match payloads.size (${payloads.size})"
         }
         signedPayloads.forEachIndexed { idx, signed ->
-            val expectedMin = payloads[idx].size + 64
-            require(signed.size >= expectedMin) {
-                "signedPayloads[$idx] is ${signed.size} bytes; expected at least $expectedMin (message || ed25519 signature)"
+            val message = payloads[idx]
+            require(signed.size.toLong() == message.size + addresses.size * 64L &&
+                message.indices.all { signed[it] == message[it] }) {
+                "Expected original message and one signature per address"
             }
         }
         completeInternal(MwaCompletion.Result(SignedMessagesResult(signedPayloads)))

@@ -30,6 +30,9 @@ class MobileWalletAdapterConfig(
     @JvmField val noConnectionWarningTimeoutMs: Long = 90_000L
 ) {
     /** Bridge into the Artemis type the runtime actually operates on. */
+    constructor(transactions: Int, messages: Int, versions: Array<Any>, timeout: Long, features: Array<String>) :
+        this(transactions, messages, versions, features, timeout)
+
     fun toArtemis(): ArtemisMobileWalletAdapterConfig {
         val versions = supportedTransactionVersions.map {
             ArtemisMobileWalletAdapterConfig.TxVersion.fromWireValue(it)

@@ -1,17 +1,3 @@
-/*
- * Drop-in source compatibility with com.solana.mobilewalletadapter.clientlib.scenario.
- *
- * Verified against the 2.0.7 sources jar. Three public types:
- * - `Scenario` abstract base with `associationPublicKey` field and a nested
- *   `Callbacks` interface.
- * - `LocalAssociationScenario` concrete subclass with the 8-entry backoff
- *   schedule and a nested `ConnectionFailedException`.
- * - `LocalAssociationIntentCreator` static utility.
- *
- * The abstract `start()` and `close()` in upstream's Scenario are `void`; the
- * futures are only on `LocalAssociationScenario`. The shim preserves this so
- * subclasses in user code compile unchanged.
- */
 @file:Suppress("unused")
 package com.solana.mobilewalletadapter.clientlib.scenario
 
@@ -24,6 +10,12 @@ import com.solana.mobilewalletadapter.common.util.NotifyOnCompleteFuture
 import com.solana.mobilewalletadapter.common.util.OnCompleteCallback
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Future
+import com.selenus.artemis.wallet.mwa.protocol.MwaSession
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * Internal adapter wrapping a `CompletableFuture` into an `NotifyOnCompleteFuture`.
@@ -119,11 +111,15 @@ protected constructor(
      * Emit the `solana-wallet://.../associate/local?port=...&association=...`
      * URI used to launch the wallet. Every scenario subclass produces the
      * same spec-conformant shape through this single seam. Subclasses that
-     * own a reserved port (see [LocalAssociationScenario]) provide a no-port
+     * select a port (see [LocalAssociationScenario]) provide a no-port
      * convenience overload that delegates here.
      */
     open fun createAssociationUri(endpointPrefix: Uri?, port: Int): Uri {
-        val base = endpointPrefix ?: Uri.parse("${AssociationContract.SCHEME_MOBILE_WALLET_ADAPTER}://")
+        if (endpointPrefix != null) {
+            require(endpointPrefix.scheme.equals("https", true) && !endpointPrefix.host.isNullOrEmpty() &&
+                endpointPrefix.userInfo == null && endpointPrefix.query == null && endpointPrefix.fragment == null)
+        }
+        val base = endpointPrefix ?: Uri.parse("solana-wallet:/")
         val associationToken = android.util.Base64.encodeToString(
             associationPublicKey,
             android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP
@@ -132,6 +128,8 @@ protected constructor(
             .appendEncodedPath(AssociationContract.LOCAL_PATH_SUFFIX)
             .appendQueryParameter(AssociationContract.LOCAL_PARAMETER_PORT, port.toString())
             .appendQueryParameter(AssociationContract.PARAMETER_ASSOCIATION_TOKEN, associationToken)
+            .appendQueryParameter("v", "1")
+            .appendQueryParameter("v", "legacy")
             .build()
     }
 
@@ -158,17 +156,7 @@ protected constructor(
     }
 }
 
-/**
- * Local (same-device) association scenario.
- *
- * Transport and identity both arrive through injection. The defaults
- * preserve upstream behavior exactly: a fresh [DefaultSessionEngine]
- * per scenario, a fresh [LocalSocketTransport] that binds an ephemeral
- * loopback port, and a fresh [MobileWalletAdapterClient] wired to the
- * caller-supplied timeout. Tests drop in fake transport and engine
- * implementations to drive the full lifecycle without a real socket or
- * a real keypair.
- */
+/** Dapp-side local association. Call startAsync after dispatching the intent. */
 open class LocalAssociationScenario
 @JvmOverloads constructor(
     private val clientTimeoutMs: Int = Scenario.DEFAULT_CLIENT_TIMEOUT_MS,
@@ -182,60 +170,89 @@ open class LocalAssociationScenario
     mobileWalletAdapterClient = mobileWalletAdapterClient
 ) {
 
-    /** Ephemeral TCP port reserved by [transport]. Range 0..65535. */
-    fun getPort(): Int = transport.port
+    private var connection: Connection? = null
 
-    /**
-     * Reserve a port through [transport] and mark the scenario ready.
-     * The real wallet connection is established by the ktx
-     * [MobileWalletAdapter] after the wallet honours the association
-     * URI; Scenario's job is to promise the wallet a port nothing else
-     * on the device can snipe.
-     */
-    override fun start() {
-        if (transport.port != 0) return
-        transport.reservePort()
-        mCallbacks?.onScenarioReady()
+    private class Connection {
+        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val ready = CompletableFuture<MobileWalletAdapterClient>()
+        var session: MwaSession? = null
     }
 
-    /** Release the transport and clear the session bridge. */
+    fun getPort(): Int = transport.port
+
+    /** Select the port that the wallet will listen on before launching its activity. */
+    @Synchronized
+    override fun start() {
+        if (transport.port == 0) {
+            transport.reservePort()
+            mCallbacks?.onScenarioReady()
+        }
+    }
+
     override fun close() {
-        mMobileWalletAdapterClient.installBridge(null)
-        transport.close()
-        sessionEngine.close()
+        val pending = synchronized(this) {
+            val current = connection
+            if (current == null && transport.port == 0) return
+            connection = null
+            mMobileWalletAdapterClient.installBridge(null)
+            transport.close()
+            sessionEngine.close()
+            current
+        }
+        pending?.scope?.cancel()
+        pending?.session?.close()
+        pending?.ready?.cancel(false)
         mCallbacks?.onScenarioTeardownComplete()
     }
 
-    /**
-     * Async variant matching upstream's real `start()` return type. Used by
-     * the clientlib-ktx wrapper.
-     */
+    /** Concurrent callers share the same handshake. A closed attempt cannot install a stale session. */
+    @Synchronized
     fun startAsync(): NotifyOnCompleteFuture<MobileWalletAdapterClient> {
-        return ArtemisNotifyingFuture(
-            java.util.concurrent.CompletableFuture.supplyAsync {
-                start()
-                mMobileWalletAdapterClient
+        connection?.let { return ArtemisNotifyingFuture(it.ready) }
+        start()
+        val port = transport.port
+        val attempt = Connection()
+        connection = attempt
+        attempt.ready.whenComplete { _, _ ->
+            if (attempt.ready.isCancelled) synchronized(this) {
+                if (connection === attempt) close()
             }
-        )
+        }
+        attempt.scope.launch {
+            try {
+                val session = MwaSession.connectLocal(port, associationKeyPair, timeoutMs = clientTimeoutMs.toLong())
+                synchronized(this@LocalAssociationScenario) {
+                    if (connection !== attempt) {
+                        session.close()
+                        return@launch
+                    }
+                    attempt.session = session
+                    mMobileWalletAdapterClient.installBridge(
+                        LocalSessionCalls(session, attempt.scope, clientTimeoutMs.toLong())
+                    )
+                }
+                attempt.ready.complete(mMobileWalletAdapterClient)
+            } catch (failure: Throwable) {
+                synchronized(this@LocalAssociationScenario) {
+                    if (connection === attempt) {
+                        connection = null
+                        transport.close()
+                    }
+                }
+                attempt.ready.completeExceptionally(ConnectionFailedException("Wallet association failed", failure))
+                attempt.scope.cancel()
+            }
+        }
+        return ArtemisNotifyingFuture(attempt.ready)
     }
 
-    /** Async variant of [close]. */
-    fun closeAsync(): NotifyOnCompleteFuture<Void?> {
-        return ArtemisNotifyingFuture(
-            java.util.concurrent.CompletableFuture.supplyAsync<Void?> {
-                close(); null
-            }
-        )
-    }
+    fun closeAsync(): NotifyOnCompleteFuture<Void?> =
+        ArtemisNotifyingFuture(CompletableFuture.supplyAsync<Void?> { close(); null })
 
-    /**
-     * Convenience overload that injects the scenario's reserved port.
-     * Delegates to [Scenario.createAssociationUri], which owns the single
-     * source of truth for the URI shape so primary and fallback paths
-     * cannot diverge on encoding.
-     */
-    fun createAssociationUri(endpointPrefix: Uri?): Uri =
-        createAssociationUri(endpointPrefix, transport.port)
+    fun createAssociationUri(endpointPrefix: Uri?): Uri {
+        start()
+        return createAssociationUri(endpointPrefix, transport.port)
+    }
 
     /** Raised by `start()` when the wallet cannot be reached. */
     class ConnectionFailedException : Exception {

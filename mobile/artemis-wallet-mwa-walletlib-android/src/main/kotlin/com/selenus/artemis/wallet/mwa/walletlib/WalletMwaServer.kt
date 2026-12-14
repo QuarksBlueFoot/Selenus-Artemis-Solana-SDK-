@@ -8,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -83,16 +84,19 @@ internal class WalletMwaServer(
      */
     private val activeAuth = AtomicReference<ActiveAuthorization?>(null)
 
-    fun start() {
-        scope.launch {
+    fun start(onEnd: (suspend () -> Unit)? = null) {
+        val dispatcher = scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             try {
-                for (frame in transport.incoming) {
-                    handleFrame(frame)
-                }
+                for (frame in transport.incoming) handleFrame(frame)
             } catch (e: Throwable) {
-                callbacks.onScenarioError(e)
+                if (isActive) callbacks.onScenarioError(e)
+            } finally {
+                activeAuth.set(null)
+                if (onEnd != null) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { onEnd() }
             }
         }
+        // A pending approval suspends the frame loop, so EOF must also wake it directly.
+        transport.incoming.invokeOnClose { dispatcher.cancel() }
     }
 
     fun close(reason: String? = null) {
@@ -112,7 +116,7 @@ internal class WalletMwaServer(
             return
         }
         val parsed = try {
-            kotlinx.serialization.json.Json.parseToJsonElement(plain.decodeToString())
+            kotlinx.serialization.json.Json.parseToJsonElement(plain.decodeToString(throwOnInvalidSequence = true))
         } catch (e: Throwable) {
             sendError(id = null, MwaErrorCodes.INTERNAL_ERROR, "malformed JSON", null)
             return
@@ -161,7 +165,8 @@ internal class WalletMwaServer(
             // dispatch should not silently strand the dApp. Reply with
             // an INTERNAL_ERROR so the dApp's future resolves and the
             // user can retry.
-            sendError(id, MwaErrorCodes.INTERNAL_ERROR, e.message ?: "internal error", null)
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            sendError(id, MwaErrorCodes.INTERNAL_ERROR, "Wallet operation failed", null)
             callbacks.onScenarioError(e)
         }
     }
@@ -241,7 +246,7 @@ internal class WalletMwaServer(
 
         // MWA 2.0: when the dApp passes auth_token, treat as reauthorize.
         if (authToken != null) {
-            handleAuthorizeAsReauthorize(id, identity, authToken, chain)
+            handleAuthorizeAsReauthorize(id, identity, authToken, (params["chain"] as? JsonPrimitive)?.contentOrNull)
             return
         }
 
@@ -265,7 +270,7 @@ internal class WalletMwaServer(
                     scope = approval.scope,
                     walletUri = approval.walletUriBase
                 )
-                activeAuth.set(ActiveAuthorization(record.authToken, approval.accounts))
+                activeAuth.set(ActiveAuthorization(record.authToken, record.accounts, record.identity))
                 sendResult(id, buildAuthorizeResultJson(record, approval))
             }
             is MwaCompletion.Error -> sendError(id, outcome.code, outcome.message, outcome.data)
@@ -276,7 +281,7 @@ internal class WalletMwaServer(
         id: JsonElement?,
         identity: Identity,
         authToken: String,
-        chain: String
+        requestedChain: String?
     ) {
         val record = authRepository.lookup(authToken)
         if (record == null || record.identity != identity) {
@@ -284,11 +289,7 @@ internal class WalletMwaServer(
                 "auth token unknown or bound to a different identity", null)
             return
         }
-        // Chain gating: a token issued for one CAIP-2 chain MUST NOT be
-        // accepted for a different one. Upstream `BaseScenario.
-        // doReauthorize` throws AuthorizationNotValidException with the
-        // exact message below; we mirror it. Records issued before chain
-        // capture (record.chain == null) accept any chain for compat.
+        val chain = requestedChain ?: record.chain ?: ProtocolContract.CHAIN_SOLANA_MAINNET
         if (record.chain != null && record.chain != chain) {
             sendError(id, MwaErrorCodes.AUTHORIZATION_FAILED,
                 "requested chain not valid for specified auth_token", null)
@@ -311,7 +312,7 @@ internal class WalletMwaServer(
                         "auth token expired during reauthorize", null)
                     return
                 }
-                activeAuth.set(ActiveAuthorization(refreshed.authToken, refreshed.accounts))
+                activeAuth.set(ActiveAuthorization(refreshed.authToken, refreshed.accounts, refreshed.identity))
                 // The MWA 2.0 unified authorize-with-token returns the
                 // same shape as a fresh authorize so the dApp's clientlib
                 // routes both through one decoder. We re-emit the
@@ -329,43 +330,7 @@ internal class WalletMwaServer(
             sendError(id, MwaErrorCodes.INVALID_PARAMS, "missing auth_token", null)
             return
         }
-        val chain = (params["chain"] as? JsonPrimitive)?.contentOrNull
-            ?: ProtocolContract.CHAIN_SOLANA_MAINNET
-        val record = authRepository.lookup(authToken)
-        if (record == null || record.identity != identity) {
-            sendError(id, MwaErrorCodes.AUTHORIZATION_FAILED,
-                "auth token unknown or bound to a different identity", null)
-            return
-        }
-        // Same chain-gating contract as the unified authorize-with-token
-        // path; see handleAuthorizeAsReauthorize for the rationale.
-        if (record.chain != null && record.chain != chain) {
-            sendError(id, MwaErrorCodes.AUTHORIZATION_FAILED,
-                "requested chain not valid for specified auth_token", null)
-            return
-        }
-        val request = ReauthorizeRequest(
-            identityName = identity.name,
-            identityUri = identity.uri,
-            iconRelativeUri = identity.iconRelativeUri,
-            authToken = authToken,
-            chain = chain,
-            authorizationScope = record.scope
-        )
-        callbacks.onReauthorizeRequest(request)
-        when (val outcome = request.awaitCompletion()) {
-            is MwaCompletion.Result -> {
-                val refreshed = authRepository.reissue(authToken)
-                if (refreshed == null) {
-                    sendError(id, MwaErrorCodes.AUTHORIZATION_FAILED,
-                        "auth token expired during reauthorize", null)
-                    return
-                }
-                activeAuth.set(ActiveAuthorization(refreshed.authToken, refreshed.accounts))
-                sendResult(id, buildAuthorizeResultJsonFromRecord(refreshed))
-            }
-            is MwaCompletion.Error -> sendError(id, outcome.code, outcome.message, outcome.data)
-        }
+        handleAuthorizeAsReauthorize(id, identity, authToken, (params["chain"] as? JsonPrimitive)?.contentOrNull)
     }
 
     private suspend fun handleDeauthorize(id: JsonElement?, params: JsonObject) {
@@ -424,7 +389,7 @@ internal class WalletMwaServer(
             sendError(id, MwaErrorCodes.INVALID_PARAMS, "missing or invalid payloads", null)
             return
         }
-        val active = activeAuth.get() ?: run {
+        val active = currentAuthorization() ?: run {
             sendError(id, MwaErrorCodes.AUTHORIZATION_FAILED, "no active authorization", null)
             return
         }
@@ -445,6 +410,10 @@ internal class WalletMwaServer(
         when (val outcome = request.awaitCompletion()) {
             is MwaCompletion.Result -> {
                 val signed = (outcome.payload as SignTransactionsRequest.SignedPayloadsResult).signedPayloads
+                if (currentAuthorization() !== active) {
+                    sendError(id, MwaErrorCodes.AUTHORIZATION_FAILED, "authorization ended during approval", null)
+                    return
+                }
                 sendResult(id, buildSignedPayloadsJson(signed))
             }
             is MwaCompletion.Error -> {
@@ -462,7 +431,7 @@ internal class WalletMwaServer(
             sendError(id, MwaErrorCodes.INVALID_PARAMS, "missing or invalid payloads", null)
             return
         }
-        val active = activeAuth.get() ?: run {
+        val active = currentAuthorization() ?: run {
             sendError(id, MwaErrorCodes.AUTHORIZATION_FAILED, "no active authorization", null)
             return
         }
@@ -518,12 +487,12 @@ internal class WalletMwaServer(
             sendError(id, MwaErrorCodes.INVALID_PARAMS, "missing or invalid addresses", null)
             return
         }
-        if (payloads.size != addresses.size) {
+        if (payloads.isEmpty() || addresses.isEmpty()) {
             sendError(id, MwaErrorCodes.INVALID_PARAMS,
-                "payloads and addresses must be the same length", null)
+                "expected at least one message and signer", null)
             return
         }
-        val active = activeAuth.get() ?: run {
+        val active = currentAuthorization() ?: run {
             sendError(id, MwaErrorCodes.AUTHORIZATION_FAILED, "no active authorization", null)
             return
         }
@@ -562,6 +531,10 @@ internal class WalletMwaServer(
         when (val outcome = request.awaitCompletion()) {
             is MwaCompletion.Result -> {
                 val signed = (outcome.payload as SignMessagesRequest.SignedMessagesResult).signedPayloads
+                if (currentAuthorization() !== active) {
+                    sendError(id, MwaErrorCodes.AUTHORIZATION_FAILED, "authorization ended during approval", null)
+                    return
+                }
                 sendResult(id, buildSignedPayloadsJson(signed))
             }
             is MwaCompletion.Error -> {
@@ -725,10 +698,21 @@ internal class WalletMwaServer(
         }
     )
 
+    private suspend fun currentAuthorization(): ActiveAuthorization? {
+        val active = activeAuth.get() ?: return null
+        val record = authRepository.lookup(active.authToken)
+        if (record == null || record.identity != active.identity || record.accounts != active.accounts) {
+            activeAuth.compareAndSet(active, null)
+            return null
+        }
+        return active
+    }
+
     /** Captured pairing of an active auth_token with its accounts. */
     internal data class ActiveAuthorization(
         val authToken: String,
-        val accounts: List<AuthorizedAccount>
+        val accounts: List<AuthorizedAccount>,
+        val identity: Identity
     )
 
     /**
@@ -762,11 +746,5 @@ internal class DefaultIdentityResolver(
         )
     }
 
-    override fun identityForActive(active: WalletMwaServer.ActiveAuthorization): Identity? {
-        // AuthRepository.lookup is `suspend`. Calls on the dispatch
-        // path resolve the identity through the ActiveAuthorization
-        // snapshot only when the matching record is still around; an
-        // expired record is treated as unknown identity.
-        return null
-    }
+    override fun identityForActive(active: WalletMwaServer.ActiveAuthorization): Identity = active.identity
 }

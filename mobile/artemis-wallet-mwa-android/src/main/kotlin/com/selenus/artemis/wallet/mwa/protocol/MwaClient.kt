@@ -203,75 +203,42 @@ open class MwaClient(
     return result.authToken
   }
 
-  /**
-   * Sign messages with detached signature result.
-   * 
-   * Improved MWA 2.0 API that separates messages from signatures in the response.
-   * This is cleaner than the original signMessages which concatenated them.
-   * 
-   * @param session The active MWA session
-   * @param messages List of messages to sign
-   * @param addresses List of addresses (one per message, or one for all)
-   * @return Pair of (original messages, signatures for each message)
-   */
+  /** One list per message, with signatures in the requested address order. */
+  open suspend fun signMessageGroups(
+    session: MwaSession,
+    messages: List<ByteArray>,
+    addresses: List<ByteArray>,
+    timeoutMs: Long = 60_000
+  ): List<List<ByteArray>> {
+    require(messages.isNotEmpty() && addresses.isNotEmpty() && addresses.all { it.size == 32 })
+    val encoder = java.util.Base64.getEncoder()
+    val request = MwaSignMessagesRequest(messages.map(encoder::encodeToString), addresses.map(encoder::encodeToString))
+    val response = session.request("sign_messages", json.encodeToJsonElement(request), timeoutMs = timeoutMs)
+    val result = parseResult<JsonObject>(response)
+    val decoder = java.util.Base64.getDecoder()
+    val groups = result["signatures"] as? kotlinx.serialization.json.JsonArray
+    if (groups != null) {
+      check(groups.size == messages.size && result["signed_payloads"] == null)
+      return groups.map { group ->
+        check(group is kotlinx.serialization.json.JsonArray && group.size == addresses.size)
+        group.map { decoder.decode(it.jsonPrimitive.content).also { signature -> check(signature.size == 64) } }
+      }
+    }
+    val packed = json.decodeFromJsonElement<MwaSignMessagesResult>(result).signedPayloads
+    check(packed.size == messages.size) { "Unexpected number of signed messages" }
+    return packed.mapIndexed { i, encoded ->
+      splitMessageSignatures(messages[i], decoder.decode(encoded), addresses.size)
+    }
+  }
+
+  /** Signatures are flattened in message order, then address order. */
   open suspend fun signMessagesDetached(
     session: MwaSession,
     messages: List<ByteArray>,
     addresses: List<ByteArray>,
     timeoutMs: Long = 60_000
-  ): Pair<List<ByteArray>, List<ByteArray>> {
-    val b64Messages = messages.map { java.util.Base64.getEncoder().encodeToString(it) }
-    val b64Addresses = addresses.map { java.util.Base64.getEncoder().encodeToString(it) }
-    val params = json.encodeToJsonElement(
-      MwaSignMessagesRequest.serializer(),
-      MwaSignMessagesRequest(b64Messages, b64Addresses)
-    )
-
-    val rsp = session.request("sign_messages", params, timeoutMs = timeoutMs)
-    
-    // MWA 2.0 spec: the result may contain a structured detached response 
-    // with separate messages, signatures[][], and addresses[][].
-    // Fall back to the legacy heuristic (message || signature) if the structured
-    // fields are not present.
-    val resultJson = rsp["result"]
-    if (resultJson != null && resultJson is kotlinx.serialization.json.JsonObject) {
-      val signaturesArray = resultJson["signatures"]
-      if (signaturesArray != null && signaturesArray is kotlinx.serialization.json.JsonArray) {
-        // Structured detached response: { messages, signatures[][], addresses[][] }
-        val sigs = signaturesArray.mapIndexed { idx, sigGroup ->
-          if (sigGroup is kotlinx.serialization.json.JsonArray && sigGroup.isNotEmpty()) {
-            // Structured MWA 2.0 response: signatures[i] is the list of signatures
-            // produced for message i. Take the first signature for the first signer.
-            val b64Sig = sigGroup[0].jsonPrimitive.content
-            java.util.Base64.getDecoder().decode(b64Sig)
-          } else {
-            // A well-behaved wallet never returns an empty signature group for a
-            // message it signed. Surface this as an error instead of silently
-            // returning zero-filled bytes that would produce an invalid on-chain tx.
-            throw IllegalStateException(
-              "MWA signMessagesDetached: wallet returned empty signature array for message index $idx"
-            )
-          }
-        }
-        return messages to sigs
-      }
-    }
-    
-    // Legacy response: signed_payloads with message || signature
-    val result: MwaSignMessagesResult = parseResult(rsp)
-    val signedPayloads = result.signedPayloads.map { java.util.Base64.getDecoder().decode(it) }
-    
-    // Extract signatures (last 64 bytes of each signed payload)
-    val signatures = signedPayloads.map { signed ->
-      if (signed.size >= 64) {
-        signed.sliceArray((signed.size - 64) until signed.size)
-      } else {
-        signed // Malformed, return as-is
-      }
-    }
-    
-    return messages to signatures
-  }
+  ): Pair<List<ByteArray>, List<ByteArray>> =
+    messages to signMessageGroups(session, messages, addresses, timeoutMs).flatten()
 
   private inline fun <reified T> parseResult(rsp: JsonObject): T {
     val err = rsp["error"]?.takeUnless { it is JsonNull }
@@ -283,5 +250,14 @@ open class MwaClient(
     }
     val result = rsp["result"] ?: throw IllegalStateException("Missing result")
     return json.decodeFromJsonElement(result)
+  }
+}
+
+internal fun splitMessageSignatures(message: ByteArray, wire: ByteArray, count: Int): List<ByteArray> {
+  check(count > 0 && wire.size.toLong() == message.size + 64L * count &&
+    message.indices.all { wire[it] == message[it] }) { "Invalid signed message framing" }
+  return List(count) { index ->
+    val offset = message.size + 64 * index
+    wire.copyOfRange(offset, offset + 64)
   }
 }

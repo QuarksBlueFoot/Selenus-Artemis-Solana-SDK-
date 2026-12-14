@@ -10,12 +10,13 @@ data class MwaSignInPayload(
     val statement: String? = null,
     val resources: List<String>? = null,
     val version: String? = null,
-    @SerialName("chain_id") val chainId: String? = null,
+    val chainId: String? = null,
     val nonce: String? = null,
-    @SerialName("issued_at") val issuedAt: String? = null,
-    @SerialName("expiration_time") val expirationTime: String? = null,
-    @SerialName("not_before") val notBefore: String? = null,
-    @SerialName("request_id") val requestId: String? = null
+    val issuedAt: String? = null,
+    val expirationTime: String? = null,
+    val notBefore: String? = null,
+    val requestId: String? = null,
+    val address: String? = null
 )
 
 @Serializable

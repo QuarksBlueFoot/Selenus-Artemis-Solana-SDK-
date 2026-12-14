@@ -97,6 +97,12 @@ data class SignInPayload(
             if (json == null) return null
             fun opt(key: String): String? =
                 if (json.has(key) && !json.isNull(key)) json.getString(key) else null
+            fun field(name: String, alias: String): String? {
+                val value = opt(name)
+                val alternate = opt(alias)
+                require(value == null || alternate == null || value == alternate) { "Conflicting $name" }
+                return value ?: alternate
+            }
             val resources = if (json.has("resources") && !json.isNull("resources")) {
                 val arr = json.getJSONArray("resources")
                 List(arr.length()) { arr.getString(it) }
@@ -107,12 +113,12 @@ data class SignInPayload(
                 statement = opt("statement"),
                 uri = opt("uri"),
                 version = opt("version"),
-                chainId = opt("chainId"),
+                chainId = field("chainId", "chain_id"),
                 nonce = opt("nonce"),
-                issuedAt = opt("issuedAt"),
-                expirationTime = opt("expirationTime"),
-                notBefore = opt("notBefore"),
-                requestId = opt("requestId"),
+                issuedAt = field("issuedAt", "issued_at"),
+                expirationTime = field("expirationTime", "expiration_time"),
+                notBefore = field("notBefore", "not_before"),
+                requestId = field("requestId", "request_id"),
                 resources = resources
             )
         }

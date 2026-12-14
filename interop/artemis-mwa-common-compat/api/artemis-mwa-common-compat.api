@@ -123,28 +123,29 @@
 ## main/kotlin/com/solana/mobilewalletadapter/common/protocol/SignInWithSolana.kt (package com.solana.mobilewalletadapter.common.protocol)
   L20  class SignInWithSolana {
   L23  class Payload(
-  L96  fun prepareMessage(): String = buildMessageString(address ?: "")
-  L102  fun prepareMessage(signerAddress: String): String = buildMessageString(signerAddress)
-  L105  fun toJson(): JSONObject {
-  L106  val json = JSONObject()
-  L123  val sb = StringBuilder()
-  L156  var result = domain?.hashCode() ?: 0
-  L167  const val HEADER_TYPE: String = "sip-99"
-  L174  fun fromMessage(message: String): Payload {
-  L176  val lines = message.split("\n").toMutableList()
-  L177  val domainLine = lines.removeAt(0)
-  L178  val domain = domainLine.substringBefore(" wants you to sign in").ifBlank { null }
-  L179  val address = if (lines.isNotEmpty()) lines.removeAt(0).trim() else null
-  L180  val remaining = lines.joinToString("\n")
-  L181  fun field(prefix: String): String? =
-  L183  val statement = remaining
-  L195  val resourcesBlock = Regex(
-  L199  val resources = resourcesBlock?.split('\n')
-  L223  fun fromJson(json: JSONObject): Payload {
-  L224  fun opt(key: String): String? =
-  L226  val resources = if (json.has("resources") && !json.isNull("resources")) {
-  L227  val arr = json.getJSONArray("resources")
-  L248  fun fromJson(json: String): Payload = fromJson(JSONObject(json))
+  L95  fun prepareMessage(publicKey: ByteArray): String {
+  L100  fun prepareMessage(): String = buildMessageString(address ?: "")
+  L106  fun prepareMessage(signerAddress: String): String = buildMessageString(signerAddress)
+  L109  fun toJson(): JSONObject {
+  L110  val json = JSONObject()
+  L127  val sb = StringBuilder()
+  L160  var result = domain?.hashCode() ?: 0
+  L171  const val HEADER_TYPE: String = "sip-99"
+  L178  fun fromMessage(message: String): Payload {
+  L180  val lines = message.split("\n").toMutableList()
+  L181  val domainLine = lines.removeAt(0)
+  L182  val domain = domainLine.substringBefore(" wants you to sign in").ifBlank { null }
+  L183  val address = if (lines.isNotEmpty()) lines.removeAt(0).trim() else null
+  L184  val remaining = lines.joinToString("\n")
+  L185  fun field(prefix: String): String? =
+  L187  val statement = remaining
+  L199  val resourcesBlock = Regex(
+  L203  val resources = resourcesBlock?.split('\n')
+  L227  fun fromJson(json: JSONObject): Payload {
+  L228  fun opt(key: String): String? =
+  L230  val resources = if (json.has("resources") && !json.isNull("resources")) {
+  L231  val arr = json.getJSONArray("resources")
+  L252  fun fromJson(json: String): Payload = fromJson(JSONObject(json))
 
 ## main/kotlin/com/solana/mobilewalletadapter/common/util/NotifyOnCompleteFuture.kt (package com.solana.mobilewalletadapter.common.util)
   L24  fun interface OnCompleteCallback<T : Future<*>> {
