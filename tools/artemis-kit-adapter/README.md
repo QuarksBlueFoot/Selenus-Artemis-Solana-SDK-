@@ -1512,6 +1512,8 @@ Equivalent Kit requests made through one transport share one publisher: the plan
 
 A Kit stream does not resubscribe by itself after a gap; watchArtemisFinalizedAccount is the one consumer here that does. On React Native a WebSocket can omit `bufferedAmount`. In that case the host charges each outbound write against `maxBufferedBytes` until the platform reports a backlog or the socket is closed. Use a new connection after the budget is exhausted. The pinned Kit tests exercise signature confirmation, reactive stores, one publisher serving 64 leases and pooled connection loss with scripted hosts. The opt-in devnet tests compare slot streams with Kit's default client, check shared slot delivery and retirement across two real WebSockets, wait for a heartbeat reply on an idle subscription, and close a live socket under a finalized clock watch to confirm a fresh snapshot follows.
 
+The [React Native Android check](react-native/) also opens the runtime's own WebSocket on Seeker. Sixteen readers received the same first devnet slot through one registration. The separate local replay verifies 8,192 ordered deliveries to 256 readers.
+
 ### Subscription benchmark against Kit
 
 Pool and session leases share one immutable iterator result per notification. Each reader keeps its own position and can call `await lease.readMany(limit)` to drain up to its queue capacity. With an empty queue this waits for the next value and returns immediately on arrival. A normal close returns an empty array. A gap rejects the read. Use either `next()` or `readMany()` for a pending read on a lease.

@@ -1,0 +1,17 @@
+{
+  "name": "artemis-rn-check",
+  "private": true,
+  "version": "0.0.0",
+  "scripts": {
+    "bundle": "node bundle.cjs"
+  },
+  "dependencies": {
+    "react": "19.2.3",
+    "react-native": "0.86.3"
+  },
+  "devDependencies": {
+    "@react-native/metro-config": "0.86.3",
+    "@react-native/babel-preset": "0.86.3",
+    "metro": "0.84.3"
+  }
+}

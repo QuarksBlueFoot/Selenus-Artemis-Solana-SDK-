@@ -1,0 +1,45 @@
+plugins {
+    id 'com.android.application' version '9.0.0'
+}
+
+android {
+    namespace 'xyz.selenus.artemis.check'
+    compileSdk 36
+    ndkVersion '27.1.12297006'
+    buildFeatures { prefab = true }
+    externalNativeBuild.cmake {
+        path file('src/main/jni/CMakeLists.txt')
+        version '3.22.1'
+    }
+
+    defaultConfig {
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName '1.0'
+        ndk { abiFilters 'arm64-v8a' }
+        externalNativeBuild.cmake {
+            arguments '-DANDROID_STL=c++_shared', '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON',
+                "-DPROJECT_BUILD_DIR=${layout.buildDirectory.get().asFile.absolutePath}",
+                "-DREACT_ANDROID_DIR=${file('node_modules/react-native/ReactAndroid').absolutePath}"
+        }
+    }
+    buildTypes {
+        release { signingConfig signingConfigs.debug }
+    }
+    sourceSets.main.assets.srcDir 'build/bundle'
+    packaging.jniLibs.pickFirsts += ['**/libc++_shared.so']
+}
+
+dependencies {
+    implementation 'com.facebook.react:react-android:0.86.3'
+    implementation 'com.facebook.hermes:hermes-android:250829098.0.17'
+}
+
+def bundle = tasks.register('bundleArtemis', Exec) {
+    inputs.files('index.js', 'bundle.cjs', 'babel.config.js', 'package-lock.json', '../stage.cjs')
+    inputs.files(fileTree('..') { include '*.js' })
+    outputs.file(layout.buildDirectory.file('bundle/index.android.bundle'))
+    commandLine 'node', 'bundle.cjs'
+}
+tasks.named('preBuild').configure { dependsOn bundle }

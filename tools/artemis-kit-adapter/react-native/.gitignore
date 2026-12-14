@@ -1,0 +1,7 @@
+node_modules/
+hs_err_pid*.log
+.cxx/
+.gradle/
+.kotlin/
+local.properties
+build/
