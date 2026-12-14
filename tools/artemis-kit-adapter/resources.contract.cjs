@@ -105,9 +105,12 @@ test("failed and incomplete simulations cannot become a budget", async () => {
     await assert.rejects(partial.estimate(message(1)), reason("missing-size"));
     await assert.rejects(fixture({ err: null }).estimate(message(0)), reason("missing-units"));
     for (const value of [{}, null, { ...result, unitsConsumed: "12" }, { ...result, unitsConsumed: -1n },
-        { ...result, unitsConsumed: 0.5 }, { ...result, loadedAccountsDataSize: -1 }, { ...result, loadedAccountsDataSize: Infinity }]) {
+        { ...result, unitsConsumed: 0.5 }, { ...result, loadedAccountsDataSize: -1 }, { ...result, loadedAccountsDataSize: 0.5 },
+        { ...result, loadedAccountsDataSize: 0x100000000 }, { ...result, loadedAccountsDataSize: Infinity }]) {
         await assert.rejects(fixture(value).estimate(message(0)), reason("invalid-response"));
     }
+    const oversized = fixture({ ...result, loadedAccountsDataSize: 67108865 });
+    await assert.rejects(oversized.estimate.prepare(message(1)), reason("out-of-range"));
     const large = fixture({ err: null, unitsConsumed: 2n ** 62n });
     assert.deepEqual(await large.estimate(message(0)), { computeUnitLimit: 0xffffffff });
     await assert.rejects(large.estimate.prepare(message(0)), reason("out-of-range"));
