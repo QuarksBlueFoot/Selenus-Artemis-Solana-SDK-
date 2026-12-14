@@ -265,6 +265,7 @@ test("each type node becomes the layout schema that writes the same bytes", () =
 test("values, discriminators, sizes and remaining accounts are carried over as written", () => {
     const value = (node, type = num("u8")) => artemisProgramDefinitionFromCodama(root({ instructions: [instruction("x", { arguments: [argument("value", type, { defaultValue: node })] })] })).instructions.x.args[0].default;
     const bytesAs = (encoding, data) => ({ kind: "bytesValueNode", encoding, data });
+    assert.throws(() => value(bytesAs("utf8", "\ud800")), /surrogate/);
     assert.deepStrictEqual([
         value(numberValue(4)), value({ kind: "stringValueNode", string: "x" }), value({ kind: "booleanValueNode", boolean: true }), value({ kind: "noneValueNode" }),
         value({ kind: "someValueNode", value: numberValue(4) }), value({ kind: "enumValueNode", enum: link("mode"), variant: "on" }),

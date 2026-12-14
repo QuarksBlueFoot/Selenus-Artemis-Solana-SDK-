@@ -3,6 +3,23 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { compileArtemisLayout: compile } = require("./binary-core.js");
 
+test("hidden field names never read a property of the input", () => {
+    const value = { n: 2, body: Uint8Array.of(5, 6),
+        get tag() { throw new Error("read a constant"); },
+        get gap() { throw new Error("read padding"); } };
+    for (const extent of [{ length: 2 }, { countFrom: "n", maxLength: 8 }, { maxLength: 8, remainder: true }]) {
+        const layout = compile({ kind: "struct", fields: [
+            ["n", "u8"], ["tag", { kind: "constant", bytes: Uint8Array.of(7) }],
+            ["gap", { kind: "padding", length: 1 }], ["body", { kind: "bytes", ...extent }]
+        ] });
+        const expected = Uint8Array.of(2, 7, 0, 5, 6);
+        assert.deepEqual(layout.encode(value), expected);
+        const out = new Uint8Array(7).fill(9);
+        assert.equal(layout.write(value, out, 1), 6);
+        assert.deepEqual(out, Uint8Array.of(9, ...expected, 9));
+    }
+});
+
 // An independent encoder built from plain arrays and BigInt arithmetic. It
 // uses no DataView and none of the engine's helpers, and it states what each
 // form puts on the wire.

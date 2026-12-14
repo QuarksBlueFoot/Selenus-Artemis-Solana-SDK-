@@ -96,6 +96,10 @@ test('a response without a stream is read as the platform\'s text, within the by
     // The budget is in bytes, and the text is measured in bytes: two, three and four byte characters at the edge.
     const limited = text => createArtemisFetchRpcHost(endpoint, { maxResponseBytes: 8, fetch: async () => plain(text) }).request('{}');
     const first = code => String.fromCharCode(code);
+    for (const half of [first(0xd800), first(0xdfff)]) {
+        assert.equal(await limited(half + '12345'), half + '12345');
+        await assert.rejects(limited(half + '123456'), /exceeds byte bound/);
+    }
     for (const text of ['', '12345678', 'λλλλ', '€€ab', '😀😀', 'aλ€', '\x7f'.repeat(8), first(0x80).repeat(4), first(0x7ff).repeat(4), first(0x800) + first(0xffff) + 'ab']) {
         assert.equal(await limited(text), text);
     }

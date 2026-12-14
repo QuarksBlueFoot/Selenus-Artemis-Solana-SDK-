@@ -613,19 +613,18 @@ function compileArtemisLayout(schema, options = {}) {
             // Constants and padding have no entry in a record: nothing is
             // read from the caller for them and nothing is returned.
             const given=(v,f)=>f.hidden?undefined:fieldValue(v,f.key);
-            // A write follows a size that found each field an own data property, so it reads them plainly.
-            // A constant or padding ignores what it is handed.
+            // Only visible fields were checked by size. Hidden names may even be getters.
             // Keep ordinary structs on a dependency-free traversal. Only layouts
             // with an actual count link pay the extra record lookup.
             if(!fields.some(f=>f.countFrom!==undefined))return {...metadata,
                 size(v,b){if(!v||typeof v!=="object"||Array.isArray(v))fail("Expected struct record");charge(b,fields.length);let n=0;for(const f of fields)n=sum(n,f.item.size(given(v,f),b),maxBytes);return n;},
-                write(v,c){for(const f of fields)f.item.write(v[f.key],c);},
+                write(v,c){for(const f of fields)f.item.write(f.hidden?undefined:v[f.key],c);},
                 put(v,c){if(!v||typeof v!=="object"||Array.isArray(v))fail("Expected struct record");charge(c,fields.length);for(const f of fields)f.item.put(given(v,f),c);},
                 read(c){charge(c,fields.length);const out={};for(const f of fields){const value=f.item.read(c);if(!f.hidden)put(out,f.key,value);}return out;} };
             const countFor=(v,f)=>f.countFrom===undefined?undefined:fieldValue(v,f.countFrom);
             return {...metadata,
                 size(v,b){if(!v||typeof v!=="object"||Array.isArray(v))fail("Expected struct record");charge(b,fields.length);let n=0;for(const f of fields)n=sum(n,f.item.size(given(v,f),b,countFor(v,f)),maxBytes);return n;},
-                write(v,c){for(const f of fields)f.item.write(v[f.key],c,f.countFrom===undefined?undefined:v[f.countFrom]);},
+                write(v,c){for(const f of fields)f.item.write(f.hidden?undefined:v[f.key],c,f.countFrom===undefined?undefined:v[f.countFrom]);},
                 read(c){charge(c,fields.length);const out={};for(const f of fields){const value=f.item.read(c,countFor(out,f));if(!f.hidden)put(out,f.key,value);}return out;} };
         }
         fail("Unknown binary schema kind");

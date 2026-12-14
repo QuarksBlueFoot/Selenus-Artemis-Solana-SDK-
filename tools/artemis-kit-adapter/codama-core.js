@@ -110,7 +110,7 @@ function reader(root, options) {
                 if (node.encoding === "base16") return hex.encode(node.data);
                 if (node.encoding === "base58") return base58.encode(node.data);
                 if (node.encoding === "base64") return base64.encode(node.data);
-                if (node.encoding === "utf8") return new TextEncoder().encode(node.data);
+                if (node.encoding === "utf8") return createArtemisTextCodec("utf8").encode(node.data);
                 return refuse(path, "Bytes encoded as " + String(node.encoding) + " are not supported");
             case "constantValueNode": return constantOf(node, 4096, path);
             case "arrayValueNode": case "tupleValueNode": return list(node.items).map((item, i) => valueOf(item, path + "[" + i + "]"));

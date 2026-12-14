@@ -111,8 +111,15 @@ function exceedsBytes(text, limit) {
     let size = text.length;
     for (let i = 0; i < text.length && size <= limit; i++) {
         const c = text.charCodeAt(i);
-        // A surrogate pair is four bytes over two units, so each half counts as two.
-        if (c > 0x7f) size += c > 0x7ff && (c < 0xd800 || c > 0xdfff) ? 2 : 1;
+        if (c <= 0x7f) continue;
+        if (c <= 0x7ff) { size++; continue; }
+        // A pair takes four bytes for two code units. A lone surrogate
+        // becomes a three-byte replacement character on UTF-8 encoding.
+        size += 2;
+        if (c >= 0xd800 && c <= 0xdbff) {
+            const next = text.charCodeAt(i + 1);
+            if (next >= 0xdc00 && next <= 0xdfff) i++;
+        }
     }
     return size > limit;
 }
