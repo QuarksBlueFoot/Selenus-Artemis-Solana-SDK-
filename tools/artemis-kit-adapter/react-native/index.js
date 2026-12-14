@@ -34,6 +34,21 @@ function flags() {
     return (performance.now() - start).toFixed(1);
 }
 
+function taggedOptions() {
+    const state = { kind: "tsEnum", members: { 5: "Queued", 12: "Final", Queued: 5, Final: 12 },
+        useValuesAsDiscriminators: true };
+    const codec = compileArtemisLayout({ kind: "option", representation: "kit", item: state });
+    const pending = codec.decode(Uint8Array.of(1, 5));
+    check(pending.__option === "Some" && pending.value === 5, "Missing enum member");
+    const absent = codec.decode(Uint8Array.of(0));
+    check(absent.__option === "None", "Missing absent option");
+    const final = codec.encode({ __option: "Some", value: 12 });
+    check(final.length === 2 && final[0] === 1 && final[1] === 12, "Wrong enum bytes");
+    let code;
+    try { codec.decode(Uint8Array.of(1, 2)); } catch (error) { code = error.context?.__code; }
+    check(code === 8078008, "Unexpected enum error");
+}
+
 async function fanout() {
     let receiver, requestId, registrations = 0;
     const session = createArtemisSubscriptionSession({
@@ -46,16 +61,22 @@ async function fanout() {
         check(registrations === 1, "Repeated subscription");
         receiver.message(JSON.stringify({ jsonrpc: "2.0", id: requestId, result: 1 }));
         await Promise.all(readers.map(reader => reader.ready()));
-        for (let slot = 1; slot <= 32; slot++) {
-            receiver.message(JSON.stringify({ jsonrpc: "2.0", method: "slotNotification",
-                params: { subscription: 1, result: { slot } } }));
+        let deliveries = 0;
+        for (let start = 1; start <= 1024; start += 32) {
+            for (let slot = start; slot < start + 32; slot++) {
+                receiver.message(JSON.stringify({ jsonrpc: "2.0", method: "slotNotification",
+                    params: { subscription: 1, result: { slot } } }));
+            }
+            const batches = await Promise.all(readers.map(reader => reader.readMany()));
+            for (const batch of batches) {
+                check(batch.length === 32 && batch.every((value, i) => value.slot === BigInt(start + i)), "Missed notification");
+                deliveries += batch.length;
+            }
+            check(session.stats().bufferedChars === 0, "Queue accounting");
+            await new Promise(resolve => setImmediate(resolve));
         }
-        const batches = await Promise.all(readers.map(reader => reader.readMany()));
-        for (const batch of batches) {
-            check(batch.length === 32 && batch.every((value, i) => value.slot === BigInt(i + 1)), "Missed notification");
-        }
-        check(session.stats().bufferedChars === 0, "Queue accounting");
-        return batches.length * 32;
+        check(registrations === 1 && deliveries === 262144, "Unexpected fanout");
+        return deliveries;
     } finally {
         session.close();
     }
@@ -80,6 +101,8 @@ async function run(signal, progress) {
     check(global.HermesInternal, "Hermes is required");
     const elapsed = flags();
     progress("Binary records", "1,000 in " + elapsed + " ms");
+    taggedOptions();
+    progress("Enums and options", "Passed");
     const deliveries = await fanout();
     progress("Local deliveries", deliveries.toLocaleString() + " / 256 readers");
     const rpc = createArtemisRpc("https://api.devnet.solana.com");
@@ -114,18 +137,19 @@ function App() {
         let active = true;
         const timeout = setTimeout(() => controller.abort(), 45000);
         const progress = (name, value) => {
-            if (active) setRows(previous => ({ ...previous, [name]: value }));
+            if (active) {
+                global.nativeLoggingHook?.("ArtemisCheck " + name + " " + value, 2);
+                setRows(previous => ({ ...previous, [name]: value }));
+            }
         };
         setRows({});
         update("Running");
-        const frame = requestAnimationFrame(() => {
-            run(controller.signal, progress).then(() => {
-                if (active) update("Passed");
-            }, e => {
-                if (active) update("Failed · " + String(e.message || e).slice(0, 140));
-            }).finally(() => clearTimeout(timeout));
-        });
-        return () => { active = false; cancelAnimationFrame(frame); clearTimeout(timeout); controller.abort(); };
+        run(controller.signal, progress).then(() => {
+            if (active) update("Passed");
+        }, e => {
+            if (active) update("Failed · " + String(e.message || e).slice(0, 140));
+        }).finally(() => clearTimeout(timeout));
+        return () => { active = false; clearTimeout(timeout); controller.abort(); };
     }, [attempt]);
     React.useEffect(() => {
         if (state !== "Running") global.nativeLoggingHook?.("ArtemisCheck " + state + " " + JSON.stringify(rows), 2);
