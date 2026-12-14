@@ -95,6 +95,27 @@ class LocalSessionTest {
         }
     }
 
+    @Test fun walletHangupReleasesIdleClient() = runBlocking<Unit> {
+        val link = LocalAssociationScenario(8000)
+        link.start()
+        val uri = AssociationUri.Local(link.associationPublicKey, link.getPort(), listOf(AssociationUri.ProtocolVersion.V1))
+        val wallet = LocalScenario(uri, MobileWalletAdapterConfig(), grants)
+        try {
+            val listening = async(Dispatchers.IO) { wallet.start(Approvals()) }
+            val client = link.startAsync().result()
+            listening.await()
+            client.getCapabilities().result()
+            wallet.close()
+            withTimeout(5000) {
+                while (link.getPort() != 0) delay(10)
+            }
+            assertThrows(MobileWalletAdapterClient.SessionNotReadyException::class.java) { client.getCapabilities() }
+        } finally {
+            link.close()
+            wallet.close()
+        }
+    }
+
     @Test fun repeatedDisconnectsBetweenMessagesAreClean() = runBlocking<Unit> {
         repeat(24) {
             session { client, _ -> client.getCapabilities().result() }

@@ -147,6 +147,9 @@ class MwaSession internal constructor(
 
   override fun close() = terminate(CancellationException("MWA session closed"))
 
+  /** Wait for both transport loops to finish without taking ownership of the session. */
+  suspend fun awaitClosed() = scope.coroutineContext[Job]!!.join()
+
   private fun terminate(cause: Throwable) {
     val responses = synchronized(stateLock) {
       if (closed) return

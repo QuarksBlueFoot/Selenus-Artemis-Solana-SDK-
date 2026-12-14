@@ -94,16 +94,16 @@
   L213  val port = transport.port
   L214  val attempt = Connection()
   L223  val session = MwaSession.connectLocal(port, associationKeyPair, timeoutMs = clientTimeoutMs.toLong())
-  L249  fun closeAsync(): NotifyOnCompleteFuture<Void?> =
-  L252  fun createAssociationUri(endpointPrefix: Uri?): Uri {
-  L258  class ConnectionFailedException : Exception {
-  L265  const val CONNECT_MAX_ATTEMPTS: Int = 34
-  L273  val CONNECT_BACKOFF_SCHEDULE_MS: IntArray = intArrayOf(
-  L278  const val CONNECT_TIMEOUT_MS: Int = 200
-  L289  object LocalAssociationIntentCreator {
-  L292  fun createAssociationIntent(
-  L306  fun isWalletEndpointAvailable(pm: PackageManager): Boolean {
-  L307  val probe = Intent(
+  L253  fun closeAsync(): NotifyOnCompleteFuture<Void?> =
+  L256  fun createAssociationUri(endpointPrefix: Uri?): Uri {
+  L262  class ConnectionFailedException : Exception {
+  L269  const val CONNECT_MAX_ATTEMPTS: Int = 34
+  L277  val CONNECT_BACKOFF_SCHEDULE_MS: IntArray = intArrayOf(
+  L282  const val CONNECT_TIMEOUT_MS: Int = 200
+  L293  object LocalAssociationIntentCreator {
+  L296  fun createAssociationIntent(
+  L310  fun isWalletEndpointAvailable(pm: PackageManager): Boolean {
+  L311  val probe = Intent(
 
 ## main/kotlin/com/solana/mobilewalletadapter/clientlib/scenario/SecureTransport.kt (package com.solana.mobilewalletadapter.clientlib.scenario)
   L6  interface SecureTransport {
@@ -258,15 +258,20 @@
   L81  val first = link.startAsync()
   L82  val client = link.startAsync().result()
   L85  val value = block(client, approvals)
-  L105  val token = session { client, _ ->
-  L106  val grant = client.authorize(null, null, "Terminal", "solana:devnet", null).result()
-  L108  val result = client.signMessagesDetached(messages, keys).result()
-  L122  val refreshed = client.reauthorize(null, null, "Terminal", token).result()
-  L131  val token = client.authorize(null, null, "Terminal", "solana:devnet", null).result().authToken
-  L132  val pending = CompletableDeferred<SignMessagesRequest>()
-  L134  val response = client.signMessagesDetached(messages, keys)
-  L135  val request = withTimeout(5000) { pending.await() }
-  L146  val pending = CompletableDeferred<SignMessagesRequest>()
-  L147  val response = session { client, callbacks ->
-  L150  val response = client.signMessagesDetached(messages, keys)
-  L154  val request = pending.await()
+  L99  val link = LocalAssociationScenario(8000)
+  L101  val uri = AssociationUri.Local(link.associationPublicKey, link.getPort(), listOf(AssociationUri.ProtocolVersion.V1))
+  L102  val wallet = LocalScenario(uri, MobileWalletAdapterConfig(), grants)
+  L104  val listening = async(Dispatchers.IO) { wallet.start(Approvals()) }
+  L105  val client = link.startAsync().result()
+  L126  val token = session { client, _ ->
+  L127  val grant = client.authorize(null, null, "Terminal", "solana:devnet", null).result()
+  L129  val result = client.signMessagesDetached(messages, keys).result()
+  L143  val refreshed = client.reauthorize(null, null, "Terminal", token).result()
+  L152  val token = client.authorize(null, null, "Terminal", "solana:devnet", null).result().authToken
+  L153  val pending = CompletableDeferred<SignMessagesRequest>()
+  L155  val response = client.signMessagesDetached(messages, keys)
+  L156  val request = withTimeout(5000) { pending.await() }
+  L167  val pending = CompletableDeferred<SignMessagesRequest>()
+  L168  val response = session { client, callbacks ->
+  L171  val response = client.signMessagesDetached(messages, keys)
+  L175  val request = pending.await()

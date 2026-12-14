@@ -232,6 +232,10 @@ open class LocalAssociationScenario
                     )
                 }
                 attempt.ready.complete(mMobileWalletAdapterClient)
+                session.awaitClosed()
+                synchronized(this@LocalAssociationScenario) {
+                    if (connection === attempt) close()
+                }
             } catch (failure: Throwable) {
                 synchronized(this@LocalAssociationScenario) {
                     if (connection === attempt) {
