@@ -1988,3 +1988,307 @@ test('devnet writes a Token-2022 mint and its associated account with extensions
     }
     t.diagnostic('simulated Token-2022 mint and token account: ' + mintBytes.length + ' and ' + tokenBytes.length + ' bytes');
 });
+
+import * as artemisPlans from '@selenus/artemis-kit-adapter/plans';
+import { createArtemisKitTransactionMeter } from '@selenus/artemis-kit-adapter/transaction';
+
+// Seeded, so a failure names a round that can be run again.
+function planRandom(seed) {
+    let state = seed;
+    return n => { state = (state + 0x6D2B79F5) | 0; let t = Math.imul(state ^ (state >>> 15), 1 | state); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) % n; };
+}
+const planAddress = n => encodeArtemisAddress(Uint8Array.from({ length: 32 }, (_, i) => i === 0 ? n & 255 : i === 1 ? (n >> 8) & 255 : (n * 131 + i * 17) & 255));
+const planPool = Array.from({ length: 160 }, (_, i) => planAddress(i + 1));
+const planPrograms = Array.from({ length: 6 }, (_, i) => planAddress(1000 + i));
+const planPayer = planAddress(5000);
+function planInstruction(rnd, span) {
+    const count = rnd(10) === 0 ? rnd(30) : rnd(5), accounts = [];
+    for (let j = 0; j < count; j++) accounts.push({ address: planPool[rnd(span)], role: rnd(15) === 0 ? 2 + rnd(2) : rnd(2) });
+    return { programAddress: planPrograms[rnd(planPrograms.length)], accounts, data: new Uint8Array(rnd(12) === 0 ? rnd(500) : rnd(48)).fill(rnd(256)) };
+}
+// One tree, described once and built with each side's own constructors.
+function planTree(rnd, depth, span) {
+    const pick = rnd(depth <= 0 ? 12 : 20);
+    if (pick < 10) return { t: 'single', instruction: planInstruction(rnd, span) };
+    if (pick < 12) {
+        const kind = rnd(3), base = planInstruction(rnd, span);
+        if (kind === 0) return { t: 'instructions', instructions: Array.from({ length: 1 + rnd(24) }, () => planInstruction(rnd, span)) };
+        if (kind === 1) return { t: 'linear', totalLength: 1 + rnd(4000), getInstruction: (offset, length) => ({ ...base, data: new Uint8Array(base.data.length + length).fill(offset & 255) }) };
+        return { t: 'realloc', totalSize: 1 + rnd(50000), getInstruction: size => ({ ...base, data: Uint8Array.of(size & 255, size >> 8, 7) }) };
+    }
+    const plans = Array.from({ length: rnd(8) === 0 ? 0 : 1 + rnd(7) }, () => planTree(rnd, depth - 1, span));
+    return { t: pick < 15 ? 'sequential' : pick < 17 ? 'atomic' : 'parallel', plans };
+}
+let kitPackerPassedAccountLimit = false;
+function watchKitPacker(plan) {
+    return Object.freeze({ ...plan, getMessagePacker: () => {
+        const packer = plan.getMessagePacker();
+        return Object.freeze({ done: packer.done, packMessageToCapacity: (message, config) => {
+            try { return packer.packMessageToCapacity(message, config); } catch (error) {
+                if (isSolanaError(error, kitNs.SOLANA_ERROR__TRANSACTION__TOO_MANY_ACCOUNT_ADDRESSES) ||
+                    isSolanaError(error, kitNs.SOLANA_ERROR__TRANSACTION__TOO_MANY_SIGNER_ADDRESSES)) kitPackerPassedAccountLimit = true;
+                throw error;
+            }
+        } });
+    } });
+}
+function buildKitPlan(node) {
+    switch (node.t) {
+        case 'single': return kitNs.singleInstructionPlan(node.instruction);
+        case 'instructions': return watchKitPacker(kitNs.getMessagePackerInstructionPlanFromInstructions(node.instructions));
+        case 'linear': return watchKitPacker(kitNs.getLinearMessagePackerInstructionPlan(node));
+        case 'realloc': return watchKitPacker(kitNs.getReallocMessagePackerInstructionPlan(node));
+        case 'sequential': return kitNs.sequentialInstructionPlan(node.plans.map(buildKitPlan));
+        case 'atomic': return kitNs.nonDivisibleSequentialInstructionPlan(node.plans.map(buildKitPlan));
+        default: return kitNs.parallelInstructionPlan(node.plans.map(buildKitPlan));
+    }
+}
+// `kitPackers` keeps Kit's packers inside a tree that is otherwise built here.
+function buildArtemisPlan(node, kitPackers) {
+    switch (node.t) {
+        case 'single': return node.instruction;
+        case 'instructions': return kitPackers ? kitNs.getMessagePackerInstructionPlanFromInstructions(node.instructions) : artemisPlans.artemisInstructionsPackerPlan(node.instructions);
+        case 'linear': return kitPackers ? kitNs.getLinearMessagePackerInstructionPlan(node) : artemisPlans.artemisLinearPackerPlan(node);
+        case 'realloc': return kitPackers ? kitNs.getReallocMessagePackerInstructionPlan(node) : artemisPlans.artemisReallocPackerPlan(node);
+        case 'sequential': return artemisPlans.artemisSequentialPlan(node.plans.map(child => buildArtemisPlan(child, kitPackers)));
+        case 'atomic': return artemisPlans.artemisAtomicPlan(node.plans.map(child => buildArtemisPlan(child, kitPackers)));
+        default: return artemisPlans.artemisParallelPlan(node.plans.map(child => buildArtemisPlan(child, kitPackers)));
+    }
+}
+const withinKitLimit = plan => kitNs.flattenTransactionPlan(plan).every(single =>
+    kitNs.getTransactionMessageSize(single.message) <= kitNs.getTransactionMessageSizeLimit(single.message));
+
+test("the running size of a growing message is the size Kit compiles it to", () => {
+    const rnd = planRandom(41);
+    let compared = 0;
+    for (let round = 0; round < 150; round++) {
+        const version = ['legacy', 0, 1][rnd(3)], span = [6, 30, 160][rnd(3)];
+        let message = kitNs.setTransactionMessageFeePayer(planPayer, kitNs.createTransactionMessage({ version }));
+        const meter = createArtemisKitTransactionMeter(message);
+        for (let step = 0; step < 25; step++) {
+            const instruction = planInstruction(rnd, span);
+            if (version === 0 && rnd(3) === 0) {
+                instruction.accounts = instruction.accounts.map(meta => meta.role < 2 && rnd(2) ? { ...meta, lookupTableAddress: planPrograms[4 + rnd(2)], addressIndex: rnd(256) } : meta);
+            }
+            const next = kitNs.appendTransactionMessageInstruction(instruction, message);
+            let size;
+            try { size = kitNs.getTransactionMessageSize(next); } catch (error) {
+                // What Kit cannot compile, the meter leaves out or refuses as well.
+                let kept = true;
+                try { kept = meter.append(instruction); } catch { kept = false; }
+                assert.equal(kept, false, error.message);
+                continue;
+            }
+            const limit = kitNs.getTransactionMessageSizeLimit(next);
+            assert.equal(meter.append(instruction, limit), size <= limit);
+            if (size > limit) continue;
+            assert.equal(meter.transactionBytes, size);
+            message = next;
+            compared++;
+        }
+    }
+    assert.ok(compared > 1000, 'compared ' + compared);
+});
+
+test("transaction plans equal those of Kit's planner, tree for tree", async t => {
+    const rnd = planRandom(7);
+    const counts = { same: 0, refused: 0, withoutPromise: 0, kitFailedAtAccountLimit: 0, kitSkippedAtAccountLimit: 0, transactions: 0 };
+    const marker = { programAddress: planPrograms[0], accounts: [], data: Uint8Array.of(0) };
+    for (let round = 0; round < 450; round++) {
+        const version = ['legacy', 0, 1][rnd(3)], span = [6, 20, 60, 160][rnd(4)];
+        const lead = rnd(3) === 0 ? [planInstruction(rnd, span)] : [];
+        const create = () => {
+            const message = kitNs.setTransactionMessageFeePayer(planPayer, kitNs.createTransactionMessage({ version }));
+            return lead.length ? kitNs.appendTransactionMessageInstructions(lead, message) : message;
+        };
+        const hookKind = rnd(6), later = rnd(4) === 0, max = rnd(4) === 0 ? 1 + rnd(64) : undefined, kitPackers = rnd(2) === 0;
+        const config = { createTransactionMessage: later ? async () => create() : create, maxInstructionsPerTransaction: max };
+        // An update hook that rewrites the message: its first instruction records how many others there are.
+        if (hookKind === 0) config.onTransactionMessageUpdated = message => message;
+        if (hookKind === 1) config.onTransactionMessageUpdated = message => Object.freeze({ ...message, instructions: Object.freeze([
+            { ...marker, data: new Uint8Array(1 + message.instructions.length % 5) },
+            ...message.instructions.filter(each => each.programAddress !== marker.programAddress || each.accounts.length || each.data.length > 6)]) });
+        const tree = planTree(rnd, 1 + rnd(2), span);
+        kitPackerPassedAccountLimit = false;
+        let expected, expectedError, actual, actualError;
+        try { expected = await kitNs.createTransactionPlanner(config)(buildKitPlan(tree)); } catch (error) { expectedError = error; }
+        try { actual = await artemisPlans.createArtemisTransactionPlanner(config)(buildArtemisPlan(tree, kitPackers)); } catch (error) { actualError = error; }
+        const where = 'round ' + round;
+        if (actualError) {
+            assert.ok(expectedError, where + ': refused here and planned by Kit: ' + actualError.message);
+            counts.refused++;
+            continue;
+        }
+        assert.ok(withinKitLimit(actual), where);
+        if (kitPackerPassedAccountLimit && !kitPackers) {
+            // Kit's instruction packer throws when a message passes 64 accounts or 12 signers part way
+            // through its list. The planner then fails, or abandons a transaction that had room.
+            assert.equal(version, 1, where);
+            if (expectedError) counts.kitFailedAtAccountLimit++;
+            else {
+                assert.ok(kitNs.flattenTransactionPlan(actual).length <= kitNs.flattenTransactionPlan(expected).length, where);
+                counts.kitSkippedAtAccountLimit++;
+            }
+            continue;
+        }
+        assert.equal(expectedError, undefined, where + ': planned here and refused by Kit');
+        assert.deepStrictEqual(actual, expected, where);
+        counts.same++;
+        counts.transactions += kitNs.flattenTransactionPlan(actual).length;
+        if (!later) {
+            assert.deepStrictEqual(artemisPlans.planArtemisTransactions(buildArtemisPlan(tree, kitPackers), config), expected, where);
+            counts.withoutPromise++;
+        }
+    }
+    assert.ok(counts.same > 300 && counts.refused > 5 && counts.transactions > 500, JSON.stringify(counts));
+    t.diagnostic(JSON.stringify(counts));
+});
+
+test("Kit's instruction packer fails a version 1 plan at the account limit, which is planned here", async () => {
+    // Thirty instructions of five accounts each: 64 accounts are reached long before 4,096 bytes.
+    const instructions = Array.from({ length: 30 }, (_, i) => ({ programAddress: planPrograms[0],
+        accounts: Array.from({ length: 5 }, (_, j) => ({ address: planPool[i * 5 + j], role: 1 })), data: Uint8Array.of(i) }));
+    const config = { createTransactionMessage: () => kitNs.setTransactionMessageFeePayer(planPayer, kitNs.createTransactionMessage({ version: 1 })),
+        maxInstructionsPerTransaction: 64 };
+    await assert.rejects(kitNs.createTransactionPlanner(config)(kitNs.getMessagePackerInstructionPlanFromInstructions(instructions)),
+        error => isSolanaError(error, kitNs.SOLANA_ERROR__TRANSACTION__TOO_MANY_ACCOUNT_ADDRESSES));
+    const plan = await artemisPlans.createArtemisTransactionPlanner(config)(artemisPlans.artemisInstructionsPackerPlan(instructions));
+    const messages = kitNs.flattenTransactionPlan(plan).map(single => single.message);
+    assert.deepStrictEqual(messages.map(message => message.instructions.length), [12, 12, 6]);
+    assert.deepStrictEqual(messages.flatMap(message => message.instructions), instructions);
+    assert.ok(withinKitLimit(plan));
+    // As single instructions Kit plans them, and to the same transactions.
+    assert.deepStrictEqual(await kitNs.createTransactionPlanner(config)(kitNs.sequentialInstructionPlan(instructions)), plan);
+});
+
+test('each side reads and runs the plans and results of the other', async () => {
+    const rnd = planRandom(3);
+    const instructions = Array.from({ length: 40 }, () => planInstruction(rnd, 160));
+    const create = () => kitNs.setTransactionMessageFeePayer(planPayer, kitNs.createTransactionMessage({ version: 0 }));
+    const shaped = api => api.sequential([instructions[0], api.parallel(instructions.slice(1, 30)), api.atomic(instructions.slice(30, 33)), ...instructions.slice(33)]);
+    const ours = shaped({ sequential: artemisPlans.artemisSequentialPlan, parallel: artemisPlans.artemisParallelPlan, atomic: artemisPlans.artemisAtomicPlan });
+    const theirs = shaped({ sequential: kitNs.sequentialInstructionPlan, parallel: kitNs.parallelInstructionPlan, atomic: kitNs.nonDivisibleSequentialInstructionPlan });
+    // The plan objects are the same objects, whoever builds them.
+    assert.deepStrictEqual(ours, theirs);
+    assert.deepStrictEqual(artemisPlans.artemisInstructionPlan([instructions[0], [instructions[1], instructions[2]]]),
+        kitNs.parseInstructionPlanInput([instructions[0], [instructions[1], instructions[2]]]));
+    assert.deepStrictEqual(artemisPlans.flattenArtemisPlan(ours), kitNs.flattenInstructionPlan(theirs));
+    const kitPlanner = kitNs.createTransactionPlanner({ createTransactionMessage: create });
+    const planner = artemisPlans.createArtemisTransactionPlanner({ createTransactionMessage: create });
+    const plan = await planner(theirs);
+    assert.deepStrictEqual(plan, await kitPlanner(ours));
+    assert.ok(kitNs.isTransactionPlan(plan) && kitNs.flattenTransactionPlan(plan).length > 3);
+    assert.deepStrictEqual(artemisPlans.flattenArtemisPlan(plan), kitNs.flattenTransactionPlan(plan));
+
+    // Executed: same order, same results, and the same outcome when one fails.
+    const divisible = await planner(artemisPlans.artemisSequentialPlan([instructions[0], artemisPlans.artemisParallelPlan(instructions.slice(1, 30)), ...instructions.slice(33)]));
+    const names = new Map(kitNs.flattenTransactionPlan(divisible).map((single, i) => [single.message, 't' + i]));
+    const runner = (log, failing) => async (context, message) => {
+        log.push('start ' + names.get(message));
+        context.signature = 'sig-' + names.get(message);
+        await new Promise(resolve => setTimeout(resolve, 1));
+        if (names.get(message) === failing) throw new Error(failing + ' failed');
+        log.push('end ' + names.get(message));
+        return { signature: context.signature, slot: 9n };
+    };
+    for (const failing of [undefined, 't0', 't2', 't' + (names.size - 1)]) {
+        const kitLog = [], log = [];
+        let kitResult, result, kitError, error;
+        try { kitResult = await kitNs.createTransactionPlanExecutor({ executeTransactionMessage: runner(kitLog, failing) })(divisible); } catch (thrown) { kitError = thrown; }
+        try { result = await artemisPlans.createArtemisTransactionPlanExecutor({ executeTransactionMessage: runner(log, failing) })(divisible); } catch (thrown) { error = thrown; }
+        assert.deepStrictEqual(log, kitLog);
+        if (failing === undefined) {
+            assert.deepStrictEqual(result, kitResult);
+            assert.ok(kitNs.isSuccessfulTransactionPlanResult(result));
+            assert.equal(artemisPlans.remainingArtemisTransactionPlan(kitResult), null);
+        } else {
+            assert.ok(isSolanaError(kitError, kitNs.SOLANA_ERROR__INSTRUCTION_PLANS__FAILED_TO_EXECUTE_TRANSACTION_PLAN));
+            assert.equal(error.reason, 'failed');
+            assert.deepStrictEqual(error.result, kitError.context.transactionPlanResult);
+            assert.equal(error.cause.message, kitError.cause.message);
+            assert.deepStrictEqual(artemisPlans.summarizeArtemisPlanResult(error.result), kitNs.summarizeTransactionPlanResult(error.result));
+            assert.equal(kitNs.getFirstFailedSingleTransactionPlanResult(error.result).error.message, failing + ' failed');
+            // What is left is a plan Kit runs to the end.
+            const rest = artemisPlans.remainingArtemisTransactionPlan(kitError.context.transactionPlanResult);
+            assert.ok(kitNs.isTransactionPlan(rest));
+            const finished = await kitNs.createTransactionPlanExecutor({ executeTransactionMessage: runner([], undefined) })(rest);
+            assert.equal(kitNs.flattenTransactionPlanResult(finished).length,
+                kitNs.summarizeTransactionPlanResult(error.result).failedTransactions.length + kitNs.summarizeTransactionPlanResult(error.result).canceledTransactions.length);
+        }
+    }
+    // A group that must land together: Kit's executor refuses the plan, and here it goes to the function given for it.
+    const atomic = await planner(artemisPlans.artemisAtomicPlan(instructions.filter(each => each.accounts.length > 20).slice(0, 3)));
+    assert.ok(kitNs.isNonDivisibleSequentialTransactionPlan(atomic), 'the group spans transactions');
+    await assert.rejects(kitNs.createTransactionPlanExecutor({ executeTransactionMessage: async () => ({}) })(atomic),
+        thrown => isSolanaError(thrown, kitNs.SOLANA_ERROR__INSTRUCTION_PLANS__NON_DIVISIBLE_TRANSACTION_PLANS_NOT_SUPPORTED));
+    await assert.rejects(artemisPlans.createArtemisTransactionPlanExecutor({ executeTransactionMessage: async () => ({}) })(atomic),
+        thrown => thrown.reason === 'atomic-unsupported');
+    const landed = await artemisPlans.createArtemisTransactionPlanExecutor({ executeTransactionMessage: async () => ({}),
+        executeTransactionMessagesAtomically: async (contexts, messages) => messages.map((_, i) => ({ bundle: 'b', position: i })) })(atomic);
+    assert.ok(kitNs.isNonDivisibleSequentialTransactionPlanResult(landed) && kitNs.isSuccessfulTransactionPlanResult(landed));
+});
+
+test("the Kit errors that open the next transaction are the ones Kit's planner treats that way", () => {
+    const codes = ['SOLANA_ERROR__INSTRUCTION_PLANS__MESSAGE_CANNOT_ACCOMMODATE_PLAN', 'SOLANA_ERROR__INSTRUCTION_PLANS__MAX_INSTRUCTIONS_PER_TRANSACTION_EXCEEDED',
+        'SOLANA_ERROR__INSTRUCTION_PLANS__MESSAGE_REJECTED_BY_PACKER', 'SOLANA_ERROR__TRANSACTION__TOO_MANY_ACCOUNT_ADDRESSES',
+        'SOLANA_ERROR__TRANSACTION__TOO_MANY_ACCOUNTS_IN_INSTRUCTION', 'SOLANA_ERROR__TRANSACTION__TOO_MANY_INSTRUCTIONS',
+        'SOLANA_ERROR__TRANSACTION__TOO_MANY_SIGNER_ADDRESSES', 'SOLANA_ERROR__INSTRUCTION_PLANS__EMPTY_INSTRUCTION_PLAN',
+        'SOLANA_ERROR__TRANSACTION__EXCEEDS_SIZE_LIMIT', 'SOLANA_ERROR__INSTRUCTION_PLANS__MESSAGE_PACKER_ALREADY_COMPLETE'];
+    const create = () => kitNs.setTransactionMessageFeePayer(planPayer, kitNs.createTransactionMessage({ version: 0 }));
+    const steps = Array.from({ length: 3 }, (_, i) => ({ programAddress: planPrograms[1], accounts: [], data: Uint8Array.of(i) }));
+    let opened = 0;
+    for (const name of codes) {
+        assert.equal(typeof kitNs[name], 'number', name);
+        const error = new kitNs.SolanaError(kitNs[name], {});
+        // A packer that refuses any message already holding an instruction.
+        let index = 0;
+        const packer = { kind: 'messagePacker', planType: 'instructionPlan', getMessagePacker: () => ({ done: () => index >= steps.length,
+            packMessageToCapacity: message => {
+                if (message.instructions.length > 0) throw error;
+                return kitNs.appendTransactionMessageInstruction(steps[index++], message);
+            } }) };
+        const plan = () => artemisPlans.planArtemisTransactions(artemisPlans.artemisSequentialPlan([steps[0], packer]), { createTransactionMessage: create });
+        if (kitNs.isMessagePackerErrorThatRequiresNewCandidate(error)) {
+            assert.deepStrictEqual(kitNs.flattenTransactionPlan(plan()).map(single => single.message.instructions.length), [1, 1, 1, 1], name);
+            opened++;
+        } else {
+            assert.throws(plan, thrown => thrown === error, name);
+        }
+    }
+    assert.equal(opened, 7);
+});
+
+test('devnet runs every transaction of a plan in simulation', { skip: !live }, async t => {
+    const rpc = createArtemisRpc(process.env.ARTEMIS_DEVNET_RPC || 'https://api.devnet.solana.com');
+    const system = artemisSystemProgram();
+    // A validator identity is a funded system account. Nothing is signed or sent: the node simulates without checking signatures.
+    const payer = createArtemisNoopSigner(await rpc.getSlotLeader().send());
+    const { value: lifetime } = await rpc.getLatestBlockhash({ commitment: 'confirmed' }).send();
+    const recipients = Array.from({ length: 70 }, () => encodeArtemisAddress(crypto.getRandomValues(new Uint8Array(32))));
+    const transfers = recipients.map(destination => system.instructions.transferSol({ source: payer, destination, amount: 1000000 }));
+    const memo = artemisMemoProgram().instructions.addMemo({ memo: 'artemis plans', signers: [payer] });
+    const plan = artemisPlans.planArtemisTransactions(
+        artemisPlans.artemisSequentialPlan([memo, artemisPlans.artemisParallelPlan(transfers)]),
+        { createTransactionMessage: () => ({ version: 0, feePayer: payer, lifetimeConstraint: lifetime,
+            instructions: [artemisComputeBudgetProgram().instructions.setComputeUnitLimit({ units: 60000 })] }),
+          maxInstructionsPerTransaction: 64 });
+    const messages = artemisPlans.flattenArtemisPlan(plan).map(single => single.message);
+    assert.ok(messages.length >= 3, 'planned ' + messages.length + ' transactions');
+    assert.equal(messages.reduce((sum, message) => sum + message.instructions.length - 1, 0), 71);
+    // The executor simulates where an application would sign, send and confirm.
+    const executor = artemisPlans.createArtemisTransactionPlanExecutor({ maxConcurrency: 2, executeTransactionMessage: async (context, message) => {
+        const wire = encodeWithoutKit(compileWithoutKit(message));
+        context.bytes = wire.length;
+        const { value } = await rpc.simulateTransaction(Buffer.from(wire).toString('base64'),
+            { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed' }).send();
+        if (value.err !== null) throw new Error(JSON.stringify(value.err, (key, each) => typeof each === 'bigint' ? Number(each) : each) + '\n' + (value.logs ?? []).join('\n'));
+        return { bytes: wire.length, unitsConsumed: value.unitsConsumed };
+    } });
+    const result = await executor(plan);
+    const summary = artemisPlans.summarizeArtemisPlanResult(result);
+    assert.equal(summary.successful, true);
+    assert.equal(summary.successfulTransactions.length, messages.length);
+    for (const single of summary.successfulTransactions) assert.ok(single.context.bytes <= 1232);
+    t.diagnostic('planned 71 instructions into ' + messages.length + ' transactions of ' +
+        summary.successfulTransactions.map(single => single.context.bytes).join(', ') + ' bytes; each simulated without error');
+});

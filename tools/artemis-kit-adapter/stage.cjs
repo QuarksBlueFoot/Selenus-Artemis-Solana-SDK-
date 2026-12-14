@@ -14,7 +14,7 @@ const coreModules = [
     ["address", "address-core", "module.exports = { decodeArtemisAddress, encodeArtemisAddress };"],
     ["keys", "keys-core", "module.exports = { artemisSha256, artemisSha512, createArtemisKeyPair, generateArtemisKeyPair, verifyArtemisSignature, isArtemisOnCurve, createArtemisProgramAddress, findArtemisProgramAddress, createArtemisAddressWithSeed, encodeArtemisSignature, decodeArtemisSignature };"],
     ["legacy", "legacy-core", "module.exports = { LEGACY_WIRE_LIMITS, prepareArtemisLegacy, compileArtemisLegacy, inspectArtemisLegacyTransaction, selectArtemisLookupCoverage };"],
-    ["transaction", "kit-transaction-core", "module.exports = { compileArtemisKitTransaction, measureArtemisKitTransaction, encodeArtemisKitTransaction, decodeArtemisKitTransaction, decompileArtemisKitTransactionMessage, compressArtemisKitTransactionMessage };"],
+    ["transaction", "kit-transaction-core", "module.exports = { compileArtemisKitTransaction, measureArtemisKitTransaction, encodeArtemisKitTransaction, decodeArtemisKitTransaction, decompileArtemisKitTransactionMessage, compressArtemisKitTransactionMessage, createArtemisKitTransactionMeter };"],
     ["signers", "signers-core", "module.exports = { createArtemisKeyPairSigner, generateArtemisKeyPairSigner, createArtemisNoopSigner, partiallySignArtemisKitTransaction, signArtemisKitTransaction, isArtemisKitTransactionFullySigned, getArtemisKitTransactionSignature, verifyArtemisKitTransaction, partiallySignArtemisKitTransactionMessage, signArtemisKitTransactionMessage, signAndSendArtemisKitTransactionMessage };"],
     ["v1", "v1-core", "module.exports = { CURRENT_V1_LIMITS, measureArtemisV1, compileArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget, inspectArtemisV1Transaction, ARTEMIS_V1_FEATURES, createArtemisV1CapabilityReader };"],
     ["rpc", "kit-rpc-core", "module.exports = { createArtemisRpcTransport, createArtemisKitRpcTransport, ArtemisKitRpcProtocolError, createArtemisFetchRpcHost, ArtemisRpcHttpError };"],
@@ -23,7 +23,8 @@ const coreModules = [
     ["accounts", "accounts-core", "module.exports = { parseArtemisAccount, fetchArtemisAccount, fetchArtemisAccounts, fetchArtemisAccountFields, findArtemisProgramAccounts, artemisAccountFilters };"],
     ["programs", "programs-core", "module.exports = { defineArtemisProgram, ArtemisProgramError };"],
     ["codama", "codama-core", "module.exports = { artemisProgramDefinitionFromCodama, artemisProgramFromCodama, ArtemisCodamaError };"],
-    ["solana-programs", "solana-programs-core", "module.exports = { artemisSystemProgram, artemisTokenProgram, artemisAssociatedTokenProgram, artemisComputeBudgetProgram, artemisMemoProgram, artemisAddressLookupTableProgram, artemisStakeProgram, artemisToken2022Program, artemisSolanaProgramDefinition };"]
+    ["solana-programs", "solana-programs-core", "module.exports = { artemisSystemProgram, artemisTokenProgram, artemisAssociatedTokenProgram, artemisComputeBudgetProgram, artemisMemoProgram, artemisAddressLookupTableProgram, artemisStakeProgram, artemisToken2022Program, artemisSolanaProgramDefinition };"],
+    ["plans", "plans-core", "module.exports = { artemisInstructionPlan, artemisSequentialPlan, artemisParallelPlan, artemisAtomicPlan, artemisInstructionsPackerPlan, artemisLinearPackerPlan, artemisReallocPackerPlan, createArtemisTransactionPlanner, planArtemisTransactions, createArtemisTransactionPlanExecutor, flattenArtemisPlan, summarizeArtemisPlanResult, remainingArtemisTransactionPlan, ArtemisPlanError };"]
 ];
 const signerFooter = "module.exports = { createArtemisKitPartialSigner, createArtemisKitSendingSigner, ArtemisKitSubmissionError };";
 

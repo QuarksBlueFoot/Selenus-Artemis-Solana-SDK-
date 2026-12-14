@@ -618,4 +618,232 @@ function compressArtemisKitTransactionMessage(message, addressesByLookupTableAdd
     return changed ? Object.freeze({ ...message, instructions: Object.freeze(instructions) }) : message;
 }
 
-module.exports = { compileArtemisKitTransaction, measureArtemisKitTransaction, encodeArtemisKitTransaction, decodeArtemisKitTransaction, decompileArtemisKitTransactionMessage, compressArtemisKitTransactionMessage };
+const METER_LIMITS = { instructions: "Too many instructions", accounts: "Too many account addresses",
+    signers: "Too many signer addresses", "instruction-accounts": "Too many accounts in instruction",
+    bytes: "Transaction is too large" };
+
+// The account rules of the one-pass scan above, kept as running state. An
+// append changes entries in place and notes each prior value, so an
+// instruction that turns out not to fit is taken back out exactly.
+class ArtemisKitTransactionMeter {
+    constructor(message) {
+        if (message === null || typeof message !== "object") fail("Expected a transaction message");
+        const version = message.version;
+        if (version !== "legacy" && version !== 0 && version !== 1) fail("Unsupported transaction version");
+        const payer = message.feePayer == null ? undefined : message.feePayer.address;
+        if (typeof payer !== "string") fail("Expected a fee payer address");
+        this.version = version;
+        this.refusal = null;
+        this.instructions = 0;
+        this._settings = version === 1 ? resourceConfig(message).size : 0;
+        this._accounts = new Map();
+        this._accounts.set(payer, { kind: PAYER, role: 3, invoked: false, table: "", epoch: 0 });
+        this._tables = new Map();
+        this._signers = 1;
+        this._loaded = 0;
+        this._payload = 0;
+        this._epoch = 0;
+        this._journal = [];
+        this._created = [];
+        this.transactionBytes = this._size(1, 1, 0, 0);
+    }
+    get messageBytes() { return this.transactionBytes - 64 * this._signers - (this.version === 1 ? 0 : 1); }
+    get signatures() { return this._signers; }
+    get accounts() { return this._accounts.size; }
+    get staticAccounts() { return this._accounts.size - this._loaded; }
+    get lookupTables() { return this._tables.size; }
+    _size(total, signers, loaded, payload) {
+        const version = this.version, statics = total - loaded;
+        return version === 1 ? 42 + 32 * statics + this._settings + payload + 64 * signers
+            : (version === 0 ? 2 + 34 * this._tables.size + loaded : 0) + 38 + 32 * statics + payload + 64 * signers;
+    }
+    _table(table, by) {
+        const count = (this._tables.get(table) || 0) + by;
+        if (count === 0) this._tables.delete(table);
+        else this._tables.set(table, count);
+    }
+    _undo() {
+        const journal = this._journal, accounts = this._accounts, created = this._created;
+        for (let i = 0; i < created.length; i++) accounts.delete(created[i]);
+        for (let i = 0; i < journal.length; i += 5) {
+            const entry = journal[i];
+            entry.kind = journal[i + 1];
+            entry.role = journal[i + 2];
+            entry.invoked = journal[i + 3];
+            entry.table = journal[i + 4];
+        }
+    }
+    _note(entry) {
+        if (entry.epoch === this._epoch) return;
+        entry.epoch = this._epoch;
+        this._journal.push(entry, entry.kind, entry.role, entry.invoked, entry.table);
+    }
+    // The bytes an instruction occupies by itself, after its shape is checked.
+    _own(instruction) {
+        if (instruction === null || typeof instruction !== "object") fail("Expected an instruction");
+        const metas = instruction.accounts, data = instruction.data;
+        let metaCount = 0, dataLength = 0;
+        if (metas) {
+            if (!Array.isArray(metas)) fail("Expected an account array");
+            metaCount = metas.length;
+        }
+        if (data) {
+            if (!(data instanceof Uint8Array)) fail("Expected instruction data bytes");
+            dataLength = data.length;
+            if (dataLength > 65535) fail("Instruction data too long");
+        }
+        if (metaCount > 255) return -1;
+        return this.version === 1 ? 4 + metaCount + dataLength
+            : 1 + compactSize(metaCount) + metaCount + compactSize(dataLength) + dataLength;
+    }
+    _apply(instruction) {
+        const accounts = this._accounts, created = this._created, epoch = this._epoch, version = this.version;
+        const program = instruction.programAddress;
+        if (typeof program !== "string") fail("Expected a program address");
+        let entry = accounts.get(program);
+        if (entry === undefined) {
+            accounts.set(program, { kind: STATIC, role: 0, invoked: true, table: "", epoch });
+            created.push(program);
+        } else {
+            if (entry.role & 1) {
+                fail(entry.kind === PAYER ? "Invoked programs cannot pay fees" : "Invoked programs must not be writable");
+            }
+            if (!entry.invoked) {
+                this._note(entry);
+                entry.invoked = true;
+                if (entry.kind === LOOKUP) { entry.kind = STATIC; entry.table = ""; }
+            }
+        }
+        const metas = instruction.accounts;
+        if (!metas) return;
+        for (let j = 0; j < metas.length; j++) {
+            const meta = metas[j];
+            if (meta === null || typeof meta !== "object") fail("Expected an account");
+            const address = meta.address, role = meta.role, table = meta.lookupTableAddress;
+            if (typeof address !== "string") fail("Expected an account address");
+            if (role !== 0 && role !== 1 && role !== 2 && role !== 3) fail("Invalid account role");
+            const lookup = table !== undefined || "lookupTableAddress" in meta;
+            if (lookup) {
+                if (version !== 0) fail("Address lookups require a version 0 message");
+                const tableIndex = meta.addressIndex;
+                if (typeof table !== "string" || role > 1 || !Number.isInteger(tableIndex) ||
+                    tableIndex < 0 || tableIndex > 255) fail("Invalid address lookup account");
+            }
+            entry = accounts.get(address);
+            if (entry === undefined) {
+                accounts.set(address, { kind: lookup ? LOOKUP : STATIC, role, invoked: false,
+                    table: lookup ? table : "", epoch });
+                created.push(address);
+            } else if (entry.kind === LOOKUP) {
+                if (lookup) {
+                    if (entry.table !== table && compareAddresses(table, entry.table) < 0) {
+                        this._note(entry);
+                        entry.table = table;
+                    }
+                } else if (role > 1) { this._note(entry); entry.kind = STATIC; entry.table = ""; }
+                if ((entry.role | role) !== entry.role) { this._note(entry); entry.role |= role; }
+            } else if (entry.kind === STATIC) {
+                if (entry.invoked) {
+                    if (role & 1) fail("Invoked programs must not be writable");
+                } else if (lookup && entry.role < 2) { this._note(entry); entry.kind = LOOKUP; entry.table = table; }
+                if ((entry.role | role) !== entry.role) { this._note(entry); entry.role |= role; }
+            }
+        }
+    }
+    // Applies the instructions, then keeps them only when `keep` is set and
+    // every limit holds. Returns the transaction size they lead to, or -1.
+    _run(one, many, byteLimit, instructionLimit, keep) {
+        const count = many === null ? 1 : many.length;
+        const cap = instructionLimit === undefined || instructionLimit > 64 ? 64 : instructionLimit;
+        let own = 0;
+        for (let i = 0; i < count; i++) {
+            const bytes = this._own(many === null ? one : many[i]);
+            if (bytes < 0) { this.refusal = "instruction-accounts"; return -1; }
+            own += bytes;
+        }
+        if (this.instructions + count > cap) { this.refusal = "instructions"; return -1; }
+        // With no lookup in play an instruction adds at least its own bytes.
+        if (byteLimit !== undefined && this._tables.size === 0 && this.transactionBytes + own > byteLimit) {
+            this.refusal = "bytes";
+            return -1;
+        }
+        const accounts = this._accounts, journal = this._journal, created = this._created;
+        this._epoch++;
+        journal.length = 0;
+        created.length = 0;
+        try {
+            if (many === null) this._apply(one);
+            else for (let i = 0; i < count; i++) this._apply(many[i]);
+        } catch (error) {
+            this._undo();
+            throw error;
+        }
+        let signers = this._signers, loaded = this._loaded;
+        for (let i = 0; i < created.length; i++) {
+            const entry = accounts.get(created[i]);
+            if (entry.kind === LOOKUP) { loaded++; this._table(entry.table, 1); }
+            else if (entry.role > 1) signers++;
+        }
+        for (let i = 0; i < journal.length; i += 5) {
+            const entry = journal[i];
+            if (journal[i + 1] === LOOKUP) { loaded--; this._table(journal[i + 4], -1); }
+            else if (journal[i + 2] > 1) signers--;
+            if (entry.kind === LOOKUP) { loaded++; this._table(entry.table, 1); }
+            else if (entry.role > 1) signers++;
+        }
+        const bytes = this._size(accounts.size, signers, loaded, this._payload + own);
+        const refusal = accounts.size > 64 ? "accounts" : signers > 12 ? "signers"
+            : byteLimit !== undefined && bytes > byteLimit ? "bytes" : null;
+        this.refusal = refusal;
+        if (refusal === null && keep) {
+            this._signers = signers;
+            this._loaded = loaded;
+            this._payload += own;
+            this.instructions += count;
+            this.transactionBytes = bytes;
+            return bytes;
+        }
+        for (let i = 0; i < created.length; i++) {
+            const entry = accounts.get(created[i]);
+            if (entry.kind === LOOKUP) this._table(entry.table, -1);
+        }
+        for (let i = 0; i < journal.length; i += 5) {
+            if (journal[i].kind === LOOKUP) this._table(journal[i].table, -1);
+            if (journal[i + 1] === LOOKUP) this._table(journal[i + 4], 1);
+        }
+        this._undo();
+        return refusal === null ? bytes : -1;
+    }
+    append(instruction, byteLimit, instructionLimit) {
+        return this._run(instruction, null, byteLimit, instructionLimit, true) >= 0;
+    }
+    appendAll(instructions, byteLimit, instructionLimit) {
+        if (!Array.isArray(instructions)) fail("Expected an instruction array");
+        return instructions.length === 0 || this._run(null, instructions, byteLimit, instructionLimit, true) >= 0;
+    }
+    sizeWith(instructions, byteLimit, instructionLimit) {
+        if (!Array.isArray(instructions)) fail("Expected an instruction array");
+        if (instructions.length === 0) return this.transactionBytes;
+        return this._run(null, instructions, byteLimit, instructionLimit, false);
+    }
+}
+
+/**
+ * Running wire size of a Kit message that grows one instruction at a time.
+ * Each append costs the accounts of that instruction, never the message so
+ * far, and an instruction that would pass a limit is left out with the
+ * meter unchanged. The sizes equal those of measureArtemisKitTransaction for
+ * the same instructions.
+ */
+function createArtemisKitTransactionMeter(message) {
+    const meter = new ArtemisKitTransactionMeter(message);
+    const instructions = message.instructions;
+    if (!Array.isArray(instructions)) fail("Expected an instruction array");
+    if (instructions.length > 64) fail(METER_LIMITS.instructions);
+    for (let i = 0; i < instructions.length; i++) {
+        if (!meter.append(instructions[i])) fail(METER_LIMITS[meter.refusal]);
+    }
+    return meter;
+}
+
+module.exports = { compileArtemisKitTransaction, measureArtemisKitTransaction, encodeArtemisKitTransaction, decodeArtemisKitTransaction, decompileArtemisKitTransactionMessage, compressArtemisKitTransactionMessage, createArtemisKitTransactionMeter };

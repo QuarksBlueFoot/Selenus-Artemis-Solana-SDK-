@@ -318,3 +318,41 @@ void withheld2022;
 coreMint2022.readExtension(new Uint8Array(82), "Unknown");
 // @ts-expect-error the original Token program has no extensions
 coreToken.accounts.mint.readExtension(new Uint8Array(82), "MetadataPointer");
+
+import {
+    planArtemisTransactions, createArtemisTransactionPlanner, createArtemisTransactionPlanExecutor, artemisInstructionPlan,
+    artemisSequentialPlan, artemisParallelPlan, artemisAtomicPlan, artemisInstructionsPackerPlan, artemisReallocPackerPlan,
+    flattenArtemisPlan, summarizeArtemisPlanResult, remainingArtemisTransactionPlan, ArtemisPlanError,
+    type ArtemisTransactionPlan, type ArtemisInstructionPlan
+} from "@selenus/artemis-core/plans";
+import { createArtemisKitTransactionMeter } from "@selenus/artemis-core/transaction";
+
+const corePlanPayer = { address: "payer", signTransactions: async () => [] };
+const corePlanStep = artemisSystemProgram().instructions.transferSol({ source: corePlanPayer, destination: "to", amount: 1 });
+const corePlanTree: ArtemisInstructionPlan = artemisSequentialPlan([corePlanStep, artemisParallelPlan([corePlanStep, artemisAtomicPlan([corePlanStep, corePlanStep])]),
+    artemisInstructionsPackerPlan([corePlanStep]), artemisReallocPackerPlan({ getInstruction: () => corePlanStep, totalSize: 20000 })]);
+void artemisInstructionPlan([corePlanStep, [corePlanStep]]);
+const corePlanHead = (): ArtemisKitTransactionMessage => ({ version: 0, feePayer: corePlanPayer, instructions: [] });
+const corePlanned: ArtemisTransactionPlan = planArtemisTransactions(corePlanTree, { createTransactionMessage: corePlanHead, maxInstructionsPerTransaction: 32 });
+const corePlanBytes: number[] = flattenArtemisPlan(corePlanned).map(single => createArtemisKitTransactionMeter(single.message).transactionBytes);
+void corePlanBytes;
+void createArtemisTransactionPlanner({ createTransactionMessage: async () => corePlanHead() })(corePlanStep, { abortSignal: new AbortController().signal });
+const coreExecutor = createArtemisTransactionPlanExecutor({ executeTransactionMessage: async (context: { signature?: string }, message: ArtemisKitTransactionMessage) => {
+    context.signature = "pending";
+    return { signature: String(message.instructions.length) };
+} });
+void coreExecutor(corePlanned).then(result => {
+    for (const single of flattenArtemisPlan(result)) {
+        if (single.status === "failed") { const failure: Error = single.error; void failure; }
+        // @ts-expect-error only a failed transaction carries an error
+        if (single.status === "canceled") void single.error;
+    }
+    const next: ArtemisTransactionPlan | null = remainingArtemisTransactionPlan(result);
+    return [next, summarizeArtemisPlanResult(result).successful];
+}).catch((error: unknown) => {
+    if (error instanceof ArtemisPlanError) { const reason: string = error.reason; void reason; }
+});
+// @ts-expect-error packing is by whole numbers of instructions
+planArtemisTransactions(corePlanTree, { createTransactionMessage: corePlanHead, maxInstructionsPerTransaction: "many" });
+// @ts-expect-error an estimate is a number
+planArtemisTransactions(corePlanTree, { createTransactionMessage: corePlanHead, computeUnits: { estimate: () => "heavy" } });

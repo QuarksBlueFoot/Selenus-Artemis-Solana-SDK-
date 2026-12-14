@@ -117,3 +117,30 @@ export function compressArtemisKitTransactionMessage<T extends {
     readonly version: "legacy" | 0 | 1;
     readonly instructions: readonly ArtemisKitInstruction[];
 }>(message: T, addressesByLookupTableAddress: Readonly<Record<string, readonly string[]>>): T;
+/** Why the last append was left out, or null when it was recorded. */
+export type ArtemisKitMeterRefusal = "bytes" | "instructions" | "accounts" | "signers" | "instruction-accounts";
+/** The running footprint of a message that grows one instruction at a time. */
+export interface ArtemisKitTransactionMeter extends ArtemisKitTransactionFootprint {
+    readonly refusal: ArtemisKitMeterRefusal | null;
+    /**
+     * Record an instruction if the transaction stays within `byteLimit` bytes,
+     * `instructionLimit` instructions (64 at most), 64 accounts and 12
+     * signers. Returns false and leaves the meter unchanged otherwise, with
+     * `refusal` naming the limit. An instruction no message could hold, such
+     * as one that makes an invoked program writable, is a RangeError.
+     */
+    append(instruction: ArtemisKitInstruction, byteLimit?: number, instructionLimit?: number): boolean;
+    /** Record every instruction or none of them, under the same limits. */
+    appendAll(instructions: readonly ArtemisKitInstruction[], byteLimit?: number, instructionLimit?: number): boolean;
+    /**
+     * The transaction size these instructions would lead to, or -1 when a
+     * limit refuses them. Nothing is recorded.
+     */
+    sizeWith(instructions: readonly ArtemisKitInstruction[], byteLimit?: number, instructionLimit?: number): number;
+}
+/**
+ * Measure a message as it is built. Appending costs the accounts of the new
+ * instruction and never rereads the message, and every size equals what
+ * `measureArtemisKitTransaction` reports for the same instructions.
+ */
+export function createArtemisKitTransactionMeter(message: ArtemisKitTransactionMessage): ArtemisKitTransactionMeter;

@@ -413,3 +413,67 @@ const programLooseSkipped: string | undefined = artemisProgramDefinitionFromCoda
 const programLookup: KitProgramInstruction = artemisAddressLookupTableProgram({ identity: programSigner }).instructions.extendLookupTable({ address: "table", payer: programSigner, addresses: ["a"] });
 void [programAsKit, programBudget, programAmount, programSource, programWhich, programMint, programCreate, programPda, programMulti, programAccountFixture, programFailureName, programErrorCode,
     programDeposit, programVaultTotal, programVaultAddress, programLooseInstruction, programLooseData, programLooseSkipped, programLookup, ArtemisProgramError, ArtemisCodamaError];
+
+import {
+    type Instruction, type InstructionPlan, type TransactionPlan, type TransactionPlanResult,
+    sequentialInstructionPlan, createTransactionPlanner,
+    createTransactionPlanExecutor, flattenTransactionPlan, getLinearMessagePackerInstructionPlan, summarizeTransactionPlanResult
+} from "@solana/kit";
+import {
+    createArtemisTransactionPlanner, planArtemisTransactions, createArtemisTransactionPlanExecutor, artemisSequentialPlan,
+    artemisParallelPlan, artemisAtomicPlan, artemisLinearPackerPlan, remainingArtemisTransactionPlan, summarizeArtemisPlanResult,
+    ArtemisPlanError
+} from "@selenus/artemis-kit-adapter/plans";
+import { createArtemisKitTransactionMeter } from "@selenus/artemis-kit-adapter/transaction";
+
+declare const kitInstruction: Instruction;
+declare const kitInstructionPlan: InstructionPlan;
+const newPlanMessage = () => setTransactionMessageFeePayer(address("11111111111111111111111111111111"), createTransactionMessage({ version: 0 }));
+// Kit's instruction plans, packers and instructions are taken as they are.
+const kitShapedPlanner = createArtemisTransactionPlanner({ createTransactionMessage: newPlanMessage, maxInstructionsPerTransaction: 20 });
+void kitShapedPlanner(kitInstructionPlan, { maxInstructionsPerTransaction: 8 });
+void kitShapedPlanner([kitInstruction, sequentialInstructionPlan([kitInstruction])]);
+void kitShapedPlanner(getLinearMessagePackerInstructionPlan({ getInstruction: () => kitInstruction, totalLength: 9 }));
+// A plan built here is an instruction plan to Kit.
+const builtHere = artemisSequentialPlan([kitInstruction, artemisParallelPlan([kitInstruction]), artemisAtomicPlan([kitInstruction]),
+    artemisLinearPackerPlan({ getInstruction: () => kitInstruction, totalLength: 9 })]);
+const builtForKit: InstructionPlan = builtHere;
+void createTransactionPlanner({ createTransactionMessage: newPlanMessage })(builtForKit);
+// What the planner returns is a transaction plan to Kit, and its executor's result is one too.
+const plannedNow = planArtemisTransactions(kitInstructionPlan, { createTransactionMessage: newPlanMessage,
+    computeUnits: { estimate: instruction => instruction.data ? instruction.data.length : 0 },
+    addressesByLookupTableAddress: { table: ["a"] } });
+const plannedForKit: TransactionPlan = plannedNow;
+flattenTransactionPlan(plannedNow);
+void createTransactionPlanExecutor({ executeTransactionMessage: async () => ({ signature: "s" }) })(plannedNow);
+const planExecutor = createArtemisTransactionPlanExecutor({
+    maxConcurrency: 4,
+    executeTransactionMessage: async (context: { signature?: string }, message: ReturnType<typeof newPlanMessage>) => {
+        context.signature = String(message.instructions.length);
+        return { signature: "s" };
+    },
+    executeTransactionMessagesAtomically: async (contexts, messages) => messages.map(() => ({ signature: "bundle" }))
+});
+void planExecutor(plannedNow).then(result => {
+    const forKit: TransactionPlanResult<{ signature: string }> = result;
+    summarizeTransactionPlanResult(forKit);
+    const landed: string[] = summarizeArtemisPlanResult(result).successfulTransactions.map(single => single.context.signature);
+    const rest = remainingArtemisTransactionPlan(result);
+    if (rest) void planExecutor(rest);
+    return landed;
+}, (error: unknown) => {
+    if (error instanceof ArtemisPlanError && error.reason === "failed" && error.result) summarizeArtemisPlanResult(error.result);
+});
+// Kit's executor result is read here as well.
+declare const kitPlanResult: TransactionPlanResult;
+void remainingArtemisTransactionPlan(kitPlanResult);
+const planMeter = createArtemisKitTransactionMeter(newPlanMessage());
+const meterKept: boolean = planMeter.append(kitInstruction, 1232, 16);
+const meterBytes: number = planMeter.sizeWith([kitInstruction]);
+void [plannedForKit, meterKept, meterBytes];
+// @ts-expect-error a planner needs the message every transaction starts from
+createArtemisTransactionPlanner({});
+// @ts-expect-error an executor needs the function that runs a message
+createArtemisTransactionPlanExecutor({ maxConcurrency: 2 });
+// @ts-expect-error a plan result is not a transaction plan
+void planExecutor(kitPlanResult);
