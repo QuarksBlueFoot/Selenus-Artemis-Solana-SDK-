@@ -11,7 +11,7 @@ const { readFileSync } = require('node:fs');
 const { cpus, platform, arch } = require('node:os');
 const { defineArtemisProgram } = require('./programs-core.js');
 const { artemisProgramDefinitionFromCodama } = require('./codama-core.js');
-const { artemisSystemProgram, artemisTokenProgram, artemisAssociatedTokenProgram, artemisSolanaProgramDefinition } = require('./solana-programs-core.js');
+const { artemisSystemProgram, artemisTokenProgram, artemisAssociatedTokenProgram, artemisToken2022Program, artemisSolanaProgramDefinition } = require('./solana-programs-core.js');
 const { encodeArtemisAddress } = require('./address-core.js');
 
 let load = null, idl = null;
@@ -80,9 +80,35 @@ async function main() {
     const tokenDefinition = artemisSolanaProgramDefinition('token');
     task('compile the Token client from its definition', '28 instructions, 3 account types, 20 errors; paid once per program', () => { const client = defineArtemisProgram(tokenDefinition); return { data: { length: client.name.length } }; });
 
+    const mint = artemisToken2022Program().accounts.mint;
+    const metadata = { __kind: 'TokenMetadata', mint: c, updateAuthority: a, name: 'Example', symbol: 'EX',
+        uri: 'https://example.com/metadata.json', additionalMetadata: new Map([['version', '2'], ['category', 'demo']]) };
+    const mintInput = { mintAuthority: a, freezeAuthority: null, supply: 5000000n, decimals: 6, isInitialized: true,
+        extensions: [{ __kind: 'MetadataPointer', authority: a, metadataAddress: c }, metadata] };
+    const mintData = mint.encode(mintInput);
+    const workload = mintData.length + ' bytes, metadata pointer and two metadata entries';
+    const readMint = task('decode a Token-2022 mint', workload, () => ({ data: mint.decode(mintData).extensions[1].name }));
+    const pointer = task('read the Token-2022 metadata pointer', workload + ', readExtension vs full decode and find',
+        () => ({ data: mint.readExtension(mintData, 'MetadataPointer').metadataAddress }));
+    const space = task('size a Token-2022 mint for rent', workload, () => ({ data: { length: mint.sizeForExtensions(mintInput.extensions) } }));
+    const writeMint = task('encode a Token-2022 mint', workload, () => ({ data: mint.encode(mintInput) }));
+    if (load) {
+        token2022Client = load('@solana-program/token-2022');
+        const codec = token2022Client.getMintCodec();
+        assert.deepStrictEqual(Uint8Array.from(codec.encode(mintInput)), mintData);
+        assert.deepStrictEqual([...codec.decode(mintData).extensions.value[1].additionalMetadata], [...metadata.additionalMetadata]);
+        readMint.sides.push(['kit-generated', () => ({ data: codec.decode(mintData).extensions.value[1].name })]);
+        const findPointer = () => ({ data: codec.decode(mintData).extensions.value.find(entry => entry.__kind === 'MetadataPointer').metadataAddress.value });
+        assert.deepStrictEqual(findPointer(), pointer.sides[0][1]());
+        pointer.sides.push(['kit-generated', findPointer]);
+        assert.equal(space.sides[0][1]().data.length, token2022Client.getMintSize(mintInput.extensions));
+        space.sides.push(['kit-generated', () => ({ data: { length: token2022Client.getMintSize(mintInput.extensions) } })]);
+        writeMint.sides.push(['kit-generated', () => ({ data: codec.encode(mintInput) })]);
+    }
+
     let every2022 = null;
     if (idl) {
-        const definition = artemisProgramDefinitionFromCodama(JSON.parse(readFileSync(join(idl, 'token-2022.json'), 'utf8')), { skipUnsupported: true });
+        const definition = artemisProgramDefinitionFromCodama(JSON.parse(readFileSync(join(idl, 'token-2022.json'), 'utf8')));
         const token2022 = defineArtemisProgram(definition);
         every2022 = Object.keys(token2022.instructions).filter(name => name !== 'batch').map(name => {
             const spec = definition.instructions[name], record = {};
@@ -91,7 +117,6 @@ async function main() {
         });
         const row = task('identify ' + every2022.length + ' Token-2022 instructions', 'one of each kind, client read from the IDL', () => { let n = 0; for (const instruction of every2022) n += token2022.identifyInstruction(instruction).length; return { data: { length: n } }; });
         if (load) {
-            token2022Client = load('@solana-program/token-2022');
             const pascal = name => name[0].toUpperCase() + name.slice(1);
             for (const instruction of every2022) assert.equal(token2022Client.Token2022Instruction[token2022Client.identifyToken2022Instruction(instruction)], pascal(instruction.name));
             row.sides.push(['kit-generated', () => { let n = 0; for (const instruction of every2022) n += token2022Client.identifyToken2022Instruction(instruction) + 1; return { data: { length: n } }; }]);
@@ -120,15 +145,15 @@ async function main() {
         assert.equal(kitToken.decode(tokenData).owner, token.accounts.token.decode(tokenData).owner);
         decode.sides.push(['kit-generated', () => { const record = kitToken.decode(tokenData); return { data: { length: record.owner.length } }; }]);
 
-        // What each side ships for the same seven programs: definitions plus the engine that compiles them, against generated modules.
+        // What each side ships for the same eight programs: definitions plus the engine that compiles them, against generated modules.
         const here = name => readFileSync(join(__dirname, name), 'utf8').replace(/\r\n/g, '\n').length;
         const generated = name => readFileSync(join(dirname(load.resolve(name)), 'index.mjs'), 'utf8').length;
-        const packages = ['@solana-program/system', '@solana-program/token', '@solana-program/compute-budget', '@solana-program/memo', '@solana-program/address-lookup-table', '@solana-program/stake'];
-        sizes.push({ what: 'seven programs as data', characters: here('solana-programs-core.js') },
+        const packages = ['@solana-program/system', '@solana-program/token', '@solana-program/compute-budget', '@solana-program/memo', '@solana-program/address-lookup-table', '@solana-program/stake', '@solana-program/token-2022'];
+        sizes.push({ what: 'eight programs as data', characters: here('solana-programs-core.js') },
             { what: 'the engine that compiles any definition', characters: here('programs-core.js') },
             { what: 'the IDL reader, needed only to load an IDL at run time', characters: here('codama-core.js') },
             ...packages.map(name => ({ what: name + ' generated module', characters: generated(name) })),
-            { what: 'six generated modules together', characters: packages.reduce((sum, name) => sum + generated(name), 0) });
+            { what: 'seven generated modules together', characters: packages.reduce((sum, name) => sum + generated(name), 0) });
     }
 
     const results = [];
@@ -136,8 +161,15 @@ async function main() {
         const run = asynchronous ? timeAsync : async (fn, iterations) => time(fn, iterations);
         const timed = [];
         for (const [name, fn] of sides) {
-            const probe = await run(fn, 3);
-            timed.push({ name, fn, iterations: Math.max(5, Math.min(200000, Math.round(60000 / Math.max(probe, 0.05)))), samples: [] });
+            // Calibrate after warm-up. A single slow first call can leave a fast decoder with only a few samples per round.
+            let n = 8, probe;
+            do {
+                probe = await run(fn, n);
+                if (probe * n >= 10000 || n >= 65536) break;
+                n *= 4;
+            } while (true);
+            const warmed = await run(fn, n);
+            timed.push({ name, fn, iterations: Math.max(5, Math.min(200000, Math.round(60000 / Math.max(warmed, 0.05)))), samples: [] });
         }
         for (const entry of timed) await run(entry.fn, entry.iterations);
         for (let round = 0; round < rounds; round++) {

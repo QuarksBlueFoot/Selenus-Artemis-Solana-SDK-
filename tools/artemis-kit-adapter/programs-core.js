@@ -65,6 +65,7 @@ function normalizer(schema) {
     if (typeof schema === "string") return WIDE.has(schema) ? widen : null;
     if (schema === null || typeof schema !== "object") return null;
     switch (schema.kind) {
+        case "sizePrefix": case "hiddenPrefix": return normalizer(schema.item);
         case "option": {
             const inner = normalizer(schema.item);
             return value => {
@@ -128,7 +129,10 @@ function normalizer(schema) {
 // enum: { __kind: "Name", ...fields } for a struct variant, { __kind, fields }
 // for a tuple, { __kind, value } for anything else.
 const kindName = name => name.length === 0 ? name : name[0].toUpperCase() + name.slice(1);
-const formOf = schema => schema !== null && typeof schema === "object" && (schema.kind === "struct" || schema.kind === "tuple") ? schema.kind : "value";
+function formOf(schema) {
+    while (schema?.kind === "sizePrefix" || schema?.kind === "hiddenPrefix") schema = schema.item;
+    return schema?.kind === "struct" || schema?.kind === "tuple" ? schema.kind : "value";
+}
 function variantNames(schema) {
     const names = schema.names, variants = schema.variants;
     if (names === undefined) return [];
@@ -140,6 +144,7 @@ function variantNames(schema) {
 function presenter(schema) {
     if (schema === null || typeof schema !== "object") return null;
     switch (schema.kind) {
+        case "sizePrefix": case "hiddenPrefix": return presenter(schema.item);
         case "option": {
             const inner = presenter(schema.item);
             return inner && (value => value === null ? null : inner(value));
@@ -533,6 +538,42 @@ function integerOf(value, what) {
     return value;
 }
 
+// The header and the length of each visited entry are checked even when its
+// type is newer than the IDL. Only the requested payload needs a decoder.
+function extensionMethods(spec, marker, test, allocationSize, maxSize, options, label) {
+    const tail = spec.type.fields?.at(-1);
+    const prefix = tail?.[1]?.item, list = prefix?.item, union = list?.item;
+    if (tail?.[0] !== "extensions" || !tail[1].remainder || prefix?.kind !== "hiddenPrefix" ||
+        prefix.bytes.length !== marker.bytes.length || !marker.bytes.every((byte, i) => prefix.bytes[i] === byte) ||
+        !list?.zeroTerminated || union?.kind !== "union" || !union.names ||
+        union.variants.some(([, item]) => item.kind !== "sizePrefix" || item.prefix !== "u16")) {
+        throw new TypeError(label + ": expected a list of length-prefixed extensions");
+    }
+    const tags = new Map(variantNames(union).map((name, i) => [kindName(name), union.variants[i][0]]));
+    const layout = compileArtemisLayout(list, options), present = presenter(union), normalize = normalizer(list);
+    const start = marker.offset + marker.bytes.length, limit = Math.min(list.maxLength, options?.maxItems ?? 65536);
+    const sizeForExtensions = extensions => extensions == null ? allocationSize(marker.offset)
+        : allocationSize(start + layout.getSizeFromValue(normalize(extensions)));
+    const readExtension = (source, kind) => {
+        const wanted = tags.get(kind);
+        if (wanted === undefined) throw new TypeError(label + ": unknown extension " + String(kind));
+        const bytes = dataOf(source), end = bytes.length;
+        if (end > maxSize || !test(bytes)) throw new RangeError(label + ": invalid account size or extension marker");
+        let at = start, count = 0;
+        while (at < end) {
+            const tag = bytes[at] | (bytes[at + 1] << 8);
+            if (!tag) break;
+            if (at + 4 > end) throw new RangeError(label + ": truncated extension header");
+            const next = at + 4 + (bytes[at + 2] | (bytes[at + 3] << 8));
+            if (next > end || ++count > limit) throw new RangeError(label + ": invalid extension length or count");
+            if (tag === wanted) return present(layout.read(bytes, at, next)[0][0]);
+            at = next;
+        }
+        return undefined;
+    };
+    return { readExtension, sizeForExtensions };
+}
+
 function compileAccountType(program, name, spec, shared) {
     if (!isRecord(spec)) throw new TypeError("Expected a definition for account " + name);
     const label = program.name + "." + name;
@@ -553,13 +594,31 @@ function compileAccountType(program, name, spec, shared) {
         else if (!own(entry, "size") || entry.size !== size) throw new TypeError(label + ": a discriminator is a field, bytes, or the declared size");
     }
     parts.sort((a, b) => a.offset - b.offset);
-    const test = tester(sizeRule === undefined ? undefined : size, parts);
+    const baseTest = tester(sizeRule === undefined ? undefined : size, parts);
+    const extension = spec.extension;
+    let test = baseTest, marker, reserved;
+    if (extension !== undefined) {
+        const offset = integerOf(extension.offset, "extension offset");
+        reserved = integerOf(extension.reservedSize, "reserved size");
+        const bytes = bytesOf(extension.bytes, "extension marker");
+        const base = Object.values(layout.fieldOffsets).reduce((end, field) => Math.max(end, field.offset + field.size), 0);
+        if (!bytes.length || offset !== base || offset !== size || !sizeRule || reserved < offset + bytes.length || parts.length) {
+            throw new TypeError(label + ": invalid extension marker or base size");
+        }
+        marker = { offset, bytes };
+        const extended = tester(undefined, [marker]), last = offset + bytes.length - 1;
+        test = data => baseTest(data) || (data.length !== reserved && data[last] === bytes[bytes.length - 1] && extended(data));
+    }
     const raw = parts.filter(part => part.raw), shape = presenter(spec.type);
     // Account data is read up to the end of the record. Padding after it is ignored, as Kit's decoders ignore it.
     const reader = Object.freeze({
         fixedSize: size,
         fieldOffsets: layout.fieldOffsets,
-        decode: shape ? bytes => shape(layout.read(bytes, 0, bytes.length)[0]) : bytes => layout.read(bytes, 0, bytes.length)[0],
+        decode(bytes) {
+            if (marker && !test(bytes)) throw new RangeError(label + ": invalid base size or extension marker");
+            const value = marker ? layout.decode(bytes) : layout.read(bytes, 0, bytes.length)[0];
+            return shape ? shape(value) : value;
+        },
         readField: (bytes, field, offset, end, options) => layout.readField(bytes, field, offset, end, options),
         encodeField: (field, value) => layout.encodeField(field, value),
         getConstants: () => layout.getConstants()
@@ -579,17 +638,38 @@ function compileAccountType(program, name, spec, shared) {
     const find = (rpc, options) => {
         const { programAddress, where: wanted, filters, ...rest } = options ?? {};
         const extra = raw.map(part => ({ memcmp: { offset: BigInt(part.offset), bytes: shared.base64().decode(part.bytes), encoding: "base64" } }));
-        return findArtemisProgramAccounts(rpc, programAddress === undefined ? program.address : addressOf(programAddress, "the program address"), reader,
-            { ...rest, where: { ...where, ...wanted }, filters: extra.concat(filters ?? []) });
+        const address = programAddress === undefined ? program.address : addressOf(programAddress, "the program address");
+        const settings = { ...rest, where: { ...where, ...wanted }, filters: extra.concat(filters ?? []) };
+        const base = findArtemisProgramAccounts(rpc, address, reader, settings);
+        if (!marker) return base;
+        // RPC filters are conjunctive. Query each form separately, preserving
+        // field projection, and exclude the reserved size before decoding.
+        const extended = { ...reader, fixedSize: undefined, getConstants: () => [marker] };
+        const more = findArtemisProgramAccounts(rpc, address, extended, settings, reserved);
+        return Promise.all([base, more]).then(([plain, extra]) => {
+            const byAddress = new Map(plain.map(account => [account.address, account]));
+            for (const account of extra) byAddress.set(account.address, account);
+            return Object.freeze([...byAddress.values()]);
+        });
+    };
+    const allocationSize = length => {
+        const allocated = length === reserved ? length + 2 : length;
+        if (allocated > layout.maxSize) throw new RangeError(label + ": padded size exceeds byte limit");
+        return allocated;
     };
     const type = Object.freeze({
-        name, layout, size,
+        name, layout, size: marker ? undefined : size,
+        ...(marker && extensionMethods(spec, marker, test, allocationSize, layout.maxSize, shared.layoutOptions, label)),
         matches: source => test(dataOf(source)),
         /** The account data for a record. Fields the definition gives a value, such as a discriminator, are filled in. */
         encode: value => {
             if (!isRecord(value)) throw new TypeError("Expected a record for " + label);
             const full = { ...defaults, ...value, ...fixed };
-            return layout.encode(normalize ? normalize(full) : full);
+            const bytes = layout.encode(normalize ? normalize(full) : full);
+            if (!marker || bytes.length !== reserved) return bytes;
+            const padded = new Uint8Array(allocationSize(bytes.length));
+            padded.set(bytes);
+            return padded;
         },
         decode,
         fetchMaybe: (rpc, address, config) => fetchArtemisAccount(rpc, address, reader, config),
@@ -598,7 +678,7 @@ function compileAccountType(program, name, spec, shared) {
         fetchAll: async (rpc, addresses, config) => (await fetchArtemisAccounts(rpc, addresses, reader, config)).map(account => present(account.address, account)),
         find
     });
-    return { name, test, parts, type, size: size ?? layout.fixedSize };
+    return { name, test, parts, type, size: type.size ?? layout.fixedSize };
 }
 function fieldType(schema, field) {
     const pair = isRecord(schema) && Array.isArray(schema.fields) ? schema.fields.find(entry => Array.isArray(entry) && entry[0] === field) : undefined;

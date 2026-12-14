@@ -63,6 +63,7 @@ function reader(root, options) {
         return [found ?? refuse(path, "Nothing named " + String(link.name) + " in " + from.name + "." + group), from];
     };
     const resolving = [];
+    const token2022 = program.publicKey === "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 
     // The innermost string or bytes type behind links, for the wrappers that give it a length.
     const textOf = (node, path) => {
@@ -85,7 +86,17 @@ function reader(root, options) {
     };
     const constantOf = (node, limit, path) => {
         if (!isNode(node, "constantValueNode")) refuse(path, "Expected a constant, found " + kindOf(node));
-        return compileArtemisLayout(typeOf(node.type, limit, path)).encode(valueOf(node.value, path));
+        let type = node.type, padding = 0;
+        if (isNode(type, "preOffsetTypeNode") && type.strategy === "padded") {
+            padding = type.offset;
+            if (!Number.isSafeInteger(padding) || padding < 0 || padding > 65536) refuse(path, "Invalid constant padding");
+            type = type.type;
+        }
+        const bytes = compileArtemisLayout(typeOf(type, limit, path)).encode(valueOf(node.value, path));
+        if (!padding) return bytes;
+        const out = new Uint8Array(padding + bytes.length);
+        out.set(bytes, padding);
+        return out;
     };
     function valueOf(node, path) {
         switch (kindOf(node)) {
@@ -138,8 +149,17 @@ function reader(root, options) {
                 if (node.size !== undefined && numberOf(node.size, path) !== "u8") refuse(path, "A boolean wider than one byte is not supported");
                 return "bool";
             case "stringTypeNode": case "bytesTypeNode": return { kind: textOf(node, path), maxLength: limit, remainder: true };
+            case "hiddenPrefixTypeNode": {
+                const constants = list(node.prefix);
+                if (constants.length !== 1) refuse(path, "Expected one hidden prefix");
+                return { kind: "hiddenPrefix", bytes: constantOf(constants[0], limit, path), item: typeOf(node.type, limit, path) };
+            }
             case "sizePrefixTypeNode": {
-                const prefix = prefixOf(node.prefix, path), kind = textOf(node.type, path);
+                const prefix = prefixOf(node.prefix, path);
+                if (isNode(node.type, "structTypeNode") || isNode(node.type, "tupleTypeNode")) {
+                    return { kind: "sizePrefix", prefix, maxLength: within(limit, prefix), item: typeOf(node.type, limit, path) };
+                }
+                const kind = textOf(node.type, path);
                 return prefix === "u32" ? { kind, maxLength: within(limit, prefix) } : { kind, maxLength: within(limit, prefix), prefix };
             }
             case "fixedSizeTypeNode": return { kind: textOf(node.type, path), length: node.size };
@@ -162,7 +182,9 @@ function reader(root, options) {
             case "mapTypeNode": {
                 const extent = extentOf(node.count, limit, path);
                 if (own(extent, "length") || own(extent, "remainder")) refuse(path, "A map needs a count prefix");
-                return { kind: "map", key: typeOf(node.key, limit, path), value: typeOf(node.value, limit, path), ...extent };
+                const map = { kind: "map", key: typeOf(node.key, limit, path), value: typeOf(node.value, limit, path), ...extent };
+                if (token2022 && resolving.includes(program.name + ".extension")) map.order = "insertion";
+                return map;
             }
             case "tupleTypeNode": return { kind: "tuple", items: list(node.items).map((item, i) => typeOf(item, limit, path + "[" + i + "]")) };
             case "structTypeNode": return structOf(node, limit, path);
@@ -331,6 +353,22 @@ function reader(root, options) {
             return { field: rule.name, value: valueOf(field.defaultValue, path + "." + rule.name) };
         });
         if (rules.length > 0) out.discriminators = rules;
+        // The IDL lists only unextended sizes. The program reserves 355 for
+        // multisig and treats a zero extension tag as the start of free space.
+        if (token2022 && (node.name === "mint" || node.name === "token")) {
+            const [name, tail] = out.type.fields.at(-1) ?? [];
+            const prefix = tail?.item, array = prefix?.item;
+            const mint = node.name === "mint", size = mint ? 82 : 165;
+            if (name !== "extensions" || tail.kind !== "option" || !tail.remainder ||
+                prefix?.kind !== "hiddenPrefix" || prefix.bytes.length !== 166 - size ||
+                prefix.bytes.at(-1) !== (mint ? 1 : 2) || array?.kind !== "array" || !array.remainder ||
+                array.item?.kind !== "union" || array.item.tag !== "u16" || array.item.names[0] !== "uninitialized" ||
+                rules.length !== 1 || rules[0].size !== size) refuse(path, "Unrecognized Token-2022 account layout");
+            array.zeroTerminated = true;
+            array.item.names.shift();
+            array.item.variants.shift();
+            out.extension = { offset: size, bytes: prefix.bytes, reservedSize: 355 };
+        }
         // Fields with a value of their own, such as a discriminator, are filled in when a record is
         // encoded: always when the IDL omits them from the input, otherwise when the record leaves them out.
         const fixed = {}, defaults = {};

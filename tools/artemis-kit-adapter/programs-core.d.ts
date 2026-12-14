@@ -72,6 +72,8 @@ export interface ArtemisInstructionDefinition {
     }[];
 }
 export interface ArtemisAccountTypeDefinition {
+    /** A padded account marker before a trailing list of u16 type, u16 length and payload records. */
+    readonly extension?: { readonly offset: number; readonly bytes: Uint8Array; readonly reservedSize: number };
     readonly type: ArtemisWireSchema;
     readonly size?: number;
     readonly discriminators?: readonly ArtemisDiscriminatorDefinition[];
@@ -105,6 +107,7 @@ export interface ArtemisProgramDefinition {
 
 type Wide = "u64" | "i64" | "u128" | "i128" | "u256" | "i256";
 type Named<K extends string, T, M extends "in" | "out"> =
+    T extends { kind: "sizePrefix" | "hiddenPrefix"; item: infer I } ? Named<K, I, M> :
     T extends { kind: "struct" } ? { readonly __kind: K } & Shaped<T, M> :
     T extends { kind: "tuple" } ? { readonly __kind: K; readonly fields: Shaped<T, M> } : { readonly __kind: K; readonly value: Shaped<T, M> };
 type Shaped<S, M extends "in" | "out"> =
@@ -114,6 +117,7 @@ type Shaped<S, M extends "in" | "out"> =
     S extends string ? number :
     S extends { kind: "bytes" } ? Uint8Array :
     S extends { kind: "utf8" } ? string :
+    S extends { kind: "sizePrefix" | "hiddenPrefix"; item: infer I } ? Shaped<I, M> :
     S extends { kind: "option"; item: infer I } ? Shaped<I, M> | null | (M extends "in" ? undefined : never) :
     S extends { kind: "array" | "sentinelArray"; item: infer I } ? readonly Shaped<I, M>[] :
     S extends { kind: "tuple"; items: infer I extends readonly unknown[] } ? { readonly [K in keyof I]: Shaped<I[K], M> } :
@@ -190,6 +194,16 @@ export interface ArtemisInstruction<N extends string, I> {
     readonly accountNames: readonly string[];
 }
 
+type ExtensionMethods<E extends { readonly __kind: string }, S> = {
+    /** Account space for rent and allocation. Omit extensions for a base account, pass [] to include the marker. */
+    sizeForExtensions(extensions?: Shaped<S, "in"> extends { extensions: infer I } ? I : never): number;
+    /** Read the first matching extension. Skips other payloads by length, without validating their contents or later entries. */
+    readExtension<K extends E["__kind"]>(source: Uint8Array | { readonly data: Uint8Array }, kind: K): Extract<E, { readonly __kind: K }> | undefined;
+};
+type ProgramAccount<N extends string, A> = A extends { type: infer S } ? ArtemisProgramAccountType<N, S> &
+    (A extends { extension: unknown } ? Shaped<S, "out"> extends { extensions: readonly (infer E extends { __kind: string })[] | null }
+        ? ExtensionMethods<E, S> : {} : {}) : ArtemisProgramAccountType<N, unknown>;
+
 export interface ArtemisProgramAccountType<N extends string, S> {
     readonly name: N;
     readonly layout: ArtemisBinaryLayout<S extends ArtemisWireSchema ? ArtemisWireValue<S> : unknown>;
@@ -197,7 +211,7 @@ export interface ArtemisProgramAccountType<N extends string, S> {
     matches(source: Uint8Array | { readonly data?: Uint8Array }): boolean;
     /** The account data for a record. Fields the definition gives a value are filled in. */
     encode(value: { readonly [K in keyof Shaped<S, "in">]?: Shaped<S, "in">[K] }): Uint8Array<ArrayBuffer>;
-    /** Bytes after the record are ignored, as Kit's decoders ignore them. */
+    /** Trailing bytes are ignored unless the account has a trailing field such as an extension list. */
     decode(data: Uint8Array): Shaped<S, "out">;
     decode<TAddress extends string>(account: ArtemisMaybeAccount<Uint8Array, TAddress>): ArtemisMaybeAccount<Shaped<S, "out">, TAddress>;
     /** Fails when there is no account at the address. */
@@ -220,7 +234,7 @@ export interface ArtemisProgram<D extends ArtemisProgramDefinition = ArtemisProg
     readonly name: string;
     readonly address: ArtemisAddressText;
     readonly instructions: { readonly [N in keyof Group<D, "instructions"> & string]: ArtemisInstruction<N, Group<D, "instructions">[N]> };
-    readonly accounts: { readonly [N in keyof Group<D, "accounts"> & string]: ArtemisProgramAccountType<N, Group<D, "accounts">[N] extends { type: infer S } ? S : unknown> };
+    readonly accounts: { readonly [N in keyof Group<D, "accounts"> & string]: ProgramAccount<N, Group<D, "accounts">[N]> };
     /** Program-derived addresses, found synchronously. */
     readonly pdas: { readonly [N in keyof Group<D, "pdas"> & string]: (seeds: SeedInput<Group<D, "pdas">[N]>, config?: { readonly programAddress?: string | { readonly address: string } }) => readonly [address: ArtemisAddressText, bump: number] };
     readonly errors: { readonly [N in ErrorNames<D>]: ArtemisProgramErrorInfo<N> };

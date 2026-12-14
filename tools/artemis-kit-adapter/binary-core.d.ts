@@ -28,8 +28,15 @@ export type ArtemisWireSchema = ArtemisWireScalar
     | { readonly kind: "option"; readonly item: ArtemisWireSchema; readonly tag?: ArtemisWireTag | "none"; readonly fixed?: true; readonly remainder?: never }
     /** No tag: present when bytes remain. Only valid as the last thing in the layout. */
     | { readonly kind: "option"; readonly item: ArtemisWireSchema; readonly remainder: true; readonly tag?: never; readonly fixed?: never }
+    /** The prefix counts payload bytes. The child must consume exactly that window. */
+    | { readonly kind: "sizePrefix"; readonly prefix: ArtemisWireLengthPrefix; readonly maxLength: number; readonly item: ArtemisWireSchema }
+    | { readonly kind: "hiddenPrefix"; readonly bytes: Uint8Array; readonly item: ArtemisWireSchema }
     | ({ readonly kind: "array"; readonly item: ArtemisWireSchema } & (ArtemisWireExtent | ArtemisWireCounted))
+    /** A zero u16 tag marks unused space in a trailing extension list. */
+    | { readonly kind: "array"; readonly item: ArtemisWireSchema; readonly remainder: true; readonly zeroTerminated: true; readonly maxLength: number }
     | { readonly kind: "map"; readonly key: ArtemisWireKeySchema; readonly value: ArtemisWireSchema; readonly maxLength: number; readonly prefix?: ArtemisWireLengthPrefix }
+    /** Keep entry order for maps with primitive keys. Byte keys require canonical comparison. */
+    | { readonly kind: "map"; readonly order: "insertion"; readonly key: Exclude<ArtemisWireKeySchema, { kind: "bytes" }>; readonly value: ArtemisWireSchema; readonly maxLength: number; readonly prefix?: ArtemisWireLengthPrefix }
     | { readonly kind: "set"; readonly item: ArtemisWireKeySchema; readonly maxLength: number; readonly prefix?: ArtemisWireLengthPrefix }
     | { readonly kind: "sentinelArray"; readonly item: ArtemisWireSchema; readonly sentinel: Uint8Array; readonly maxLength: number }
     /** `names`, one per variant in order, are not used by the layout: a program client reads and writes a named union as { __kind: "Name", ... }. */
@@ -49,6 +56,7 @@ export type ArtemisWireValue<S extends ArtemisWireSchema> =
     S extends ArtemisWireScalar ? number :
     S extends { kind: "bytes" } ? Uint8Array :
     S extends { kind: "utf8" } ? string :
+    S extends { kind: "sizePrefix" | "hiddenPrefix"; item: infer I extends ArtemisWireSchema } ? ArtemisWireValue<I> :
     S extends { kind: "option"; item: infer I extends ArtemisWireSchema } ? ArtemisWireValue<I> | null :
     S extends { kind: "array" | "sentinelArray"; item: infer I extends ArtemisWireSchema } ? readonly ArtemisWireValue<I>[] :
     S extends { kind: "map"; key: infer K extends ArtemisWireKeySchema; value: infer V extends ArtemisWireSchema } ? ReadonlyMap<ArtemisWireValue<K>, ArtemisWireValue<V>> :

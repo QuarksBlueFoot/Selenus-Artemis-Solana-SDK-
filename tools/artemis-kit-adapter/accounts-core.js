@@ -184,7 +184,7 @@ function fetchArtemisAccountFields(rpc, addresses, layout, fields, config) {
  * the layout's size and constants and by `where`. With `fields`, only those
  * fields are fetched and decoded.
  */
-async function findArtemisProgramAccounts(rpc, programAddress, layout, options) {
+async function findArtemisProgramAccounts(rpc, programAddress, layout, options, excludedSize) {
     requireRpc(rpc, "getProgramAccounts");
     requireLayout(layout);
     const { where, fields, filters: more, withContext: _, ...config } = options ?? {};
@@ -196,7 +196,12 @@ async function findArtemisProgramAccounts(rpc, programAddress, layout, options) 
     const response = await rpc.getProgramAccounts(programAddress, settings).send({ abortSignal });
     const list = Array.isArray(response) ? response : response?.value;
     if (!Array.isArray(list)) throw new Error("The node did not answer a list of accounts");
-    return Object.freeze(list.map(({ pubkey, account }) => slice === undefined
+    const matches = excludedSize === undefined ? list : list.filter(({ pubkey, account }) => {
+        if (account.space != null) return Number(account.space) !== excludedSize;
+        if (settings.dataSlice) throw new Error("Account " + pubkey + " is missing the full size of its sliced data");
+        return bytesOf(pubkey, account).length !== excludedSize;
+    });
+    return Object.freeze(matches.map(({ pubkey, account }) => slice === undefined
         ? parseArtemisAccount(pubkey, account, layout)
         : project(layout, names, slice, pubkey, account)));
 }

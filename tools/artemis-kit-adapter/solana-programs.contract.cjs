@@ -8,7 +8,7 @@ const { findArtemisProgramAddress } = require("./keys-core.js");
 const { encodeArtemisAddress, decodeArtemisAddress } = require("./address-core.js");
 
 const { artemisSystemProgram, artemisTokenProgram, artemisAssociatedTokenProgram, artemisComputeBudgetProgram, artemisMemoProgram,
-    artemisAddressLookupTableProgram, artemisStakeProgram, artemisSolanaProgramDefinition } = programs;
+    artemisAddressLookupTableProgram, artemisStakeProgram, artemisToken2022Program, artemisSolanaProgramDefinition } = programs;
 const address = n => encodeArtemisAddress(new Uint8Array(32).fill(n));
 const raw = text => decodeArtemisAddress(text);
 const signer = n => ({ address: address(n), signTransactions: async () => [] });
@@ -122,8 +122,8 @@ test("the bundled programs read instructions, accounts and errors back", async (
 });
 
 test("a bundled client is shared until it is given options, and its definition is plain data", () => {
-    const names = ["system", "token", "associatedToken", "computeBudget", "memo", "addressLookupTable", "stake"];
-    const clients = [artemisSystemProgram, artemisTokenProgram, artemisAssociatedTokenProgram, artemisComputeBudgetProgram, artemisMemoProgram, artemisAddressLookupTableProgram, artemisStakeProgram];
+    const names = ["system", "token", "associatedToken", "computeBudget", "memo", "addressLookupTable", "stake", "token2022"];
+    const clients = [artemisSystemProgram, artemisTokenProgram, artemisAssociatedTokenProgram, artemisComputeBudgetProgram, artemisMemoProgram, artemisAddressLookupTableProgram, artemisStakeProgram, artemisToken2022Program];
     assert.deepStrictEqual(Object.keys(programs).sort(), [...clients.map(client => "artemis" + client().name[0].toUpperCase() + client().name.slice(1) + "Program"), "artemisSolanaProgramDefinition"].sort());
     clients.forEach((client, i) => {
         assert.equal(client(), client());
@@ -141,7 +141,7 @@ test("a bundled client is shared until it is given options, and its definition i
         definition.instructions = {};
         assert.ok(Object.keys(artemisSolanaProgramDefinition(names[i]).instructions).length > 0);
     });
-    for (const name of ["token2022", "__proto__", "constructor", "", undefined, 1]) assert.throws(() => artemisSolanaProgramDefinition(name), TypeError);
+    for (const name of ["unknown", "__proto__", "constructor", "", undefined, 1]) assert.throws(() => artemisSolanaProgramDefinition(name), TypeError);
     // A caller's resolver replaces the bundled one, and the bundled one stays for everyone else.
     const payer = signer(1), tables = artemisAddressLookupTableProgram({ payer, identity: payer, resolvers: { resolveExtendLookupTableBytes: () => 7 } });
     assert.equal(tables.instructions.extendLookupTable({ address: address(10), addresses: [address(11)] }).byteDelta, 7);
@@ -150,4 +150,158 @@ test("a bundled client is shared until it is given options, and its definition i
     const definition = artemisSolanaProgramDefinition("memo");
     definition.errors = { tooLong: { code: 1, message: "The memo is too long" } };
     assert.equal(defineArtemisProgram(definition).getError(1).name, "tooLong");
+});
+
+const baseMint = { supply: 5n, decimals: 6, isInitialized: true };
+const baseToken = { mint: address(2), owner: address(3), amount: 7n, state: "initialized", delegatedAmount: 0n };
+test("Token-2022 identifies both base sizes and checks the padded account type", () => {
+    const program = artemisToken2022Program(), { mint, token } = program.accounts;
+    const plain = join(new Uint8Array(36), u64(5), 6, 1, new Uint8Array(36));
+    const balance = join(raw(baseToken.mint), raw(baseToken.owner), u64(7), new Uint8Array(36), 1, new Uint8Array(56));
+    assert.deepEqual(mint.encode(baseMint), plain);
+    assert.deepEqual(token.encode(baseToken), balance);
+    assert.equal(mint.decode(plain).extensions, null);
+    assert.equal(token.decode(balance).extensions, null);
+    assert.equal(program.identifyAccount(plain), "mint");
+    assert.equal(program.identifyAccount(balance), "token");
+    assert.equal(mint.sizeForExtensions(), 82);
+    assert.equal(mint.sizeForExtensions([]), 166);
+    assert.equal(token.sizeForExtensions(null), 165);
+    assert.equal(token.sizeForExtensions([]), 166);
+    assert.equal(mint.size, undefined);
+    assert.equal(token.size, undefined);
+    const extended = join(plain, new Uint8Array(83), 1);
+    assert.deepEqual(mint.encode({ ...baseMint, extensions: [] }), extended);
+    assert.deepEqual(mint.decode(extended).extensions, []);
+    const wire = join(extended, 9, 0, 0, 0);
+    assert.equal(program.identifyAccount({ data: wire }), "mint");
+    assert.deepEqual(mint.decode(wire).extensions, [{ __kind: "NonTransferable" }]);
+    assert.equal(token.matches(wire), false);
+    assert.throws(() => token.decode(wire), RangeError);
+    for (const at of [82, 164, 165]) {
+        const corrupt = wire.slice();
+        corrupt[at] = 3;
+        assert.equal(mint.matches(corrupt), false);
+        assert.equal(program.identifyAccount(corrupt), undefined);
+        assert.throws(() => mint.decode(corrupt), RangeError);
+    }
+    for (const n of [81, 83, 164, 165]) assert.throws(() => mint.decode(wire.slice(0, n)), RangeError);
+});
+
+test("Token-2022 reads each extension inside its declared length and stops at free space", () => {
+    const program = artemisToken2022Program(), { token } = program.accounts;
+    const withheldAmount = (1n << 64n) - 1n;
+    const extensions = [{ __kind: "ImmutableOwner" }, { __kind: "TransferFeeAmount", withheldAmount }];
+    const header = join(token.encode(baseToken), 2);
+    const wire = join(header, 7, 0, 0, 0, 2, 0, 8, 0, u64(withheldAmount));
+    assert.deepEqual(token.encode({ ...baseToken, extensions }), wire);
+    assert.equal(program.identifyAccount(wire), "token");
+    assert.deepEqual(token.decode(wire).extensions, extensions);
+    for (const rest of [[0], [0, 0], [0, 0, 3, 4, 5]]) assert.deepEqual(token.decode(join(wire, rest)).extensions, extensions);
+    for (const n of [167, 168, 169, 171, 172, 173, 174, 181]) assert.throws(() => token.decode(wire.slice(0, n)), RangeError);
+    for (const [at, value] of [[166, 255], [168, 1], [172, 7], [172, 9]]) {
+        const bad = wire.slice();
+        bad[at] = value;
+        assert.throws(() => token.decode(bad), RangeError);
+    }
+    assert.throws(() => token.encode({ ...baseToken, extensions: [{ __kind: "Uninitialized" }] }), RangeError);
+});
+
+test("Token-2022 metadata keeps its key order and leaves the multisig size unambiguous", () => {
+    const program = artemisToken2022Program(), { mint } = program.accounts;
+    const meta = { __kind: "TokenMetadata", updateAuthority: null, mint: address(3), symbol: "", uri: "",
+        name: "x".repeat(105), additionalMetadata: new Map() };
+    const wire = mint.encode({ ...baseMint, extensions: [meta] });
+    assert.equal(wire.length, 357);
+    assert.equal(mint.sizeForExtensions([meta]), 357);
+    assert.deepEqual(wire.slice(166, 170), Uint8Array.of(19, 0, 185, 0));
+    assert.deepEqual(wire.slice(355), new Uint8Array(2));
+    assert.deepEqual(mint.decode(wire).extensions, [meta]);
+    assert.equal(program.identifyAccount(wire), "mint");
+    const reserved = wire.slice(0, 355);
+    assert.equal(program.identifyAccount(reserved), "multisig");
+    assert.equal(mint.matches(reserved), false);
+    assert.throws(() => mint.decode(reserved), RangeError);
+    const pairs = [["z", "\u2603"], ["a", "two"]];
+    const rich = { ...meta, name: "\u00e9", additionalMetadata: new Map(pairs) };
+    const bytes = mint.encode({ ...baseMint, extensions: [rich, { __kind: "NonTransferable" }] });
+    const decoded = mint.decode(bytes);
+    assert.deepEqual([...decoded.extensions[0].additionalMetadata], pairs);
+    assert.deepEqual(mint.encode(decoded), bytes);
+    bytes[168]--;
+    assert.throws(() => mint.decode(bytes), RangeError);
+});
+
+test("a Token-2022 scan projects both forms, merges addresses and excludes multisigs", async () => {
+    const program = artemisToken2022Program(), { mint } = program.accounts;
+    const plain = mint.encode(baseMint), extended = mint.encode({ ...baseMint, supply: 9n, extensions: [] });
+    const reserved = new Uint8Array(355);
+    reserved.set(extended);
+    const requests = [];
+    let includeSpace = true;
+    const rpc = { getProgramAccounts(owner, options) {
+        assert.equal(owner, program.address);
+        requests.push(options);
+        const row = (id, bytes) => {
+            const cut = options.dataSlice;
+            const data = cut ? bytes.slice(cut.offset, cut.offset + cut.length) : bytes;
+            return { pubkey: address(id), account: { data: [Buffer.from(data).toString("base64"), "base64"],
+                owner, executable: false, lamports: 5n, space: includeSpace ? BigInt(bytes.length) : undefined } };
+        };
+        return { send: async () => options.filters[0].dataSize
+            ? [row(1, plain), row(2, plain)]
+            : [row(2, extended), row(3, reserved), row(4, extended)] };
+    } };
+    const found = await mint.find(rpc, { fields: ["supply"], where: { decimals: 6 } });
+    assert.deepEqual(found.map(entry => [entry.address, entry.data]), [
+        [address(1), { supply: 5n }], [address(2), { supply: 9n }], [address(4), { supply: 9n }]
+    ]);
+    assert.equal(requests.length, 2);
+    for (const request of requests) {
+        assert.deepEqual(request.dataSlice, { offset: 36, length: 8 });
+        assert.ok(request.filters.some(filter => filter.memcmp?.offset === 44n && filter.memcmp.bytes === "Bg=="));
+    }
+    assert.equal(requests[0].filters[0].dataSize, 82n);
+    assert.deepEqual(requests[1].filters[1].memcmp, { encoding: "base64", offset: 82n, bytes: Buffer.from(extended.slice(82)).toString("base64") });
+    includeSpace = false;
+    const full = await mint.find(rpc);
+    assert.deepEqual(full.map(entry => entry.data.extensions), [null, [], []]);
+    await assert.rejects(mint.find(rpc, { fields: ["supply"] }), /missing the full size/);
+});
+
+test("a single extension can be read across unknown types without decoding the base or unrelated payloads", () => {
+    const { token, mint } = artemisToken2022Program().accounts;
+    const plain = token.encode(baseToken), header = join(plain, 2);
+    const unknown = [222, 0, 4, 0, 2, 0, 0, 0], fee = join(2, 0, 8, 0, u64(37));
+    const wire = join(header, unknown, fee, 7, 0, 0, 0);
+    const read = bytes => token.readExtension(bytes, "TransferFeeAmount");
+    assert.throws(() => token.decode(wire), /Unknown union tag/);
+    assert.deepEqual(read({ data: wire }), { __kind: "TransferFeeAmount", withheldAmount: 37n });
+    assert.deepEqual(token.readExtension(wire, "ImmutableOwner"), { __kind: "ImmutableOwner" });
+    assert.equal(read(plain), undefined);
+    assert.equal(read(join(header, 0, 0, fee)), undefined);
+    assert.equal(read(join(header, 0)), undefined);
+    assert.equal(read(join(header, fee, 1)).withheldAmount, 37n);
+    assert.throws(() => mint.readExtension(wire, "TransferFeeAmount"), RangeError);
+    assert.throws(() => token.readExtension(wire, "Unknown"), TypeError);
+    assert.throws(() => read(join(header, 7)), RangeError);
+    assert.throws(() => read(join(header, 77, 0, 255, 255, fee)), RangeError);
+    assert.throws(() => read(join(header, 2, 0, 1, 0, 0, fee)), RangeError);
+    const limited = artemisToken2022Program({ layoutOptions: { maxItems: 1 } }).accounts.token;
+    assert.throws(() => limited.readExtension(wire, "TransferFeeAmount"), RangeError);
+    const definition = artemisSolanaProgramDefinition("token2022");
+    definition.accounts.token.extension.bytes = Uint8Array.of(3);
+    assert.throws(() => defineArtemisProgram(definition), TypeError);
+});
+
+test("the account byte limit also covers the two bytes of multisig padding", () => {
+    const { address: programAddress, accounts } = artemisSolanaProgramDefinition("token2022");
+    const { mint } = accounts;
+    const union = mint.type.fields.at(-1)[1].item.item.item;
+    union.names = ["example"];
+    union.variants = [[1, { kind: "sizePrefix", prefix: "u16", maxLength: 185, item: { kind: "bytes", length: 185 } }]];
+    const limited = defineArtemisProgram({ address: programAddress, accounts: { mint } }, { layoutOptions: { maxBytes: 355 } }).accounts.mint;
+    const extensions = [{ __kind: "Example", value: new Uint8Array(185) }];
+    assert.throws(() => limited.sizeForExtensions(extensions), /padded size/);
+    assert.throws(() => limited.encode({ ...baseMint, extensions }), /padded size/);
 });

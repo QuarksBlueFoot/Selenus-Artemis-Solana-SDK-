@@ -125,3 +125,43 @@ test("wide integers and IEEE floats project from unaligned windows", () => {
         assert.throws(() => compile({ kind: "map", key: scalar, value: "bool", maxLength: 1 }), RangeError);
     }
 });
+
+test("a byte count bounds only its payload, including nested remainders and write schedules", () => {
+    const wrap = (item, maxLength = 64) => ({ kind: "sizePrefix", prefix: "u16", maxLength, item });
+    const hidden = { kind: "hiddenPrefix", bytes: Uint8Array.of(9), item: wrap({ kind: "bytes", maxLength: 3, remainder: true }) };
+    const codec = compile(struct([["body", wrap(struct([["value", hidden], ["flag", "bool"]]))], ["next", "u8"]]));
+    const input = { body: { value: Uint8Array.of(6, 7), flag: true }, next: 8 };
+    const bytes = Uint8Array.of(6, 0, 9, 2, 0, 6, 7, 1, 8);
+    assert.equal(codec.getSizeFromValue(input), bytes.length);
+    assert.deepEqual(codec.encode(input), bytes);
+    assert.deepEqual(codec.decode(bytes), input);
+    const frame = new Uint8Array(bytes.length + 5).fill(13);
+    assert.equal(codec.write(input, frame, 2), 2 + bytes.length);
+    assert.deepEqual(codec.read(frame, 2), [input, 2 + bytes.length]);
+    for (const [at, n] of [[0, 5], [0, 7], [2, 10], [3, 1], [3, 3]]) {
+        const bad = bytes.slice();
+        bad[at] = n;
+        assert.throws(() => codec.decode(bad), RangeError);
+    }
+    const fixed = compile(wrap("u16", 2));
+    assert.equal(fixed.fixedSize, 4);
+    assert.deepEqual(fixed.encode(513), Uint8Array.of(2, 0, 1, 2));
+    assert.throws(() => compile(wrap("u32", 3)), RangeError);
+    const short = compile(wrap({ kind: "utf8", maxLength: 8, remainder: true }, 2));
+    assert.throws(() => short.encode("\u20ac"), RangeError);
+    assert.throws(() => short.decode(Uint8Array.of(3, 0, 65, 66, 67)), RangeError);
+});
+
+test("insertion-ordered maps preserve text key order and reject repeated wire keys", () => {
+    const schema = { kind: "map", order: "insertion", maxLength: 4, prefix: "u8", key: { kind: "utf8", maxLength: 8, prefix: "u8" }, value: "u8" };
+    const codec = compile(schema);
+    const pairs = [["z", 1], ["a", 2]];
+    const wire = Uint8Array.of(2, 1, 122, 1, 1, 97, 2);
+    assert.deepEqual(codec.encode(new Map(pairs)), wire);
+    assert.deepEqual([...codec.decode(wire)], pairs);
+    assert.throws(() => codec.decode(Uint8Array.of(2, 1, 97, 1, 1, 97, 2)), /duplicate/);
+    assert.throws(() => compile({ ...schema, key: fixed(1) }), RangeError);
+    const array = { kind: "array", zeroTerminated: true, remainder: true, maxLength: 1 };
+    assert.throws(() => compile({ ...array, item: "u16" }), RangeError);
+    assert.throws(() => compile({ ...array, item: { kind: "union", tag: "u16", variants: [[0, "u8"]] } }), RangeError);
+});

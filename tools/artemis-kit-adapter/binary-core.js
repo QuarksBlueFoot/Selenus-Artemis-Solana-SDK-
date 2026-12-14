@@ -213,6 +213,52 @@ function compileArtemisLayout(schema, options = {}) {
             if (!tail) fail("A remainder field must come last");
             if (s.length !== undefined || s.countFrom !== undefined || s.prefix !== undefined) fail("A remainder field takes no length");
         }
+        if (s.kind === "sizePrefix") {
+            const prefix = counter(s.prefix, LENGTHS, "byte length prefix");
+            const item = node(s.item, depth + 1, undefined, true);
+            const limit = integer(s.maxLength, 0, Math.min(prefix.max, HARD_BYTES), "payload length");
+            if (item.min > limit) fail("Payload cannot fit its length prefix");
+            const width = n => sum(prefix.width(n), n, maxBytes);
+            const fixed = item.fixed === undefined ? undefined : width(item.fixed);
+            return { fixed, min: width(item.min),
+                size(v, b) {
+                    // Reserve the length before the child's own write schedule.
+                    const plans = b.retainPlans && item.fixed === undefined ? (b.plans ??= []) : null;
+                    const slot = plans ? plans.push(0) - 1 : 0;
+                    const n = item.size(v, b);
+                    if (n > limit) fail("Payload exceeds its byte length limit");
+                    if (plans) plans[slot] = n;
+                    return width(n);
+                },
+                write(v, c) {
+                    const n = item.fixed ?? c.plans[c.planAt++];
+                    prefix.write(n, c);
+                    const start = c.at;
+                    item.write(v, c);
+                    if (c.at !== start + n) fail("Payload size changed during write");
+                },
+                read(c) {
+                    const n = prefix.read(c);
+                    if (n > limit || n > c.end - c.at) fail("Invalid payload byte length");
+                    const end = c.end;
+                    c.end = c.at + n;
+                    const value = item.read(c);
+                    if (c.at !== c.end) fail("Unconsumed payload bytes");
+                    c.end = end;
+                    return value;
+                }
+            };
+        }
+        if (s.kind === "hiddenPrefix") {
+            const prefix = node({ kind: "constant", bytes: s.bytes }, depth + 1);
+            const item = node(s.item, depth + 1, undefined, tail);
+            const width = n => sum(prefix.fixed, n, maxBytes);
+            return { fixed: item.fixed === undefined ? undefined : width(item.fixed), min: width(item.min),
+                size(v, b) { return width(item.size(v, b)); },
+                write(v, c) { prefix.write(undefined, c); item.write(v, c); },
+                read(c) { prefix.read(c); return item.read(c); }
+            };
+        }
         if (s.kind === "bytes" || s.kind === "utf8") {
             const string=s.kind==="utf8", fixed=s.length!==undefined, rest=s.remainder===true;
             const countFrom=countLink(s,prior),dependent=countFrom!==undefined;
@@ -324,6 +370,10 @@ function compileArtemisLayout(schema, options = {}) {
             if((fixed||dependent)&&s.prefix!==undefined)fail("A length prefix needs a variable length");
             const limit=integer(fixed?s.length:s.maxLength,0,HARD_ITEMS,"array count"),item=node(s.item,depth+1);
             if(rest&&!item.min)fail("Remainder array items need a minimum width");
+            const zeroEnd = s.zeroTerminated === true;
+            if (zeroEnd && (!rest || s.item?.kind !== "union" || s.item.tag !== "u16" || s.item.variants.some(([tag]) => tag === 0))) {
+                fail("A zero terminator needs a remainder array of nonzero u16 variants");
+            }
             const prefix=fixed||dependent||rest?null:counter(s.prefix??"u32",LENGTHS,"length prefix");
             if(prefix&&limit>prefix.max)fail("maxLength exceeds its length prefix");
             // An array that never holds an item is zero bytes wide whatever its item is.
@@ -337,6 +387,10 @@ function compileArtemisLayout(schema, options = {}) {
                         // Every item is at least one byte wide, so this loop always advances.
                         const out=[];
                         while(c.at<c.end){
+                            if (zeroEnd && c.bytes[c.at] === 0 && (c.at + 1 === c.end || c.bytes[c.at + 1] === 0)) {
+                                c.at = c.end;
+                                break;
+                            }
                             if(out.length>=limit)fail("Remainder array count exceeded");
                             if(item.min>c.end-c.at)fail("Truncated remainder item");
                             charge(c,1);out.push(item.read(c));
@@ -352,6 +406,8 @@ function compileArtemisLayout(schema, options = {}) {
             const limit=integer(s.maxLength,0,HARD_ITEMS,"collection count");
             const prefix=counter(s.prefix??"u32",LENGTHS,"length prefix");
             if(limit>prefix.max)fail("maxLength exceeds its length prefix");
+            const ordered = map && s.order === "insertion";
+            if (s.order !== undefined && (!ordered || s.key?.kind === "bytes")) fail("Invalid collection order");
             const shape=map?s.key:s.item,compare=keyComparator(shape);
             // Keys are sized in the caller's order and written in sorted order,
             // so an address key is converted at each step instead of scheduled.
@@ -369,9 +425,11 @@ function compileArtemisLayout(schema, options = {}) {
                 const entries=map?[...Map.prototype.entries.call(v)]:[...Set.prototype.values.call(v)];
                 let bytes=prefix.width(n);
                 for(const entry of entries)bytes=sum(bytes,key.size(map?entry[0]:entry,b),maxBytes);
-                entries.sort(map?(a,b)=>compare(a[0],b[0]):compare);
-                for(let i=1;i<entries.length;i++)if(compare(map?entries[i-1][0]:entries[i-1],map?entries[i][0]:entries[i])===0)
-                    fail("Duplicate canonical collection key");
+                if (!ordered) {
+                    entries.sort(map?(a,b)=>compare(a[0],b[0]):compare);
+                    for(let i=1;i<entries.length;i++)if(compare(map?entries[i-1][0]:entries[i-1],map?entries[i][0]:entries[i])===0)
+                        fail("Duplicate canonical collection key");
+                }
                 // Store the sorted schedule before descending into map values.
                 // Nested collection schedules are consumed in the same order.
                 if(b.retainPlans)(b.plans??=[]).push(entries);
@@ -395,7 +453,7 @@ function compileArtemisLayout(schema, options = {}) {
                         // Keys are owned even when ordinary byte fields are borrowed.
                         const borrow=c.borrow;c.borrow=false;
                         let k;try{k=key.read(c);}finally{c.borrow=borrow;}
-                        if(i&&compare(previous,k)>=0)fail("Noncanonical collection order or duplicate key");
+                        if (ordered ? out.has(k) : i && compare(previous,k) >= 0) fail("Noncanonical collection order or duplicate key");
                         previous=k;
                         if(map)out.set(k,value.read(c));else out.add(k);
                     }
@@ -545,8 +603,7 @@ function compileArtemisLayout(schema, options = {}) {
     }
     function write(value,bytes,offset=0){
         byteArray(bytes);integer(offset,0,bytes.length,"offset");
-        // Only visited collection, address and sentinel nodes record a schedule or
-        // a staging requirement. Unselected variants and absent options stay direct.
+        // Unselected variants and absent options need no write schedule or staging.
         const budget={items:maxItems,target:bytes.buffer,retainPlans:true};
         const n=cap(root.size(value,budget));
         if(n>bytes.length-offset)fail("Insufficient destination bytes");

@@ -255,7 +255,7 @@ structuralRpc.getBlockTime(5);
 // Program clients need no upstream package: a definition types its own instructions, accounts, derived addresses and errors.
 import { defineArtemisProgram, ArtemisProgramError, type ArtemisProgram, type ArtemisProgramInstruction, type ArtemisProgramDefinition } from "@selenus/artemis-core/programs";
 import { artemisProgramFromCodama, artemisProgramDefinitionFromCodama, ArtemisCodamaError } from "@selenus/artemis-core/codama";
-import { artemisSystemProgram, artemisTokenProgram, artemisAssociatedTokenProgram, artemisComputeBudgetProgram, artemisMemoProgram, artemisStakeProgram, artemisSolanaProgramDefinition } from "@selenus/artemis-core/solana-programs";
+import { artemisSystemProgram, artemisTokenProgram, artemisAssociatedTokenProgram, artemisComputeBudgetProgram, artemisMemoProgram, artemisStakeProgram, artemisToken2022Program, artemisSolanaProgramDefinition } from "@selenus/artemis-core/solana-programs";
 const coreSigner = { address: "11111111111111111111111111111111", signTransactions: async () => [] };
 const coreSystem = artemisSystemProgram({ payer: coreSigner }), coreToken = artemisTokenProgram();
 const coreTransfer: ArtemisProgramInstruction = coreSystem.instructions.transferSol({ source: coreSigner, destination: "destination", amount: 5 });
@@ -293,4 +293,28 @@ coreVault.instructions.close({ vault: "vault", mode: "burn" });
 // @ts-expect-error the vault account is required
 coreVault.instructions.close({ mode: "keep" });
 // @ts-expect-error only bundled programs have a bundled definition
-artemisSolanaProgramDefinition("token2022");
+artemisSolanaProgramDefinition("unknown");
+const coreMint2022 = artemisToken2022Program().accounts.mint;
+const mintSpace: number = coreMint2022.sizeForExtensions([{ __kind: "NonTransferable" }]);
+void mintSpace;
+// @ts-expect-error the zero tag ends the list and cannot be written as a payload
+coreMint2022.sizeForExtensions([{ __kind: "Uninitialized" }]);
+const coreExtendedMint = coreMint2022.decode(coreMint2022.encode({
+    supply: 1n, decimals: 6, isInitialized: true,
+    extensions: [{ __kind: "NonTransferable" }, { __kind: "PermanentDelegate", delegate: "address" }]
+}));
+for (const extension of coreExtendedMint.extensions ?? []) {
+    if (extension.__kind === "PermanentDelegate") {
+        const delegate: string | null = extension.delegate;
+        void delegate;
+        // @ts-expect-error withheldAmount belongs to TransferFeeAmount
+        void extension.withheldAmount;
+    }
+}
+const fee2022 = artemisToken2022Program().accounts.token.readExtension(new Uint8Array(165), "TransferFeeAmount");
+const withheld2022: bigint | undefined = fee2022?.withheldAmount;
+void withheld2022;
+// @ts-expect-error an extension kind must be declared by the client
+coreMint2022.readExtension(new Uint8Array(82), "Unknown");
+// @ts-expect-error the original Token program has no extensions
+coreToken.accounts.mint.readExtension(new Uint8Array(82), "MetadataPointer");

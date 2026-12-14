@@ -1583,7 +1583,7 @@ import * as kitToken2022Client from '@solana-program/token-2022';
 import { defineArtemisProgram } from '@selenus/artemis-kit-adapter/programs';
 import { artemisProgramDefinitionFromCodama, artemisProgramFromCodama } from '@selenus/artemis-kit-adapter/codama';
 import { artemisSystemProgram, artemisTokenProgram, artemisAssociatedTokenProgram, artemisComputeBudgetProgram, artemisMemoProgram,
-    artemisAddressLookupTableProgram, artemisStakeProgram, artemisSolanaProgramDefinition } from '@selenus/artemis-kit-adapter/solana-programs';
+    artemisAddressLookupTableProgram, artemisStakeProgram, artemisToken2022Program, artemisSolanaProgramDefinition } from '@selenus/artemis-kit-adapter/solana-programs';
 
 // The generated clients, by the name each bundled program has here: the package, the prefix of its exports, the client.
 const GENERATED_PROGRAMS = {
@@ -1593,7 +1593,8 @@ const GENERATED_PROGRAMS = {
     computeBudget: [kitComputeBudgetClient, 'ComputeBudget', artemisComputeBudgetProgram],
     memo: [kitMemoClient, 'Memo', artemisMemoProgram],
     addressLookupTable: [kitLookupTableClient, 'AddressLookupTable', artemisAddressLookupTableProgram],
-    stake: [kitStakeClient, 'Stake', artemisStakeProgram]
+    stake: [kitStakeClient, 'Stake', artemisStakeProgram],
+    token2022: [kitToken2022Client, 'Token2022', artemisToken2022Program]
 };
 
 /**
@@ -1610,6 +1611,9 @@ async function compareWithGeneratedClient(definition, program, client, title, pa
     const text = n => Array.from({ length: n }, () => 'abcdefghijklmnopqrstuvwxyz0123456789 \u00e9'[next(38)]).join('');
     const hidden = type => type.kind === 'constant' || type.kind === 'padding';
     // A value for a schema, in the shape Kit's generated functions accept: an enum is its position.
+    let extensionIndex = 0;
+    const readKinds = new Set();
+    const structVariant = item => (item.kind === 'sizePrefix' ? item.item : item).kind === 'struct';
     const valueFor = schema => {
         if (typeof schema === 'string') {
             switch (schema) {
@@ -1630,6 +1634,7 @@ async function compareWithGeneratedClient(definition, program, client, title, pa
             }
         }
         switch (schema.kind) {
+            case 'hiddenPrefix': case 'sizePrefix': return valueFor(schema.item);
             case 'utf8': return text(schema.length !== undefined ? next(schema.length) : next(Math.min(schema.maxLength, 24)));
             case 'bytes': return bytes(schema.length ?? next(Math.min(schema.maxLength, 40)));
             case 'option': return next(3) === 0 ? null : valueFor(schema.item);
@@ -1638,8 +1643,11 @@ async function compareWithGeneratedClient(definition, program, client, title, pa
             case 'tuple': return schema.items.map(valueFor);
             case 'struct': return Object.fromEntries(schema.fields.filter(([, type]) => !hidden(type)).map(([name, type]) => [name, valueFor(type)]));
             case 'union': {
-                const i = next(schema.variants.length), item = schema.variants[i][1], inner = valueFor(item), __kind = pascal(schema.names[i]);
-                return item.kind === 'struct' ? { __kind, ...inner } : { __kind, fields: inner };
+                // Cycle through every payload. Zero is the end of the extension list.
+                const i = schema.tag === 'u16' && schema.names[0] === 'transferFeeConfig'
+                    ? extensionIndex++ % schema.variants.length : next(schema.variants.length);
+                const item = schema.variants[i][1], inner = valueFor(item), __kind = pascal(schema.names[i]);
+                return structVariant(item) ? { __kind, ...inner } : { __kind, fields: inner };
             }
             case 'map': return new Map(Array.from({ length: next(4) }, () => [valueFor(schema.key), valueFor(schema.value)]));
             default: throw new Error('no generator for ' + schema.kind);
@@ -1649,6 +1657,7 @@ async function compareWithGeneratedClient(definition, program, client, title, pa
     const fromKit = (value, schema) => {
         if (typeof schema === 'string') return value;
         switch (schema.kind) {
+            case 'hiddenPrefix': case 'sizePrefix': return fromKit(value, schema.item);
             case 'option': return value.__option === 'None' ? null : fromKit(value.value, schema.item);
             case 'enum': return schema.variants[value];
             case 'array': return value.map(item => fromKit(item, schema.item));
@@ -1657,7 +1666,7 @@ async function compareWithGeneratedClient(definition, program, client, title, pa
             case 'bytes': return Uint8Array.from(value);
             case 'union': {
                 const item = schema.variants[schema.names.findIndex(entry => pascal(entry) === value.__kind)][1];
-                return item.kind === 'struct' ? { __kind: value.__kind, ...fromKit(value, item) } : { __kind: value.__kind, fields: fromKit(value.fields, item) };
+                return structVariant(item) ? { __kind: value.__kind, ...fromKit(value, item) } : { __kind: value.__kind, fields: fromKit(value.fields, item) };
             }
             default: return value;
         }
@@ -1726,11 +1735,26 @@ async function compareWithGeneratedClient(definition, program, client, title, pa
             for (const field of Object.keys(spec.defaults ?? {})) if (next(2)) delete value[field]; else untouched = false;
             // The same record goes to both: an enum by position, a safe integer where a 64-bit value is expected.
             const data = program.accounts[name].encode(value);
-            assert.deepStrictEqual(data, Uint8Array.from(codec.encode(value)), title + '.' + name + ' encode');
-            assert.deepStrictEqual(program.accounts[name].decode(data), fromKit(codec.decode(data), spec.type), title + '.' + name + ' decode');
+            const encoded = Uint8Array.from(codec.encode(value));
+            const expected = encoded.length === spec.extension?.reservedSize ? Uint8Array.of(...encoded, 0, 0) : encoded;
+            assert.deepStrictEqual(data, expected, title + '.' + name + ' encode');
+            const decoded = fromKit(codec.decode(data), spec.type);
+            assert.deepStrictEqual(program.accounts[name].decode(data), decoded, title + '.' + name + ' decode');
+            if (spec.extension) {
+                const space = client['get' + pascal(name) + 'Size'](value.extensions);
+                assert.equal(program.accounts[name].sizeForExtensions(value.extensions), space);
+                assert.equal(data.length, space);
+                for (const entry of decoded.extensions ?? []) {
+                    assert.deepStrictEqual(program.accounts[name].readExtension(data, entry.__kind), entry);
+                    readKinds.add(entry.__kind);
+                }
+            }
             if (untouched) {
                 assert.ok(program.accounts[name].matches(data));
-                if (which) assert.equal(pascal(program.identifyAccount(data)), client[title + 'Account'][which(data)]);
+                if (spec.extension && data.length > spec.extension.offset) {
+                    assert.equal(program.identifyAccount(data), name);
+                    assert.throws(() => which(data));
+                } else if (which) assert.equal(pascal(program.identifyAccount(data)), client[title + 'Account'][which(data)]);
             }
             seen.accounts++;
         }
@@ -1743,6 +1767,7 @@ async function compareWithGeneratedClient(definition, program, client, title, pa
             seen.pdas++;
         }
     }
+    if (title === 'Token2022') assert.equal(readKinds.size, 28);
     const message = client['get' + title + 'ErrorMessage'];
     for (const [name, spec] of Object.entries(definition.errors ?? {})) {
         assert.deepStrictEqual(program.getError(spec.code), { code: spec.code, name, message: message(spec.code) }, title + ' error ' + name);
@@ -1759,11 +1784,11 @@ test('the bundled program clients build, read and identify what the generated cl
         const seen = await compareWithGeneratedClient(artemisSolanaProgramDefinition(name), bundled({ payer }), client, title, payer, seed += 0x1000193);
         for (const part of Object.keys(totals)) totals[part] += seen[part];
         per[name] = seen.instructions;
-        assert.equal(bundled().address, client[title.replace(/[A-Z]/g, (letter, at) => (at ? '_' : '') + letter).toUpperCase() + '_PROGRAM_ADDRESS']);
+        assert.equal(bundled().address, client[title.replace('2022', '_2022').replace(/[A-Z]/g, (letter, at) => (at ? '_' : '') + letter).toUpperCase() + '_PROGRAM_ADDRESS']);
     }
-    assert.deepStrictEqual(per, { system: 14, token: 28, associatedToken: 3, computeBudget: 5, memo: 1, addressLookupTable: 5, stake: 17 });
+    assert.deepStrictEqual(per, { system: 14, token: 28, associatedToken: 3, computeBudget: 5, memo: 1, addressLookupTable: 5, stake: 17, token2022: 100 });
     // Every instruction of every program, sixty inputs each, none skipped.
-    assert.deepStrictEqual(totals, { instructions: 73, built: 73 * 60, refused: 0, accounts: 6 * 200, pdas: 2 * 50, errors: 47 });
+    assert.deepStrictEqual(totals, { instructions: 173, built: 173 * 60, refused: 0, accounts: 9 * 200, pdas: 2 * 50, errors: 67 });
 });
 
 const idlDirectory = process.env.ARTEMIS_IDL_DIR;
@@ -1771,7 +1796,8 @@ test('clients read from the published IDLs match the bundled data and the genera
     const idl = file => JSON.parse(readFileSync(idlDirectory + '/' + file + '.json', 'utf8'));
     // The bundled definitions are these IDLs, read by the same interpreter.
     for (const [file, program, name] of [['system', undefined, 'system'], ['token', undefined, 'token'], ['token', 'associatedToken', 'associatedToken'],
-        ['compute-budget', undefined, 'computeBudget'], ['memo', undefined, 'memo'], ['address-lookup-table', undefined, 'addressLookupTable'], ['stake', undefined, 'stake']]) {
+        ['compute-budget', undefined, 'computeBudget'], ['memo', undefined, 'memo'], ['address-lookup-table', undefined, 'addressLookupTable'], ['stake', undefined, 'stake'],
+        ['token-2022', undefined, 'token2022']]) {
         // A group the program does not have is left out of the bundled text.
         const read = Object.fromEntries(Object.entries(artemisProgramDefinitionFromCodama(idl(file), { program })).filter(([, group]) => typeof group === 'string' || Object.keys(group).length > 0));
         assert.deepStrictEqual(read, artemisSolanaProgramDefinition(name), name);
@@ -1781,15 +1807,11 @@ test('clients read from the published IDLs match the bundled data and the genera
     assert.deepStrictEqual(await compareWithGeneratedClient(record, defineArtemisProgram(record, { payer }), kitRecordClient, 'Record', payer, 0x51ed270b),
         { instructions: 5, built: 300, refused: 0, accounts: 200, pdas: 0, errors: 2 });
 
-    // Token-2022 keeps its mint and token extensions behind an offset type this reader refuses; everything else is read.
-    assert.throws(() => artemisProgramDefinitionFromCodama(idl('token-2022')), error => error.name === 'ArtemisCodamaError' && error.path === 'token2022.accounts.mint.extensions');
-    const token2022 = artemisProgramDefinitionFromCodama(idl('token-2022'), { skipUnsupported: true });
-    assert.deepStrictEqual(token2022.unsupported.map(entry => [entry.group, entry.name, entry.reason]), [
-        ['accounts', 'mint', 'Unsupported type hiddenPrefixTypeNode at token2022.accounts.mint.extensions'],
-        ['accounts', 'token', 'Unsupported type hiddenPrefixTypeNode at token2022.accounts.token.extensions']]);
-    const client = artemisProgramFromCodama(idl('token-2022'), { skipUnsupported: true, payer });
+    const token2022 = artemisProgramDefinitionFromCodama(idl('token-2022'));
+    assert.deepStrictEqual(artemisProgramDefinitionFromCodama(idl('token-2022'), { skipUnsupported: true }).unsupported, []);
+    const client = artemisProgramFromCodama(idl('token-2022'), { payer });
     assert.deepStrictEqual(await compareWithGeneratedClient(token2022, client, kitToken2022Client, 'Token2022', payer, 0x2545f491),
-        { instructions: 100, built: 6000, refused: 0, accounts: 200, pdas: 0, errors: 20 });
+        { instructions: 100, built: 6000, refused: 0, accounts: 600, pdas: 0, errors: 20 });
 });
 
 test('Kit compiles and signs instructions from the bundled clients to the bytes it produces from generated ones', async () => {
@@ -1925,4 +1947,44 @@ test('devnet runs instructions built by the bundled clients and reports a progra
     // The Token program defines code 1 as well; the message says the instruction was not one of its own.
     assert.equal(token.findError(failed, message), undefined);
     t.diagnostic('simulated ' + setup.length + ' instructions from ' + payer.address + '; token account ' + ata + ' created and read back');
+});
+
+test('devnet writes a Token-2022 mint and its associated account with extensions in simulation', { skip: !live }, async t => {
+    const rpc = createArtemisRpc(process.env.ARTEMIS_DEVNET_RPC || 'https://api.devnet.solana.com');
+    const token = artemisToken2022Program(), associated = artemisAssociatedTokenProgram();
+    const payer = createArtemisNoopSigner(await rpc.getSlotLeader().send());
+    const mint = createArtemisNoopSigner(encodeArtemisAddress(crypto.getRandomValues(new Uint8Array(32))));
+    const owner = payer.address, tokenProgram = token.address;
+    const [ata] = associated.pdas.associatedToken({ owner, tokenProgram, mint: mint.address });
+    const space = token.accounts.mint.sizeForExtensions([{ __kind: 'NonTransferable' }]);
+    const lamports = await rpc.getMinimumBalanceForRentExemption(BigInt(space)).send();
+    const { value: lifetimeConstraint } = await rpc.getLatestBlockhash({ commitment: 'confirmed' }).send();
+    const instructions = [
+        artemisSystemProgram().instructions.createAccount({ payer, newAccount: mint, lamports, space, programAddress: tokenProgram }),
+        token.instructions.initializeNonTransferableMint({ mint: mint.address }),
+        token.instructions.initializeMint2({ mint: mint.address, decimals: 6, mintAuthority: owner }),
+        associated.instructions.createAssociatedTokenIdempotent({ payer, mint: mint.address, owner, tokenProgram })
+    ];
+    const message = { version: 0, feePayer: payer, lifetimeConstraint, instructions };
+    const wire = Buffer.from(encodeWithoutKit(compileWithoutKit(message))).toString('base64');
+    const { value } = await rpc.simulateTransaction(wire, { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true,
+        commitment: 'confirmed', accounts: { encoding: 'base64', addresses: [mint.address, ata] } }).send();
+    assert.equal(value.err, null, JSON.stringify(value.err, (_, v) => typeof v === 'bigint' ? String(v) : v) + '\n' + (value.logs ?? []).join('\n'));
+    const [mintBytes, tokenBytes] = value.accounts.map(account => {
+        assert.equal(account.owner, tokenProgram);
+        return Uint8Array.from(Buffer.from(account.data[0], 'base64'));
+    });
+    for (const [bytes, name] of [[mintBytes, 'mint'], [tokenBytes, 'token']]) {
+        assert.equal(token.identifyAccount(bytes), name);
+        const type = token.accounts[name];
+        assert.deepStrictEqual(type.encode(type.decode(bytes)), bytes);
+    }
+    const account = token.accounts.token.decode(tokenBytes);
+    assert.equal(account.mint, mint.address);
+    assert.equal(account.owner, owner);
+    assert.deepStrictEqual(token.accounts.mint.readExtension(mintBytes, 'NonTransferable'), { __kind: 'NonTransferable' });
+    for (const kind of ['NonTransferableAccount', 'ImmutableOwner']) {
+        assert.deepStrictEqual(token.accounts.token.readExtension(tokenBytes, kind), { __kind: kind });
+    }
+    t.diagnostic('simulated Token-2022 mint and token account: ' + mintBytes.length + ' and ' + tokenBytes.length + ' bytes');
 });

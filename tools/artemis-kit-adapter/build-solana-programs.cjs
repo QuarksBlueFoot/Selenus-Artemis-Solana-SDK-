@@ -27,11 +27,11 @@ const SOURCES = [
         sha256: "f23e8397def424afc9b38648ca3d7b7ed7fbcfa1c690af2c910b9e556bfd4a8a", programs: [["addressLookupTable", undefined, "AddressLookupTable"]] },
     { file: "stake.json", repository: "solana-program/stake", commit: "ba25b6c883e0144f0dded94ac8448acb65237e1d", client: "@solana-program/stake@0.11.0",
         sha256: "9527f716b5f449ce809ad6d3c05b4d4e743dff6c80242531df6a2f24067a6b9a", programs: [["stake", undefined, "Stake"]] },
-    // Read by the tests only: these two are interpreted from their IDL and not bundled.
+    // Record exercises the runtime reader without a bundled definition.
     { file: "record.json", repository: "solana-program/record", commit: "e3739dd0c8c23bb9a0f049d4c9af0a5c0d4624ab", client: "@solana-program/record@0.6.0",
         sha256: "f966c9fab8b33d0724357922659619e0c059ee9e8b51a86ce3136c90e3cf39a7", programs: [] },
     { file: "token-2022.json", repository: "solana-program/token-2022", commit: "0273c2438be4de072703fa6d2c0641938a1ba0f9", client: "@solana-program/token-2022@0.20.2",
-        sha256: "13cbda7213599f3312e1b7ffd1c7f176f36ebd74dba9feabe6e9a6874dc1d5d2", programs: [] }
+        sha256: "13cbda7213599f3312e1b7ffd1c7f176f36ebd74dba9feabe6e9a6874dc1d5d2", programs: [["token2022", undefined, "Token2022"]] }
 ];
 // Functions a definition names and an IDL cannot hold. The lookup table
 // program's client carries this one by hand as well.
