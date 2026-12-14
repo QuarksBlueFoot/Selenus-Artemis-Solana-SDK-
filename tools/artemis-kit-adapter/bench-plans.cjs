@@ -11,17 +11,21 @@ const { artemisSequentialPlan, artemisParallelPlan, artemisAtomicPlan, artemisLi
     createArtemisTransactionPlanner, planArtemisTransactions, flattenArtemisPlan } = require('./plans-core.js');
 const { encodeArtemisAddress } = require('./address-core.js');
 
-let load = null;
+// --only keeps the workloads whose name contains the text, and --rounds sets the samples per side: on an engine
+// where Kit needs minutes for one of the larger plans, the smaller ones can still be measured.
+let load = null, rounds = 9;
+const only = [];
 for (let i = 2; i < process.argv.length; i += 2) {
-    const path = process.argv[i + 1];
-    if (process.argv[i] === '--kit' && path) load = createRequire(resolve(path, 'package.json'));
-    else throw new Error('Expected --kit <installed fixture directory>');
+    const flag = process.argv[i], value = process.argv[i + 1];
+    if (flag === '--kit' && value) load = createRequire(resolve(value, 'package.json'));
+    else if (flag === '--only' && value) only.push(value);
+    else if (flag === '--rounds' && Number(value) >= 1) rounds = Math.floor(Number(value));
+    else throw new Error('Expected --kit <installed fixture directory>, --only <text in a workload name> or --rounds <count>');
 }
 
 let state = 0x5eed04;
 const next = () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state >>> 24; };
 const key = () => encodeArtemisAddress(Uint8Array.from({ length: 32 }, next));
-const rounds = 9;
 const median = samples => [...samples].sort((a, b) => a - b)[samples.length >> 1];
 
 const TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', SYSTEM = '11111111111111111111111111111111';
@@ -46,7 +50,7 @@ async function main() {
     const kit = load ? load('@solana/kit') : null;
     const workloads = [];
     function workload(name, description, version, plans, options) {
-        workloads.push({ name, description, version, plans, options: options || {} });
+        if (only.length === 0 || only.some(text => name.includes(text))) workloads.push({ name, description, version, plans, options: options || {} });
     }
     const transfers = count => Array.from({ length: count }, transfer);
     const pairs = count => Array.from({ length: count }, createAndInitialize);

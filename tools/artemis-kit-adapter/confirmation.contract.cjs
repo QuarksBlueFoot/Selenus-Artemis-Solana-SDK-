@@ -9,6 +9,7 @@ const { createArtemisKeyPairSigner, signArtemisKitTransactionMessage, getArtemis
     signAndSendArtemisKitTransactionMessage } = require("./signers-core.js");
 const { planArtemisTransactions, createArtemisTransactionPlanExecutor, artemisParallelPlan, ArtemisPlanError } = require("./plans-core.js");
 const { createArtemisConfirmationTracker, createArtemisTransactionMessageSender, ArtemisConfirmationError } = require("./confirmation-core.js");
+const { withLegacyAbort, isAbortError } = require("./legacy-abort.cjs");
 
 const SYSTEM = "11111111111111111111111111111111";
 const BLOCKHASH = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi";
@@ -1062,3 +1063,50 @@ test("with real timers a wait resolves and leaves nothing running", async () => 
     assert.equal((await pending).status, "timeout");
     assert.equal(tracker.stats().pending, 0);
 });
+
+test("a signal with no reason, as React Native's has none, ends a wait with an abort error and releases a subscription", () => withLegacyAbort(async Controller => {
+    const world = createWorld(), tracker = world.tracker();
+    const controller = new Controller();
+    const aborted = watchPromise(tracker.confirm("aborted", { abortSignal: controller.signal, timeoutMs: 9000 }));
+    const kept = watchPromise(tracker.confirm("kept", { timeoutMs: 9000 }));
+    await world.advance(400);
+    controller.abort(new Error("dropped by the platform"));
+    await world.settle();
+    assert.ok(isAbortError(aborted.error));
+    assert.equal(tracker.stats().pending, 1);
+    world.land("kept");
+    await world.advance(1200);
+    assert.equal(kept.value.status, "confirmed");
+    // Already aborted: no wait starts and nothing is sent.
+    await assert.rejects(tracker.confirm("late", { abortSignal: controller.signal }), isAbortError);
+    const transaction = await signed(12, { blockhash: BLOCKHASH, lastValidBlockHeight: world.lastValidAfter(60000) });
+    await assert.rejects(tracker.sendAndConfirm(transaction, { abortSignal: controller.signal }), isAbortError);
+    await assert.rejects(tracker.sendAndWatch(transaction, { abortSignal: controller.signal }), isAbortError);
+    assert.equal(world.count("sendTransaction"), 0);
+    assert.equal(world.timers.size, 0);
+
+    // The tracker's own controller for a subscription is the platform's too: the lease is released when the wait ends.
+    const leases = [];
+    const subscriptions = { subscribe(method, params, options) {
+        const lease = { signal: options.signal, [Symbol.asyncIterator]: () => ({
+            next: () => new Promise((resolve, reject) => options.signal.addEventListener("abort", () => reject(new Error("released")), { once: true })),
+            return: async () => ({ done: true, value: undefined }) }) };
+        leases.push(lease);
+        return lease;
+    } };
+    const live = createWorld(), listening = live.tracker({ subscriptions });
+    const stopping = new Controller();
+    const one = watchPromise(listening.confirm("one", { timeoutMs: 9000 }));
+    const two = watchPromise(listening.confirm("two", { abortSignal: stopping.signal, timeoutMs: 9000 }));
+    await live.advance(0);
+    assert.deepEqual(leases.map(lease => lease.signal.aborted), [false, false]);
+    stopping.abort();
+    await live.settle();
+    assert.ok(isAbortError(two.error));
+    assert.deepEqual(leases.map(lease => lease.signal.aborted), [false, true]);
+    live.land("one");
+    await live.advance(2800);
+    assert.equal(one.value.status, "confirmed");
+    assert.deepEqual(leases.map(lease => lease.signal.aborted), [true, true]);
+    assert.equal(live.timers.size, 0);
+}));

@@ -16,12 +16,11 @@ for (let i=2; i<process.argv.length; i+=2) {
 }
 let state = 0x0b5e58;
 const next = () => { state = (Math.imul(state,1664525)+1013904223)>>>0; return state>>>24; };
-const fixtures = [['key',32,20000],['signature',64,10000],['legacy-transaction',1232,60],['v1-transaction',4096,8]];
-const rounds = 7;
+const fixtures = [['key',32],['signature',64],['legacy-transaction',1232],['v1-transaction',4096]];
 const median = values => [...values].sort((a,b)=>a-b)[Math.floor(values.length/2)];
 const measure = (fn,iterations) => { const start=performance.now(); for(let i=0;i<iterations;i++)fn(); return (performance.now()-start)*1000/iterations; };
 const results = [];
-for (const [name,size,iterations] of fixtures) {
+for (const [name,size] of fixtures) {
     const bytes = Uint8Array.from({length:size},()=>next()|1);
     const text = implementations[0].codec.decode(bytes);
     for (const {name:impl,codec} of implementations) {
@@ -31,12 +30,21 @@ for (const [name,size,iterations] of fixtures) {
     for (const operation of ['bytesToText','textToBytes']) {
         const tasks = implementations.map(({name:impl,codec})=>({name:impl,samples:[],
             fn:operation==='bytesToText'?()=>codec.decode(bytes):()=>codec.encode(text)}));
-        for (const task of tasks) measure(task.fn,iterations);
-        for (let round=0;round<rounds;round++) {
-            for (const task of round%2===0?tasks:[...tasks].reverse()) task.samples.push(measure(task.fn,iterations));
+        // One call sizes a sample to about 25 ms. Where a single call takes over a second, as a radix
+        // conversion through bigint does on an engine that interprets, three samples of one call are taken.
+        let rounds=7;
+        for (const task of tasks) {
+            const cold=measure(task.fn,1);
+            if(cold>1e6){rounds=3;task.iterations=1;continue;}
+            const warm=measure(task.fn,Math.max(2,Math.min(200,Math.round(5000/cold))));
+            task.iterations=Math.max(1,Math.min(20000,Math.round(25000/warm)));
+            measure(task.fn,task.iterations);
         }
-        results.push({fixture:name,bytes:size,operation,iterations,
-            measurements:tasks.map(task=>({name:task.name,medianUs:median(task.samples),samplesUs:task.samples}))});
+        for (let round=0;round<rounds;round++) {
+            for (const task of round%2===0?tasks:[...tasks].reverse()) task.samples.push(measure(task.fn,task.iterations));
+        }
+        results.push({fixture:name,bytes:size,operation,rounds,
+            measurements:tasks.map(task=>({name:task.name,medianUs:median(task.samples),iterations:task.iterations,samplesUs:task.samples}))});
     }
 }
-console.log(JSON.stringify({node:process.version,v8:process.versions.v8,platform:platform(),arch:arch(),cpu:cpus()[0]?.model,rounds,results},null,2));
+console.log(JSON.stringify({node:process.version,v8:process.versions.v8,platform:platform(),arch:arch(),cpu:cpus()[0]?.model,results},null,2));

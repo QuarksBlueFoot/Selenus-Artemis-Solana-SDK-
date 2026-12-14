@@ -6,6 +6,7 @@ const test = require("node:test");
 const keys = require("./keys-core.js");
 const signers = require("./signers-core.js");
 const wire = require("./kit-transaction-core.js");
+const { withLegacyAbort, isAbortError } = require("./legacy-abort.cjs");
 
 const SYSTEM = "11111111111111111111111111111111";
 const seed = fill => new Uint8Array(32).fill(fill);
@@ -168,3 +169,47 @@ test("a message is signed by the signers it carries, in Kit's order", async () =
     await assert.rejects(signers.signArtemisKitTransactionMessage(message, { abortSignal: AbortSignal.abort() }));
     await assert.rejects(signers.signArtemisKitTransactionMessage(null), TypeError);
 });
+
+test("a signal with neither throwIfAborted nor a reason, as React Native's has neither, signs until it is aborted", () => withLegacyAbort(async Controller => {
+    const payer = signers.createArtemisKeyPairSigner(seed(9)), cosigner = signers.createArtemisKeyPairSigner(seed(10));
+    const message = transfer(payer, cosigner);
+    const live = new Controller();
+    const signed = await signers.signArtemisKitTransactionMessage(message, { abortSignal: live.signal });
+    assert.deepEqual(signed, await signers.signArtemisKitTransactionMessage(message));
+    assert.equal(signers.isArtemisKitTransactionFullySigned(await signers.partiallySignArtemisKitTransactionMessage(message, { abortSignal: live.signal })), true);
+    // A wallet that sends: the signal is checked before signing, before sending and after.
+    const wallet = keys.createArtemisKeyPair(seed(11));
+    let sent = 0, onSend = () => {};
+    const sending = { address: wallet.address, async signAndSendTransactions(transactions) { sent++; onSend(); return transactions.map(t => wallet.sign(t.messageBytes)); } };
+    const withWallet = { ...message, instructions: [...message.instructions, { programAddress: SYSTEM, accounts: [{ address: wallet.address, role: 2, signer: sending }] }] };
+    assert.equal((await signers.signAndSendArtemisKitTransactionMessage(withWallet, { abortSignal: live.signal })).length, 64);
+    assert.equal(sent, 1);
+    const during = new Controller();
+    onSend = () => during.abort();
+    await assert.rejects(signers.signAndSendArtemisKitTransactionMessage(withWallet, { abortSignal: during.signal }), isAbortError);
+    assert.equal(sent, 2);
+    onSend = () => {};
+    // Aborted while the other signers sign: the wallet is not asked to send.
+    const signing = new Controller();
+    const slow = { address: cosigner.address, async signTransactions(transactions) { signing.abort(); return transactions.map(t => ({ [cosigner.address]: cosigner.keyPair.sign(t.messageBytes) })); } };
+    const withSlow = { ...withWallet, instructions: [{ ...message.instructions[0], accounts: [message.instructions[0].accounts[0], { address: cosigner.address, role: 2, signer: slow }] }, withWallet.instructions[1]] };
+    await assert.rejects(signers.signAndSendArtemisKitTransactionMessage(withSlow, { abortSignal: signing.signal }), isAbortError);
+    assert.equal(sent, 2);
+    live.abort(new Error("dropped by the platform"));
+    await assert.rejects(signers.signArtemisKitTransactionMessage(message, { abortSignal: live.signal }), isAbortError);
+    await assert.rejects(signers.partiallySignArtemisKitTransactionMessage(message, { abortSignal: live.signal }), isAbortError);
+    await assert.rejects(signers.signAndSendArtemisKitTransactionMessage(withWallet, { abortSignal: live.signal }), isAbortError);
+    assert.equal(sent, 2);
+    // A signer that changes the transaction is not asked once the signal is aborted.
+    const hardware = keys.createArtemisKeyPair(seed(12));
+    let modified = 0;
+    const modifying = { address: hardware.address, async modifyAndSignTransactions(transactions) {
+        modified++;
+        return transactions.map(t => ({ ...t, signatures: { ...t.signatures, [hardware.address]: hardware.sign(t.messageBytes) } }));
+    } };
+    const withHardware = { ...message, instructions: [...message.instructions, { programAddress: SYSTEM, accounts: [{ address: hardware.address, role: 2, signer: modifying }] }] };
+    await assert.rejects(signers.signArtemisKitTransactionMessage(withHardware, { abortSignal: live.signal }), isAbortError);
+    assert.equal(modified, 0);
+    assert.equal(signers.isArtemisKitTransactionFullySigned(await signers.signArtemisKitTransactionMessage(withHardware, { abortSignal: new Controller().signal })), true);
+    assert.equal(modified, 1);
+}));

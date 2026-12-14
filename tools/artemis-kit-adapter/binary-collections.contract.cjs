@@ -143,12 +143,139 @@ function allocationContract(make){
     return {inactiveStagingAllocations:0,activeStagingAllocations:1,ownedEncodingAllocations:1};
 }
 
+// The layout engine as an engine with these globals would load it, text surface included.
+function layoutsWith(globals){
+    const vm=require("node:vm"),fs=require("node:fs");
+    const load=(file,sibling)=>{
+        const sandbox={module:{exports:{}},require:sibling,Uint8Array,Uint16Array,Int8Array,DataView,Map,Set,ArrayBuffer,TextEncoder,...globals};
+        vm.runInNewContext(fs.readFileSync(require.resolve(file),"utf8"),sandbox);
+        return sandbox.module.exports;
+    };
+    const text=load("./text-core.js",()=>assert.fail("The text surface builds on nothing"));
+    return load("./binary-core.js",name=>name==="./text-core.js"?text:name==="./address-core.js"?require(name):assert.fail(name));
+}
+
+// Errors are compared by name: one raised inside another realm is not an instance of this realm's class.
+const read=(layout,bytes)=>{try{return {text:layout.decode(bytes)};}catch(error){return {error:error.name};}};
+
+test("without TextDecoder, as on Hermes, strings are read exactly as the platform decoder reads them",()=>{
+    const hermes=layoutsWith({});
+    const schema={kind:"utf8",maxLength:70000,remainder:true};
+    const portable=hermes.compileArtemisLayout(schema),native=api.compileArtemisLayout(schema);
+    let state=0x2545f491;
+    const next=()=>{state^=state<<13;state^=state>>>17;state^=state<<5;return (state>>>0)/4294967296;};
+    const encoder=new TextEncoder();
+    // Text of every width, with pairs and a byte order mark, short and across the decoder's internal chunks.
+    const alphabet=["a","Z","0"," ","\0","\u007f","\u0080","é","π","\u07ff","\u0800","€","\ufeff","\ud7ff","\ue000","\uffff","𐀀","😀","\u{20000}","\u{3ffff}","\u{40000}","\u{80000}","\u{efffd}","\u{100000}","\u{10ffff}"];
+    let valid=0;
+    for(const size of [0,1,2,3,5,64,4094,4095,4096,4097,4098,8191,8192,8193,20000]){
+        for(let round=0;round<4;round++){
+            let text="";
+            while(text.length<size)text+=alphabet[Math.floor(next()*alphabet.length)];
+            const bytes=encoder.encode(text);
+            if(bytes.length>70000)continue;
+            assert.deepEqual(read(portable,bytes),{text});
+            assert.deepEqual(read(native,bytes),{text});
+            valid++;
+        }
+    }
+    const ascii=new Uint8Array(30000).map((_,i)=>32+i%95);
+    assert.equal(read(portable,ascii).text,read(native,ascii).text);
+    // Each way bytes fail to be UTF-8: both refuse, with the same kind of error.
+    const refused=[[0x80],[0xbf],[0xc0,0x80],[0xc1,0xbf],[0xc2],[0xc2,0x41],[0xe0,0x80,0x80],[0xe0,0x9f,0xbf],[0xe2,0x82],[0xe2,0x28,0xa1],
+        [0xed,0xa0,0x80],[0xed,0xbf,0xbf],[0xf0,0x80,0x80,0x80],[0xf0,0x8f,0xbf,0xbf],[0xf0,0x9f,0x98],[0xf4,0x90,0x80,0x80],[0xf5,0x80,0x80,0x80],
+        [0xf8,0x88,0x80,0x80,0x80],[0xf9,0x80,0x80,0x80],[0xfb,0xbf,0xbf,0xbf],[0xfc,0x84,0x80,0x80,0x80,0x80],[0xfe],[0xff],[0x41,0xe2,0x82],[0xf0,0x9f,0x98,0x41]];
+    for(const bytes of refused){
+        assert.deepEqual(read(portable,Uint8Array.from(bytes)),{error:"TypeError"},bytes.join(" "));
+        assert.deepEqual(read(native,Uint8Array.from(bytes)),{error:"TypeError"},bytes.join(" "));
+    }
+    // And the edges that are valid.
+    for(const bytes of [[0xc2,0x80],[0xdf,0xbf],[0xe0,0xa0,0x80],[0xed,0x9f,0xbf],[0xee,0x80,0x80],[0xef,0xbf,0xbf],[0xf0,0x90,0x80,0x80],[0xf4,0x8f,0xbf,0xbf],[0xef,0xbb,0xbf,0x41]]){
+        const both=[read(portable,Uint8Array.from(bytes)),read(native,Uint8Array.from(bytes))];
+        assert.equal(typeof both[0].text,"string",bytes.join(" "));
+        assert.deepEqual(both[0],both[1]);
+    }
+    // Arbitrary bytes, weighted toward lead and continuation bytes: the same text or the same refusal.
+    let accepted=0,rejected=0;
+    for(let round=0;round<20000;round++){
+        const bytes=new Uint8Array(Math.floor(next()*12));
+        for(let i=0;i<bytes.length;i++){
+            const roll=next();
+            bytes[i]=roll<0.3?Math.floor(next()*128):roll<0.6?0x80+Math.floor(next()*64):roll<0.9?0xc0+Math.floor(next()*64):Math.floor(next()*256);
+        }
+        const one=read(portable,bytes),two=read(native,bytes);
+        assert.deepEqual(one,two,Array.from(bytes).join(" "));
+        if(one.error)rejected++;else accepted++;
+    }
+    assert.ok(valid>=50&&accepted>1000&&rejected>1000,valid+" "+accepted+" "+rejected);
+    // A fixed-width field stops at its terminator on both paths.
+    const fixed={kind:"utf8",length:6};
+    const label=Uint8Array.of(0xcf,0x80,0x21,0,0,0);
+    assert.equal(hermes.compileArtemisLayout(fixed).decode(label),"π!");
+    assert.equal(api.compileArtemisLayout(fixed).decode(label),"π!");
+    // A fixed field reads only up to its terminator, and a field inside a struct only its own bytes.
+    const record={kind:"struct",fields:[["a",{kind:"utf8",length:4}],["b",{kind:"utf8",prefix:"u8",maxLength:8}],["c","u8"]]};
+    const wire=Uint8Array.of(0x68,0x69,0,0, 2,0xc3,0xa9, 0x80);
+    for(const layouts of [hermes,api])assert.deepEqual({...layouts.compileArtemisLayout(record).decode(wire)},{a:"hi",b:"é",c:0x80});
+    // The lead byte of a longer character at the end of a field is not completed from the next field.
+    const split=Uint8Array.of(0x68,0x69,0,0, 1,0xc3, 0xa9);
+    for(const layouts of [hermes,api])assert.deepEqual(read(layouts.compileArtemisLayout(record),split),{error:"TypeError"});
+});
+
+test("a string is written whole whatever its last character and length, on the platform's encoder and without one",()=>{
+    // Node 26 with V8 14.6 leaves the last character of some of these unwritten when asked to fill an exact window.
+    const layouts=[api,layoutsWith({}),layoutsWith({TextEncoder:undefined})];
+    const schema={kind:"struct",fields:[["before","u8"],["text",{kind:"utf8",prefix:"u16",maxLength:4096}],["after","u8"]]};
+    const encoder=new TextEncoder();
+    const lasts=["a","\u00e9","\u03c0","\u0436","\u05d0","\u0633","\u07ca","\u07ff","\u0800","\u20ac","\u{1f600}"];
+    for(const fill of ["a","\u0436","\u20ac","\u{1f600}"])for(const length of [0,1,31,32,51,52,53,64,65,127,128,129,256,257,258,259,400]){
+        for(const last of lasts){
+            const text=fill.repeat(length)+last,bytes=encoder.encode(text);
+            const expected=Uint8Array.of(7,bytes.length&255,bytes.length>>8,...bytes,9);
+            for(const layout of layouts){
+                const compiled=layout.compileArtemisLayout(schema);
+                assert.deepEqual(Array.from(compiled.encode({before:7,text,after:9})),Array.from(expected),fill.codePointAt(0)+" "+length+" "+last.codePointAt(0));
+                assert.equal(compiled.decode(expected).text,text);
+            }
+        }
+    }
+});
+
+test("a TextDecoder that does not refuse malformed bytes, as React Native's polyfill does not, is not used",()=>{
+    // The polyfill takes no options: malformed bytes become U+FFFD and an encoded surrogate half stays one.
+    const lenient=class{decode(bytes){return new TextDecoder("utf-8",{ignoreBOM:true}).decode(bytes);}};
+    // One that refuses malformed bytes but drops a leading byte order mark would change text too.
+    const stripping=class{decode(bytes){return new TextDecoder("utf-8",{fatal:true}).decode(bytes);}};
+    const throwing=class{constructor(label,options){if(options)throw new RangeError("No options");}decode(){return "";}};
+    const schema={kind:"utf8",maxLength:64,remainder:true};
+    for(const decoder of [lenient,stripping,throwing]){
+        const layout=layoutsWith({TextDecoder:decoder}).compileArtemisLayout(schema);
+        for(const bytes of [[0x41,0xff,0x42],[0xed,0xa0,0x80],[0xc0,0x80],[0xe2,0x82],[0xf4,0x90,0x80,0x80]])
+            assert.deepEqual(read(layout,Uint8Array.from(bytes)),{error:"TypeError"},bytes.join(" "));
+        assert.equal(layout.decode(Uint8Array.of(0xef,0xbb,0xbf,0x41)),"\ufeffA");
+        assert.equal(layout.decode(new TextEncoder().encode("π 😀 ok")),"π 😀 ok");
+    }
+    // A strict platform decoder is the one that reads: it is asked, and its refusal is the one seen.
+    let asked=0;
+    const strict=class{
+        constructor(label,options){this.inner=new TextDecoder(label,options);}
+        decode(bytes){asked++;return this.inner.decode(bytes);}
+    };
+    const layout=layoutsWith({TextDecoder:strict}).compileArtemisLayout(schema);
+    assert.equal(layout.decode(Uint8Array.of(0x6f,0x6b)),"ok");
+    // It was tried twice when first needed, and is asked once for each string after that.
+    assert.equal(asked,3);
+    assert.equal(layout.decode(Uint8Array.of(0x6f,0x6b)),"ok");
+    assert.deepEqual(read(layout,Uint8Array.of(0xff)),{error:"TypeError"});
+    assert.equal(asked,5);
+});
+
 test("staging is allocated only for visited sentinel layouts",()=>{
     const vm=require("node:vm"),fs=require("node:fs");
     const source=fs.readFileSync(require.resolve("./binary-core.js"),"utf8");
     const result=allocationContract(Bytes=>{
-        // The layout engine builds on the address surface and on nothing else.
-        const sibling=name=>{assert.equal(name,"./address-core.js");return require(name);};
+        // The layout engine builds on the address and text surfaces and on nothing else.
+        const sibling=name=>{assert.ok(name==="./address-core.js"||name==="./text-core.js",name);return require(name);};
         const sandbox={module:{exports:{}},require:sibling,Uint8Array:Bytes,DataView,Map,Set,ArrayBuffer};
         vm.runInNewContext(source,sandbox);return sandbox.module.exports;
     });

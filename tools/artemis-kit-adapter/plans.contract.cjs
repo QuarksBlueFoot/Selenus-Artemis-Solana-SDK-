@@ -9,6 +9,7 @@ const { artemisInstructionPlan, artemisSequentialPlan, artemisParallelPlan, arte
     artemisInstructionsPackerPlan, artemisLinearPackerPlan, artemisReallocPackerPlan, createArtemisTransactionPlanner,
     planArtemisTransactions, createArtemisTransactionPlanExecutor, flattenArtemisPlan, summarizeArtemisPlanResult,
     remainingArtemisTransactionPlan, ArtemisPlanError } = require("./plans-core.js");
+const { withLegacyAbort, isAbortError } = require("./legacy-abort.cjs");
 
 // Deterministic addresses: nothing here is a key anyone holds.
 function address(n) {
@@ -618,3 +619,37 @@ test("a group that must land together goes to the function given for it, or is r
     assert.deepEqual(flattenArtemisPlan(error.result).slice(1, 3).map(single => single.context), [{ position: 0 }, { position: 1 }]);
     assert.deepEqual(remainingArtemisTransactionPlan(error.result), planOf(["sequential", ["atomic", "b", "c"], "d"]));
 });
+
+test("a signal with no reason, as React Native's has none, still stops planning and running with an abort error", () => withLegacyAbort(async Controller => {
+    const config = { createTransactionMessage: base() };
+    const stopped = new Controller();
+    stopped.abort(new Error("dropped by the platform"));
+    await assert.rejects(createArtemisTransactionPlanner(config)(instruction(1), { abortSignal: stopped.signal }), isAbortError);
+    const pending = new Controller();
+    const waiting = createArtemisTransactionPlanner({ createTransactionMessage: () => new Promise(() => {}) })(instruction(1), { abortSignal: pending.signal });
+    pending.abort();
+    await assert.rejects(waiting, isAbortError);
+    // Aborted while the message is being made: what is made afterwards is not awaited.
+    const during = new Controller();
+    const made = createArtemisTransactionPlanner({ createTransactionMessage: () => { during.abort(); return new Promise(() => {}); } });
+    await assert.rejects(made(instruction(1), { abortSignal: during.signal }), isAbortError);
+    // Running: what was interrupted fails, what had not started is cancelled, and the error says an abort did it.
+    const controller = new Controller();
+    const executor = createArtemisTransactionPlanExecutor({ executeTransactionMessage: (context, message, given) => new Promise((resolve, reject) => {
+        if (message.name === "b") controller.abort();
+        given.abortSignal.addEventListener("abort", () => reject(new Error("interrupted")));
+        if (message.name === "a") resolve();
+    }) });
+    const error = await executor(planOf(["sequential", "a", "b", "c"]), { abortSignal: controller.signal }).catch(thrown => thrown);
+    assert.equal(error.reason, "failed");
+    assert.equal(statuses(error.result), "a:successful b:failed c:canceled");
+    // As where a signal has a reason, the abort is the cause, and it is one error however often it is read.
+    assert.ok(isAbortError(error.abortReason));
+    assert.equal(error.cause, error.abortReason);
+    // Already aborted: nothing runs, and the cause is the abort.
+    let ran = 0;
+    const idle = createArtemisTransactionPlanExecutor({ executeTransactionMessage: async () => { ran++; } });
+    await assert.rejects(idle(planOf(["parallel", "a", "b"]), { abortSignal: controller.signal }),
+        thrown => thrown.reason === "failed" && statuses(thrown.result) === "a:canceled b:canceled" && thrown.cause === error.cause);
+    assert.equal(ran, 0);
+}));

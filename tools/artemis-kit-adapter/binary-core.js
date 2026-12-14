@@ -1,6 +1,7 @@
 "use strict";
 
 const { decodeArtemisAddress, encodeArtemisAddress } = require("./address-core.js");
+const { createArtemisTextCodec } = require("./text-core.js");
 const HARD_BYTES = 16_777_216;
 const HARD_ITEMS = 1_000_000;
 const fail = message => { throw new RangeError(message); };
@@ -123,9 +124,10 @@ const setCount=Object.getOwnPropertyDescriptor(Set.prototype,"size").get;
 function compileArtemisLayout(schema, options = {}) {
     const maxBytes = integer(options.maxBytes ?? HARD_BYTES, 0, HARD_BYTES, "maxBytes");
     const maxItems = integer(options.maxItems ?? 65_536, 0, HARD_ITEMS, "maxItems");
-    let nodes = 0, encoder, decoder;
-    const encoderFor = () => encoder ??= new TextEncoder();
-    const decoderFor = () => decoder ??= new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    let nodes = 0, text;
+    // Strict and whole on every engine: the text codec reads and writes the bytes itself where the platform
+    // would not refuse bad ones, has no encoder, or stops short of the end.
+    const textFor = () => text ??= createArtemisTextCodec("utf8");
     const cap = size => integer(size, 0, maxBytes, "layout size");
     const fieldValue = (value, key) => {
         if (!value || typeof value !== "object" || Array.isArray(value)) fail("Expected struct record");
@@ -285,8 +287,7 @@ function compileArtemisLayout(schema, options = {}) {
                     if(prefix)prefix.write(n,c);
                     const at=take(c,padded?limit:n);
                     if(string){
-                        const r=encoderFor().encodeInto(v,c.bytes.subarray(at,at+n));
-                        if(r.read!==v.length||r.written!==n)fail("UTF-8 encoding size mismatch");
+                        if(textFor().write(v,c.bytes,at)!==at+n)fail("UTF-8 encoding size mismatch");
                         if(padded)c.bytes.fill(0,at+n,at+limit);
                     }else c.bytes.set(v,at);
                 },
@@ -298,10 +299,10 @@ function compileArtemisLayout(schema, options = {}) {
                         let stop=at;
                         while(stop<at+n&&c.bytes[stop]!==0)stop++;
                         for(let i=stop+1;i<at+n;i++)if(c.bytes[i]!==0)fail("Fixed UTF-8 has bytes after its terminator");
-                        return decoderFor().decode(c.bytes.subarray(at,stop));
+                        return textFor().readRange(c.bytes,at,stop);
                     }
+                    if(string)return textFor().readRange(c.bytes,at,at+n);
                     const v=c.bytes.subarray(at,at+n);
-                    if(string)return decoderFor().decode(v);
                     return c.borrow?v:Uint8Array.from(v);
                 } };
         }

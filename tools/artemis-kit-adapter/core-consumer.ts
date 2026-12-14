@@ -44,6 +44,8 @@ void decodedAmount;
 
 import { createArtemisTextCodec } from "@selenus/artemis-core/text";
 const textCodec = createArtemisTextCodec("base64url", { maxBytes: 32 });
+const utf8Text: string = createArtemisTextCodec("utf8", { backend: "portable" }).decode(createArtemisTextCodec("utf8").encode("SOL"));
+void utf8Text;
 const textBytes: Uint8Array = textCodec.encode("AA");
 void [textCodec.read(textBytes, 0), textCodec.readRange(textBytes, 0, 1)];
 

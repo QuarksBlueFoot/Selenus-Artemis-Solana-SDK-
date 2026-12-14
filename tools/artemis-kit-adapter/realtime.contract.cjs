@@ -3,6 +3,7 @@ const test=require("node:test");
 const assert=require("node:assert/strict");
 const api=require("./realtime-core.js");
 const json=require("./rpc-json.js").artemisRpcJsonCodec;
+const { withLegacyAbort } = require("./legacy-abort.cjs");
 
 async function realtimeContracts(api,json){
     const {createArtemisSubscriptionSession:create,createArtemisWebSocketHost:wrap,ArtemisSubscriptionGapError:Gap,ArtemisSubscriptionRpcError:Rpc}=api;
@@ -803,6 +804,7 @@ test("watch cancellation and snapshot deadlines interrupt outstanding HTTP reads
             await assert.rejects(reading, /snapshot timed out/);
         }
         assert.equal(reads[0].signal.aborted, true);
+        assert.equal(Object.keys(Object.getOwnPropertyDescriptors(reads[0].signal)).includes("reason"), false, "the platform's own reason is used");
         assert.equal(pool.stats().leases, 0);
         assert.equal(hosts[0].sent[1].method, "accountUnsubscribe");
         hosts[0].ack(1, true);
@@ -880,3 +882,139 @@ test("custom Kit executors can keep distinct publishers on the same wire registr
     for (const controller of controllers) controller.abort();
     assert.equal(pool.stats().leases, 0);
 });
+
+test("an AbortController that keeps no reason, as React Native's keeps none, still says why at every cancellation", t => withLegacyAbort(async Controller => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const aborted = { name: "ArtemisSubscriptionGapError", reason: "aborted" };
+    // A watch: the caller leaving, the snapshot deadline and a plain return each reach the outstanding HTTP read.
+    for (const action of ["abort", "timeout", "return"]) {
+        const controller = new Controller();
+        const { hosts, reads, watch, pool } = accountFixture(t, { signal: controller.signal, snapshotTimeoutMs: 100 });
+        const reading = watch.next();
+        await flush();
+        hosts[0].ack(0, 1n);
+        await flush();
+        if (action === "abort") {
+            controller.abort(new Error("dropped by the platform"));
+            await assert.rejects(reading, aborted);
+            assert.equal(reads[0].signal.reason.reason, "aborted");
+        } else if (action === "timeout") {
+            t.mock.timers.tick(100);
+            await assert.rejects(reading, /snapshot timed out/);
+            assert.match(reads[0].signal.reason.message, /snapshot timed out/);
+        } else {
+            await watch.return();
+            assert.equal((await reading).done, true);
+        }
+        assert.equal(reads[0].signal.aborted, true);
+        assert.equal(pool.stats().leases, 0);
+        hosts[0].ack(1, true);
+        assert.equal((await watch.next()).done, true);
+    }
+    // A watch whose caller had already left reads nothing.
+    const left = new Controller();
+    left.abort();
+    const never = accountFixture(t, { signal: left.signal });
+    await assert.rejects(never.watch.next(), aborted);
+    assert.equal(never.reads.length, 0);
+    // A watch waiting to reconnect is interrupted with a reason too.
+    const waiting = new Controller();
+    const retry = accountFixture(t, { signal: waiting.signal, retryDelayMs: 50 });
+    const first = retry.watch.next();
+    await flush();
+    retry.hosts[0].ack(0, 1n);
+    await flush();
+    retry.reads[0].respond({ result: accountResult(42n, 100n) });
+    await first;
+    retry.hosts[0].end();
+    assert.equal((await retry.watch.next()).value.kind, "gap");
+    const again = retry.watch.next();
+    await flush();
+    waiting.abort();
+    await assert.rejects(again, aborted);
+
+    // A pool lease, before and after its signal is aborted.
+    const attempts = [];
+    const pool = api.createArtemisSubscriptionPool(signal => new Promise(resolve => { attempts.push({ signal, resolve }); }), json, { maxConnections: 1 });
+    t.after(() => pool.close());
+    const controller = new Controller();
+    const gone = pool.subscribe("slotSubscribe", [], { signal: controller.signal });
+    const keep = pool.subscribe("rootSubscribe");
+    const pending = gone.ready();
+    controller.abort();
+    await assert.rejects(pending, aborted);
+    assert.throws(() => pool.subscribe("slotSubscribe", [], { signal: controller.signal }), aborted);
+    // The connection being dialled is told why it is no longer wanted, although its controller kept nothing.
+    assert.equal(attempts[0].signal.aborted, false);
+    keep.close();
+    assert.equal(attempts[0].signal.aborted, true);
+    assert.ok(attempts[0].signal.reason instanceof api.ArtemisSubscriptionGapError);
+
+    // Opening a socket, cancelled before and during.
+    for (const early of [true, false]) {
+        const events = new Map();
+        const socket = { readyState: 0, bufferedAmount: 0, closes: 0, send() {}, close() { this.closes++; this.readyState = 3; },
+            addEventListener(name, listener) { events.set(name, listener); },
+            removeEventListener(name, listener) { if (events.get(name) === listener) events.delete(name); } };
+        const opening = new Controller();
+        if (early) opening.abort();
+        const host = api.openArtemisWebSocketHost(socket, opening.signal);
+        if (!early) opening.abort();
+        await assert.rejects(host, aborted);
+        assert.deepEqual([events.size, socket.closes], [0, 1]);
+    }
+
+    // A Kit plan: an aborted caller is refused, and a failed shared plan tells its own signal the failure.
+    const shared = pooledFixture(t);
+    const transport = api.createArtemisKitSubscriptionsTransport(shared.pool);
+    const request = { methodName: "slotNotifications", params: [] };
+    await assert.rejects(transport({ signal: left.signal, request, execute: async () => assert.fail("An aborted caller's plan ran") }), aborted);
+    const failure = new Error("plan failed");
+    let given;
+    await assert.rejects(transport({ signal: new Controller().signal, request, execute: async ({ signal }) => { given = signal; throw failure; } }), failure);
+    assert.equal(given.aborted, true);
+    assert.equal(given.reason, failure);
+    // A plan that is running when its connection ends is told that, and a second ending does not replace the first.
+    let running;
+    const live = pooledFixture(t), liveTransport = api.createArtemisKitSubscriptionsTransport(live.pool);
+    const errors = [];
+    const started = liveTransport({ signal: new Controller().signal, request, execute: async ({ channel, signal }) => {
+        running = signal;
+        channel.on("error", error => errors.push(error), { signal });
+        channel.on("message", () => {}, { signal });
+        await channel.send({ jsonrpc: "2.0", id: "1", method: "slotSubscribe", params: [] });
+        return channel;
+    } });
+    await flush();
+    live.hosts[0].ack(0, 7n);
+    await started;
+    assert.equal(running.aborted, false);
+    live.hosts[0].end();
+    await flush();
+    await flush();
+    assert.equal(running.aborted, true);
+    assert.equal(running.reason, errors[0]);
+    assert.equal(running.reason.reason, "disconnected");
+    // A plan that fails because its connection ended keeps the connection's reason, not its own later one.
+    const late = pooledFixture(t);
+    let stopping;
+    const failing = api.createArtemisKitSubscriptionsTransport(late.pool)({ signal: new Controller().signal, request, execute: async ({ channel, signal }) => {
+        stopping = signal;
+        channel.on("message", () => {}, { signal });
+        await channel.send({ jsonrpc: "2.0", id: "1", method: "slotSubscribe", params: [] });
+        return new Promise((resolve, reject) => signal.addEventListener("abort", () => reject(new Error("the plan noticed"))));
+    } });
+    await flush();
+    late.hosts[0].ack(0, 7n);
+    await flush();
+    late.hosts[0].end();
+    await assert.rejects(failing, /the plan noticed/);
+    await flush();
+    assert.equal(stopping.reason.reason, "disconnected");
+    // A caller that leaves while the shared plan is still starting gets the abort, not the plan's result.
+    const leaving = new Controller();
+    const slow = transport({ signal: leaving.signal, request, execute: () => new Promise(() => {}) });
+    await Promise.resolve();
+    leaving.abort();
+    await assert.rejects(slow, aborted);
+}));

@@ -61,3 +61,96 @@ test("required native runtime exposes the complete typed-array conversion surfac
 test("actual native typed-array backend matches the portable reference",{skip:!nativeAvailable},()=>{
     referenceCases(format=>create(format));
 });
+
+test("UTF-8 asks the platform only where the platform is faster and strict, and needs neither encoder nor decoder",()=>{
+    const calls=[];
+    const load=globals=>{
+        const sandbox={module:{exports:{}},Uint8Array,Uint16Array,Int8Array,...globals};
+        vm.runInNewContext(source,sandbox);
+        return sandbox.module.exports.createArtemisTextCodec;
+    };
+    class Encoder{
+        encode(text){calls.push("encode");return new TextEncoder().encode(text);}
+        encodeInto(text,out){calls.push("encodeInto");return new TextEncoder().encodeInto(text,out);}
+    }
+    class Decoder{
+        constructor(label,options){this.inner=new TextDecoder(label,options);}
+        decode(bytes){calls.push("decode");return this.inner.decode(bytes);}
+    }
+    const outcome=fn=>{try{return fn();}catch(error){return error.name;}};
+    const short="é".repeat(32),long="é".repeat(32)+"a";
+    const make=load({TextEncoder:Encoder,TextDecoder:Decoder});
+    const codec=make("utf8");
+    // Creating a codec tries the decoder on a byte order mark and on a surrogate half, and nothing else.
+    assert.deepEqual(calls.splice(0),["decode","decode"]);
+    // Sixty-four bytes are written in place; sixty-five go to the platform.
+    assert.equal(codec.encode(short).length,64);
+    const out=new Uint8Array(80);
+    assert.equal(codec.write(short,out,3),67);
+    assert.deepEqual(calls.splice(0),[]);
+    assert.deepEqual(Array.from(codec.encode(long)),Array.from(new TextEncoder().encode(long)));
+    assert.equal(codec.write(long,out,3),68);
+    assert.deepEqual(Array.from(out.subarray(3,68)),Array.from(new TextEncoder().encode(long)));
+    assert.deepEqual(calls.splice(0),["encode","encodeInto"]);
+    // The platform's encoder is never shown a string it would repair.
+    assert.equal(outcome(()=>codec.encode(long+"\ud800")),"RangeError");
+    assert.equal(outcome(()=>codec.write(long+"\ud800",new Uint8Array(200),0)),"RangeError");
+    assert.deepEqual(calls.splice(0),[]);
+    // A strict decoder reads every length, and a range is checked before it is asked.
+    assert.equal(codec.decode(Uint8Array.of(0x6f,0x6b)),"ok");
+    assert.equal(outcome(()=>codec.decode(Uint8Array.of(0xff))),"TypeError");
+    assert.deepEqual(calls.splice(0),["decode","decode"]);
+    assert.equal(outcome(()=>codec.readRange(Uint8Array.of(0x6f,0x6b),1,3)),"RangeError");
+    assert.deepEqual(calls.splice(0),[]);
+    // The portable backend asks for nothing.
+    const portable=make("utf8",{backend:"portable"});
+    assert.equal(portable.decode(portable.encode(long)),long);
+    portable.write(long,out,0);
+    assert.deepEqual(calls.splice(0),[]);
+    // An encoder with no encodeInto, as some older engines have, still writes in place.
+    const plain=load({TextEncoder:class{encode(text){calls.push("encode");return new TextEncoder().encode(text);}}})("utf8");
+    assert.equal(plain.write(long,out,1),66);
+    assert.deepEqual(Array.from(out.subarray(1,66)),Array.from(new TextEncoder().encode(long)));
+    assert.deepEqual(calls.splice(0),[]);
+    // A platform whose encoder answers with the wrong number of bytes is not believed: the text is written here.
+    const expected=Array.from(new TextEncoder().encode(long));
+    const wrong=load({TextEncoder:class{encode(){return new Uint8Array(3);}encodeInto(){return {read:0,written:3};}}})("utf8");
+    assert.deepEqual(Array.from(wrong.encode(long)),expected);
+    out.fill(0);
+    assert.equal(wrong.write(long,out,2),67);
+    assert.deepEqual(Array.from(out.subarray(2,67)),expected);
+    assert.equal(wrong.encode("ok").length,2);
+    // Nor is one that answers with something other than a byte array, even of the right length.
+    const loose=load({TextEncoder:class{encode(text){return Array.from(new TextEncoder().encode(text));}}})("utf8");
+    assert.ok(loose.encode(long) instanceof Uint8Array);
+    assert.deepEqual(Array.from(loose.encode(long)),expected);
+    // V8 14.6 stops before a last character between U+0400 and U+07FF when the destination is exactly as long as
+    // the text. This encoder does the same, and leaves the bytes it skipped as they were.
+    const cyrillic="\u0436".repeat(40);
+    const stopping=load({TextEncoder:class{
+        encode(text){return new TextEncoder().encode(text);}
+        encodeInto(text,into){calls.push("encodeInto");return new TextEncoder().encodeInto(text.slice(0,-1),into);}
+    }})("utf8");
+    const whole=new Uint8Array(84).fill(9);
+    assert.equal(stopping.write(cyrillic,whole,2),82);
+    assert.deepEqual(Array.from(whole.subarray(2,82)),Array.from(new TextEncoder().encode(cyrillic)));
+    assert.deepEqual([whole[0],whole[1],whole[82],whole[83]],[9,9,9,9]);
+    assert.deepEqual(calls.splice(0),["encodeInto"]);
+    // One that writes past what it was asked for is shown only the bytes the string was measured to need.
+    const greedy=load({TextEncoder:class{encode(){return new Uint8Array(3);}encodeInto(text,into){into.fill(1);return {read:text.length,written:into.length};}}})("utf8");
+    const guarded=new Uint8Array(80).fill(9);
+    assert.equal(greedy.write(long,guarded,5),70);
+    assert.ok(guarded.subarray(0,5).every(byte=>byte===9)&&guarded.subarray(5,70).every(byte=>byte===1)&&guarded.subarray(70).every(byte=>byte===9));
+    // With neither global, as on an engine that has no text encoding at all, and with decoders that are not strict.
+    const lenient=class{decode(bytes){return new TextDecoder("utf-8",{ignoreBOM:true}).decode(bytes);}};
+    const stripping=class{decode(bytes){return new TextDecoder("utf-8",{fatal:true}).decode(bytes);}};
+    const refusing=class{constructor(){throw new RangeError("No options");}};
+    const text="π 😀 "+long,bytes=new TextEncoder().encode(text);
+    for(const globals of [{},{TextDecoder:lenient},{TextDecoder:stripping},{TextDecoder:refusing}]){
+        const bare=load(globals)("utf8");
+        assert.deepEqual(Array.from(bare.encode(text)),Array.from(bytes));
+        assert.equal(bare.decode(bytes),text);
+        assert.equal(bare.decode(Uint8Array.of(0xef,0xbb,0xbf,0x41)),"\ufeffA");
+        for(const bad of [[0x41,0xff],[0xed,0xa0,0x80],[...bytes,0xc3]])assert.equal(outcome(()=>bare.decode(Uint8Array.from(bad))),"TypeError");
+    }
+});

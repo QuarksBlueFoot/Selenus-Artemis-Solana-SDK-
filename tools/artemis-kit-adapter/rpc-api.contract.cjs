@@ -5,6 +5,7 @@ const test = require("node:test");
 const { createArtemisRpc, ArtemisRpcError, ARTEMIS_RPC_METHODS } = require("./rpc-api-core.js");
 const { parseArtemisRpcJson, artemisRpcJsonCodec } = require("./rpc-json.js");
 const { createArtemisRpcTransport, ArtemisKitRpcProtocolError } = require("./kit-rpc-core.js");
+const { withLegacyAbort, isAbortError } = require("./legacy-abort.cjs");
 
 const ADDRESS = "4zvwRjXUKGfvwnParsHAS3HuSVzV5cA4McphgmoCtajS";
 /** A host that records each request body and answers with `reply(request)` as the result, or with raw text. */
@@ -263,6 +264,7 @@ test("identical requests in one tick share an exchange, and it stops only when e
     await Promise.all(gone.map(promise => assert.rejects(promise, { name: "AbortError" })));
     await tick();
     assert.equal(signals.at(-1).aborted, true);
+    assert.equal(Object.keys(Object.getOwnPropertyDescriptors(signals.at(-1))).includes("reason"), false, "the platform's own reason is used");
     // A caller with no signal keeps the exchange alive whoever else leaves.
     const three = new AbortController();
     const kept = rpc.getSlot().send(), dropped = rpc.getSlot().send({ abortSignal: three.signal });
@@ -290,3 +292,42 @@ test("identical requests in one tick share an exchange, and it stops only when e
     const failures = await Promise.allSettled([failing.getSlot().send(), failing.getSlot().send()]);
     assert.deepEqual(failures.map(result => result.reason.message), ["down", "down"]);
 });
+
+test("a signal with no reason, as React Native's has none, leaves an exchange with an abort error the host can read", () => withLegacyAbort(async Controller => {
+    let release = [];
+    const signals = [], told = [];
+    const host = { request(body, signal) {
+        signals.push(signal);
+        return new Promise((resolve, reject) => {
+            release.push(() => resolve('{"jsonrpc":"2.0","id":' + JSON.stringify(JSON.parse(body).id) + ',"result":7}'));
+            signal.addEventListener("abort", () => { told.push(signal.reason); reject(signal.reason); });
+        });
+    } };
+    const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+    const rpc = createArtemisRpc(host);
+    const leaving = new Controller(), staying = new Controller();
+    const left = rpc.getSlot().send({ abortSignal: leaving.signal }), stayed = rpc.getSlot().send({ abortSignal: staying.signal });
+    await tick();
+    leaving.abort(new Error("dropped by the platform"));
+    await assert.rejects(left, isAbortError);
+    await tick();
+    assert.equal(signals.length, 1);
+    assert.equal(signals[0].aborted, false);
+    release.splice(0).forEach(run => run());
+    assert.equal(await stayed, 7n);
+    // Both leaving stops the exchange, and the signal the host holds says why although its controller kept nothing.
+    const one = new Controller(), two = new Controller();
+    const gone = [rpc.getSlot().send({ abortSignal: one.signal }), rpc.getSlot().send({ abortSignal: two.signal })];
+    await tick();
+    one.abort(); two.abort();
+    await Promise.all(gone.map(promise => assert.rejects(promise, isAbortError)));
+    await tick();
+    assert.equal(signals[1].aborted, true);
+    assert.ok(isAbortError(signals[1].reason));
+    // Two callers left, and the reason is still the one the host was told when it was stopped.
+    assert.deepEqual(told, [signals[1].reason]);
+    // A signal that is already aborted makes no request.
+    await assert.rejects(rpc.getSlot().send({ abortSignal: one.signal }), isAbortError);
+    await tick();
+    assert.equal(signals.length, 2);
+}));

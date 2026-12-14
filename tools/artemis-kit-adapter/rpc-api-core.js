@@ -256,6 +256,15 @@ function parseShaped(text, plan) {
 const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const owns = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 const abortReason = signal => signal.reason ?? Object.assign(new Error("RPC request aborted"), { name: "AbortError" });
+// React Native's AbortController keeps no reason, so the signal a host is given
+// is told why before its listeners run.
+function abortWith(controller, reason) {
+    const signal = controller.signal;
+    if (!("reason" in signal)) {
+        try { Object.defineProperty(signal, "reason", { value: reason, configurable: true }); } catch {}
+    }
+    controller.abort(reason);
+}
 const COMMITMENTS = ["processed", "confirmed", "finalized"];
 
 /** Kit's rule for the commitment a request carries when the caller names none. */
@@ -364,7 +373,7 @@ function createArtemisRpc(source, options = {}) {
             const abort = () => {
                 signal.removeEventListener("abort", abort);
                 entry.waiting--;
-                Promise.resolve().then(() => { if (entry.waiting === 0) entry.controller.abort(abortReason(signal)); });
+                Promise.resolve().then(() => { if (entry.waiting === 0) abortWith(entry.controller, abortReason(signal)); });
                 reject(abortReason(signal));
             };
             signal.addEventListener("abort", abort);

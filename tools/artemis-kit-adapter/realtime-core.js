@@ -46,6 +46,17 @@ class ArtemisSubscriptionGapError extends Error {
         this.reason=reason;
     }
 }
+// React Native's AbortController keeps no reason. A controller made here gives
+// its signal one before the listeners run, and a signal that still has none
+// was aborted without saying why.
+function abortWith(controller, reason) {
+    const signal = controller.signal;
+    if (!("reason" in signal)) {
+        try { Object.defineProperty(signal, "reason", { value: reason, configurable: true }); } catch {}
+    }
+    controller.abort(reason);
+}
+const abortReason = (signal, message) => signal.reason ?? new ArtemisSubscriptionGapError("aborted", message);
 class ArtemisSubscriptionRpcError extends Error {
     constructor(code,message){
         super(message);
@@ -86,7 +97,7 @@ function prepareSubscription(codec, limits, method, params = [], settings = {}) 
     if (signal && (typeof signal.addEventListener !== "function" || typeof signal.removeEventListener !== "function")) {
         throw new TypeError("Expected a subscription abort signal");
     }
-    if (signal?.aborted) throw signal.reason ?? new ArtemisSubscriptionGapError("aborted", "Subscription lease aborted");
+    if (signal?.aborted) throw abortReason(signal, "Subscription lease aborted");
     const { maxRequestChars } = limits;
     // Validate and snapshot through the existing lossless codec. Canonical
     // object order is independent of the caller's insertion order.
@@ -299,7 +310,7 @@ function openSession(host, codec, limits, pool) {
         try{detach();}catch{}
         if (dial) {
             clearTimeout(dial.timer);
-            dial.controller.abort(terminal);
+            abortWith(dial.controller, terminal);
             dial = null;
         }
         try { host?.close(); } catch {}
@@ -625,7 +636,8 @@ function watchArtemisFinalizedAccount(pool, transport, address, options = {}) {
     const caller = options.signal;
     const settings = { signal, queueCapacity: options.queueCapacity };
     const config = { commitment: "finalized", encoding: "base64" };
-    const cancel = () => controller.abort(caller.reason);
+    // This signal is aborted with a reason, or by `return`, after which nothing it rejects is seen.
+    const cancel = () => abortWith(controller, abortReason(caller, "Account watch aborted"));
     let reading = false;
     let closed = false;
 
@@ -633,7 +645,7 @@ function watchArtemisFinalizedAccount(pool, transport, address, options = {}) {
         const id = "artemis-account-" + (++accountRequestId);
         const payload = { jsonrpc: "2.0", id, method: "getAccountInfo", params: [address, { ...config, minContextSlot }] };
         if (signal.aborted) throw signal.reason;
-        const timer = setTimeout(() => controller.abort(new Error("Account snapshot timed out")), snapshotTimeoutMs);
+        const timer = setTimeout(() => abortWith(controller, new Error("Account snapshot timed out")), snapshotTimeoutMs);
         let abort;
         const cancelled = new Promise((_, reject) => {
             abort = () => reject(signal.reason);
@@ -744,7 +756,7 @@ function openArtemisWebSocketHost(socket, signal, options) {
             refuse(new ArtemisSubscriptionGapError("transport", "WebSocket connection failed"));
         }
         function aborted() {
-            refuse(signal.reason ?? new ArtemisSubscriptionGapError("aborted", "WebSocket connection cancelled"));
+            refuse(abortReason(signal, "WebSocket connection cancelled"));
         }
         function opened() {
             detach();
@@ -818,7 +830,7 @@ function createArtemisKitSubscriptionsTransport(session,options={}){
         if(!config||typeof config.execute!=="function"||!config.signal||typeof config.signal.addEventListener!=="function")
             throw new TypeError("Expected a Kit subscription plan and abort signal");
         const { signal, request } = config;
-        if (signal.aborted) throw signal.reason ?? new ArtemisSubscriptionGapError("aborted", "Subscription aborted");
+        if (signal.aborted) throw abortReason(signal, "Subscription aborted");
         if (!share || !suffix(request?.methodName, "Notifications") || !Array.isArray(request.params)) {
             return execute(config.execute, signal);
         }
@@ -834,13 +846,13 @@ function createArtemisKitSubscriptionsTransport(session,options={}){
             }
             function abort() {
                 release();
-                reject(signal.reason ?? new ArtemisSubscriptionGapError("aborted", "Subscription aborted"));
+                reject(abortReason(signal, "Subscription aborted"));
             }
             signal.addEventListener("abort", abort, { once: true });
             shared.controller.signal.addEventListener("abort", release, { once: true });
             if (signal.aborted) return abort();
             shared.result ??= execute(config.execute, shared.controller.signal, shared).catch(error => {
-                shared.controller.abort(error);
+                abortWith(shared.controller, error);
                 throw error;
             });
             shared.result.then(resolve, reject);
@@ -871,7 +883,7 @@ function createArtemisKitSubscriptionsTransport(session,options={}){
             failure={error};
             if(lease)lease.close();
             for(const subscriber of [...listeners.error])subscriber(error);
-            shared?.controller.abort(error);
+            if (shared) abortWith(shared.controller, error);
         }
         function end(){
             if (ended) return;

@@ -11,6 +11,9 @@ const MAX_BASE58_BYTES = 4096;
 // Six digits per step and 16-bit limbs keep every intermediate below 2^53:
 // 65535 * 58^6 + 58^6 is about 2.5e15.
 const B58_STEP = 6, B58_RADIX = 58 ** B58_STEP, B58_INVERSE = 1 / B58_RADIX;
+// Up to this many bytes, writing UTF-8 in place costs less than a call into
+// the platform's encoder.
+const NATIVE_UTF8 = 64;
 const hexPairs = Array.from({length:256},(_,i)=>HEX[i>>>4]+HEX[i&15]);
 
 function digitTable(alphabet) {
@@ -203,20 +206,132 @@ function base58Codec(maxBytes){
         decode(bytes,offset=0){return readRange(bytes,offset);},readRange});
 }
 
+// UTF-8 leaves nothing to choose: a string holding half of a surrogate pair has
+// no encoding, and bytes that are not well formed have no text. The platform's
+// TextEncoder would write U+FFFD for the first, and a lenient decoder would read
+// U+FFFD for the second; both are refused here instead.
+function inspectUtf8(value,maxBytes){
+    if(typeof value!=="string"||value.length>maxBytes)fail("Invalid UTF-8 length");
+    let size=0;
+    for(let i=0;i<value.length;i++){
+        const c=value.charCodeAt(i);
+        if(c<0x80)size++;
+        else if(c<0x800)size+=2;
+        else if(c<0xd800||c>0xdfff)size+=3;
+        else{
+            const next=c<0xdc00?value.charCodeAt(++i):0;
+            if(!(next>=0xdc00&&next<=0xdfff))fail("Unpaired UTF-16 surrogate");
+            size+=4;
+        }
+    }
+    if(size>maxBytes)fail("Invalid UTF-8 length");
+    return size;
+}
+function writeUtf8(value,out,at){
+    for(let i=0;i<value.length;i++){
+        let c=value.charCodeAt(i);
+        if(c<0x80)out[at++]=c;
+        else if(c<0x800){out[at++]=0xc0|c>>6;out[at++]=0x80|c&0x3f;}
+        else if(c<0xd800||c>0xdfff){out[at++]=0xe0|c>>12;out[at++]=0x80|c>>6&0x3f;out[at++]=0x80|c&0x3f;}
+        else{
+            c=0x10000+((c&0x3ff)<<10|value.charCodeAt(++i)&0x3ff);
+            out[at++]=0xf0|c>>18;out[at++]=0x80|c>>12&0x3f;out[at++]=0x80|c>>6&0x3f;out[at++]=0x80|c&0x3f;
+        }
+    }
+    return at;
+}
+let utf16Units;
+// Reads what `new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })` reads
+// and refuses what it refuses.
+function readUtf8(bytes,start,end){
+    const invalid=()=>{throw new TypeError("The encoded data was not valid for encoding utf-8");};
+    const units=utf16Units??=new Uint16Array(4096);
+    let text="",n=0;
+    for(let i=start;i<end;){
+        let point=bytes[i++];
+        if(point>=0x80){
+            let more=0,least=0;
+            if(point>=0xc0&&point<=0xdf){more=1;least=0x80;point&=0x1f;}
+            else if(point>=0xe0&&point<=0xef){more=2;least=0x800;point&=0x0f;}
+            else if(point>=0xf0&&point<=0xf7){more=3;least=0x10000;point&=0x07;}
+            else invalid();
+            if(more>end-i)invalid();
+            while(more-->0){
+                const next=bytes[i++];
+                if((next&0xc0)!==0x80)invalid();
+                point=point<<6|next&0x3f;
+            }
+            // Longer than it needs to be, half of a surrogate pair, or past the last code point.
+            if(point<least||point>0x10ffff||(point>=0xd800&&point<=0xdfff))invalid();
+        }
+        if(point<0x10000)units[n++]=point;
+        else{point-=0x10000;units[n++]=0xd800|point>>10;units[n++]=0xdc00|point&0x3ff;}
+        // Room is kept for a surrogate pair, which takes four bytes of input.
+        if(n>=units.length-1){text+=String.fromCharCode.apply(null,units.subarray(0,n));n=0;}
+    }
+    return n===0?text:text+String.fromCharCode.apply(null,units.subarray(0,n));
+}
+// The platform's decoder is used only where it is shown to refuse malformed
+// bytes and to keep a byte order mark. Hermes has no TextDecoder, and the
+// polyfill React Native applications install for one ignores `fatal`.
+function strictUtf8Decoder(){
+    // Where there is no TextDecoder at all, naming it throws like any other failure to make one.
+    try{
+        const decoder=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
+        if(decoder.decode(Uint8Array.of(0xef,0xbb,0xbf,0x41))!=="\ufeffA")return null;
+        try{decoder.decode(Uint8Array.of(0xed,0xa0,0x80));}catch{return decoder;}
+    }catch{}
+    return null;
+}
+function utf8Codec(maxBytes,portable){
+    const encoder=!portable&&typeof TextEncoder==="function"?new TextEncoder():null;
+    const decoder=portable?null:strictUtf8Decoder();
+    const inspect=value=>inspectUtf8(value,maxBytes);
+    function encode(value){
+        const size=inspect(value);
+        if(encoder&&size>NATIVE_UTF8){
+            const out=encoder.encode(value);
+            if(out instanceof Uint8Array&&out.length===size)return out;
+        }
+        // Short text, no platform encoder, or one whose answer is not the measured size.
+        const out=new Uint8Array(size);
+        writeUtf8(value,out,0);
+        return out;
+    }
+    function write(value,bytes,offset=0){
+        const size=inspect(value);
+        if(!Number.isSafeInteger(offset)||offset<0||!(bytes instanceof Uint8Array)||offset>bytes.length-size)
+            fail("Text codec destination is too small");
+        // The platform is shown only the bytes the text was measured to need. Where it stops short of them, as
+        // V8 14.6 does before a last character between U+0400 and U+07FF, the text is written here instead.
+        if(encoder&&size>NATIVE_UTF8&&typeof encoder.encodeInto==="function"&&
+            encoder.encodeInto(value,bytes.subarray(offset,offset+size)).written===size)return offset+size;
+        return writeUtf8(value,bytes,offset);
+    }
+    function readRange(bytes,offset=0,end=bytes.length){
+        range(bytes,offset,end,maxBytes);
+        return decoder?decoder.decode(bytes.subarray(offset,end)):readUtf8(bytes,offset,end);
+    }
+    return Object.freeze({maxSize:maxBytes,getSizeFromValue:inspect,encode,write,
+        read(bytes,offset=0){return [readRange(bytes,offset),bytes.length];},
+        decode(bytes,offset=0){return readRange(bytes,offset);},readRange});
+}
+
 /**
  * Canonical byte/text conversion with identical validation across engines.
  * String-to-byte writes validate first and fill the caller's range directly.
  * Native methods are optional per operation; they never define input policy.
  */
 function createArtemisTextCodec(format,options={}){
-    if(!["hex","base64","base64url","base58"].includes(format))fail("Unsupported text codec");
+    if(!["hex","base64","base64url","base58","utf8"].includes(format))fail("Unsupported text codec");
     const ceiling=format==="base58"?MAX_BASE58_BYTES:MAX_BYTES;
     const {maxBytes=ceiling,backend="auto",padding=format==="base64"?"required":"omitted",oddHex="reject"}=options;
     if(!Number.isSafeInteger(maxBytes)||maxBytes<0||maxBytes>ceiling)fail("Invalid text codec byte limit");
     if(!["auto","portable"].includes(backend)||!["required","omitted"].includes(padding)||!["reject","low-nibble"].includes(oddHex))fail("Invalid text codec policy");
     if((format==="hex"&&options.padding!==undefined)||(format!=="hex"&&options.oddHex!==undefined)||
-        (format==="base58"&&options.padding!==undefined))fail("Text codec option does not apply to format");
+        ((format==="base58"||format==="utf8")&&options.padding!==undefined))fail("Text codec option does not apply to format");
     if(format==="base58")return base58Codec(maxBytes);
+    if(format==="utf8")return utf8Codec(maxBytes,backend==="portable");
     const hex=format==="hex",url=format==="base64url",padded=padding==="required";
     const table=url?urlDigits:base64Digits,alphabet=url?BASE64URL:BASE64;
     const inspect=hex?value=>inspectHex(value,maxBytes,oddHex==="low-nibble"):value=>inspectBase64(value,maxBytes,table,padded);

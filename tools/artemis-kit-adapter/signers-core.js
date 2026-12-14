@@ -6,6 +6,10 @@ const { compileArtemisKitTransaction, encodeArtemisKitTransaction, decodeArtemis
 // Kit's signer shapes, produced and consumed without Kit. A signer made here
 // can be handed to Kit, and a Kit signer can be handed to the functions here.
 
+// React Native's AbortSignal has neither `throwIfAborted` nor a reason.
+function stopIfAborted(signal) {
+    if (signal?.aborted) throw signal.reason ?? Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
+}
 const has = (value, method) => value !== null && typeof value === "object" && typeof value[method] === "function";
 const isPartial = value => has(value, "signTransactions");
 const isModifying = value => has(value, "modifyAndSignTransactions");
@@ -189,11 +193,11 @@ function categorize(signers, withSender) {
 async function applySigners(transaction, modifying, partial, config) {
     const signal = config?.abortSignal;
     for (const signer of modifying) {
-        signal?.throwIfAborted();
+        stopIfAborted(signal);
         const [modified] = await signer.modifyAndSignTransactions([transaction], config);
         transaction = Object.freeze(modified);
     }
-    signal?.throwIfAborted();
+    stopIfAborted(signal);
     const maps = await Promise.all(partial.map(async signer => (await signer.signTransactions([transaction], config))[0]));
     return Object.freeze({ ...transaction, signatures: Object.freeze(Object.assign({}, transaction.signatures, ...maps)) });
 }
@@ -223,11 +227,10 @@ async function signAndSendArtemisKitTransactionMessage(message, config) {
     }
     const signal = config?.abortSignal;
     const { sender, modifying, partial } = categorize(signers, true);
-    signal?.throwIfAborted();
     const transaction = await applySigners(compileArtemisKitTransaction(message), modifying, partial, config);
-    signal?.throwIfAborted();
+    stopIfAborted(signal);
     const [signature] = await sender.signAndSendTransactions([transaction], config);
-    signal?.throwIfAborted();
+    stopIfAborted(signal);
     return signature;
 }
 

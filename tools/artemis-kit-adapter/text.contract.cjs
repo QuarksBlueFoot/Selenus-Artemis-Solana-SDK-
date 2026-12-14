@@ -144,3 +144,116 @@ test("Base58 of any bounded length matches a bigint reference and leaves a desti
     assert.throws(()=>create("base58",{padding:"omitted"}),RangeError);
     assert.throws(()=>create("base58",{oddHex:"reject"}),RangeError);
 });
+
+test("UTF-8 is strict in both directions and the same on the portable and platform paths",()=>{
+    const {createArtemisTextCodec:create}=api;
+    const codecs=[create("utf8"),create("utf8",{backend:"portable"})];
+    // The language's own URI functions are a second strict UTF-8 implementation on every engine.
+    const pairs=Array.from({length:256},(_,i)=>"%"+(i<16?"0":"")+i.toString(16));
+    const oracleDecode=bytes=>{let escaped="";for(const b of bytes)escaped+=pairs[b];return decodeURIComponent(escaped);};
+    const oracleEncode=text=>{
+        const escaped=encodeURIComponent(text),out=[];
+        for(let i=0;i<escaped.length;i++){
+            if(escaped[i]==="%"){out.push(parseInt(escaped.slice(i+1,i+3),16));i+=2;}else out.push(escaped.charCodeAt(i));
+        }
+        return Uint8Array.from(out);
+    };
+    const outcome=fn=>{try{return {value:fn()};}catch(error){return {error:error.name};}};
+    let state=0x7f4a7c15;
+    const next=()=>{state^=state<<13;state^=state>>>17;state^=state<<5;return (state>>>0)/4294967296;};
+    // Each width at both of its ends, a byte order mark, NUL, and characters either side of the surrogates.
+    const alphabet=["a","Z","~","\u0000","\u007f","\u0080","\u00e9","\u07ff","\u0800","\u20ac","\ufeff","\ud7ff","\ue000","\uffff","\u{10000}","\u{1f600}",
+        // Each of the five high bits of a code point past U+FFFF, alone and together.
+        "\u{20000}","\u{3ffff}","\u{40000}","\u{80000}","\u{efffd}","\u{100000}","\u{10ffff}"];
+    const sizes=[0,1,2,3,7,21,63,64,65,66,200,4094,4095,4096,4097,4098,9000];
+    for(const size of sizes)for(let round=0;round<(size<300?40:3);round++){
+        let text="";
+        while(text.length<size)text+=alphabet[Math.floor(next()*alphabet.length)];
+        const expected=oracleEncode(text);
+        for(const codec of codecs){
+            assert.equal(codec.getSizeFromValue(text),expected.length);
+            assert.deepEqual(codec.encode(text),expected);
+            const out=new Uint8Array(expected.length+3).fill(17);
+            assert.equal(codec.write(text,out,2),expected.length+2);
+            assert.deepEqual(out.subarray(2,-1),expected);
+            assert.equal(out[0]+out[1]+out[out.length-1],51);
+            assert.equal(codec.decode(expected),text);
+            assert.equal(codec.readRange(out,2,out.length-1),text);
+            assert.deepEqual(codec.read(out.subarray(2,-1),0),[text,expected.length]);
+        }
+    }
+    // Half of a surrogate pair has no encoding: nothing is written and nothing is measured.
+    for(const text of ["\ud800","\udbff","\udc00","\udfff","\u0061\ud83d","\ude00\u0061","\ud83d\u0061","\udc00\ud800","\ud83d\ud83d\ude00","x".repeat(70)+"\ud800",
+        // Two second halves are not a pair, whichever they are.
+        "\udc00\udc00","\udfff\udfff","\udc00\udfff","\ude00\ude00\u0061"]){
+        const out=new Uint8Array(96).fill(9);
+        for(const codec of codecs){
+            assert.throws(()=>codec.encode(text),RangeError);
+            assert.throws(()=>codec.getSizeFromValue(text),RangeError);
+            assert.throws(()=>codec.write(text,out,0),RangeError);
+        }
+        assert.ok(out.every(byte=>byte===9));
+        assert.throws(()=>encodeURIComponent(text),URIError);
+    }
+    // Each way bytes fail to be UTF-8, and the edges that are valid.
+    const refused=[[0x80],[0xbf],[0xc0,0x80],[0xc1,0xbf],[0xc2],[0xc2,0x41],[0xe0,0x80,0x80],[0xe0,0x9f,0xbf],[0xe2,0x82],[0xe2,0x28,0xa1],
+        [0xed,0xa0,0x80],[0xed,0xbf,0xbf],[0xf0,0x80,0x80,0x80],[0xf0,0x8f,0xbf,0xbf],[0xf0,0x9f,0x98],[0xf4,0x90,0x80,0x80],[0xf5,0x80,0x80,0x80],
+        [0xf8,0x88,0x80,0x80,0x80],[0xf9,0x80,0x80,0x80],[0xfb,0xbf,0xbf,0xbf],[0xfc,0x84,0x80,0x80,0x80,0x80],[0xfe],[0xff],[0x41,0xe2,0x82],[0xf0,0x9f,0x98,0x41]];
+    for(const bytes of refused){
+        assert.throws(()=>oracleDecode(bytes),URIError,bytes.join(" "));
+        for(const codec of codecs)assert.throws(()=>codec.decode(Uint8Array.from(bytes)),TypeError,bytes.join(" "));
+        // The same bytes after seventy valid ones, where the platform's decoder would be the one reading.
+        const long=Uint8Array.from([...new Array(70).fill(0x61),...bytes]);
+        for(const codec of codecs)assert.throws(()=>codec.decode(long),TypeError,bytes.join(" "));
+    }
+    for(const bytes of [[0xc2,0x80],[0xdf,0xbf],[0xe0,0xa0,0x80],[0xed,0x9f,0xbf],[0xee,0x80,0x80],[0xef,0xbf,0xbf],[0xf0,0x90,0x80,0x80],[0xf4,0x8f,0xbf,0xbf],[0xef,0xbb,0xbf,0x41]]){
+        const text=oracleDecode(bytes);
+        for(const codec of codecs){
+            assert.equal(codec.decode(Uint8Array.from(bytes)),text);
+            assert.deepEqual(codec.encode(text),Uint8Array.from(bytes));
+        }
+    }
+    // Arbitrary bytes, weighted toward lead and continuation bytes: the oracle's text or a refusal where it refuses.
+    let accepted=0,rejected=0;
+    for(let round=0;round<20000;round++){
+        const bytes=new Uint8Array(Math.floor(next()*12));
+        for(let i=0;i<bytes.length;i++){
+            const roll=next();
+            bytes[i]=roll<0.3?Math.floor(next()*128):roll<0.6?0x80+Math.floor(next()*64):roll<0.9?0xc0+Math.floor(next()*64):Math.floor(next()*256);
+        }
+        const expected=outcome(()=>oracleDecode(bytes));
+        if(expected.error){expected.error="TypeError";rejected++;}else accepted++;
+        for(const codec of codecs)assert.deepEqual(outcome(()=>codec.decode(bytes)),expected,Array.from(bytes).join(" "));
+    }
+    assert.ok(accepted>1000&&rejected>1000,accepted+" "+rejected);
+    // A window is read alone: a character cut by its end is not completed from the bytes after it.
+    const window=Uint8Array.of(0x61,0xc3,0xa9,0x62,0xe2,0x82,0xac);
+    for(const codec of codecs){
+        assert.equal(codec.readRange(window,1,3),"é");
+        assert.equal(codec.readRange(window,3,4),"b");
+        assert.equal(codec.readRange(window,4,4),"");
+        assert.equal(codec.decode(window,4),"€");
+        for(const [start,end] of [[0,2],[1,2],[4,6],[4,5],[2,4],[5,7]])assert.throws(()=>codec.readRange(window,start,end),TypeError,start+" "+end);
+        for(const [start,end] of [[-1,2],[3,2],[0,8],[0.5,2]])assert.throws(()=>codec.readRange(window,start,end),RangeError);
+        assert.throws(()=>codec.decode([0x61]),TypeError);
+    }
+    // The byte limit counts bytes, not characters, in both directions.
+    for(const backend of ["auto","portable"]){
+        const small=create("utf8",{maxBytes:4,backend});
+        assert.equal(small.maxSize,4);
+        assert.deepEqual(small.encode("€a"),Uint8Array.of(0xe2,0x82,0xac,0x61));
+        assert.equal(small.decode(Uint8Array.of(0xf0,0x9f,0x98,0x80)),"😀");
+        for(const text of ["abcde","€€","😀a",7,null,undefined])assert.throws(()=>small.encode(text),RangeError);
+        assert.throws(()=>small.decode(new Uint8Array(5)),RangeError);
+        const out=new Uint8Array(5).fill(3);
+        for(const offset of [2,-1,0.5,6])assert.throws(()=>small.write("€a",out,offset),RangeError);
+        assert.throws(()=>small.write("a",[0],0),RangeError);
+        assert.ok(out.every(byte=>byte===3));
+        assert.equal(small.write("€a",out,1),5);
+    }
+    assert.equal(create("utf8",{maxBytes:0}).encode("").length,0);
+    assert.throws(()=>create("utf8",{maxBytes:0}).encode("a"),RangeError);
+    assert.throws(()=>create("utf8",{padding:"omitted"}),RangeError);
+    assert.throws(()=>create("utf8",{oddHex:"reject"}),RangeError);
+    assert.throws(()=>create("utf8",{maxBytes:16*1024*1024+1}),RangeError);
+});

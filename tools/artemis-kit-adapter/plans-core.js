@@ -14,6 +14,15 @@ const MAX_COMPUTE_UNITS = 1400000;
 // Kit's error codes that mean "this transaction is full, start another".
 const KIT_NEXT_TRANSACTION = new Set([7618000, 7618010, 7618012, 5663032, 5663033, 5663034, 5663035]);
 
+// React Native's AbortSignal carries no reason. An abort there reads as an
+// abort without one reads elsewhere, and as the same error each time it is read.
+const reasonless = new WeakMap();
+function reasonOf(signal) {
+    if (signal.reason !== undefined) return signal.reason;
+    if (!reasonless.has(signal)) reasonless.set(signal, Object.assign(new Error("The operation was aborted"), { name: "AbortError" }));
+    return reasonless.get(signal);
+}
+
 class ArtemisPlanError extends Error {
     constructor(reason, message, detail) {
         super(message);
@@ -363,7 +372,7 @@ function collapse(plans, wrap) {
 
 function* traverse(context, plan, parent, candidates) {
     const signal = context.signal;
-    if (signal && signal.aborted) throw signal.reason;
+    if (signal && signal.aborted) throw reasonOf(signal);
     if (!isObject(plan)) throw new ArtemisPlanError("invalid-plan", "Expected an instruction plan");
     switch (plan.kind) {
         case "single":
@@ -437,9 +446,9 @@ function finish(context, node) {
 
 function abortable(promise, signal) {
     if (!signal) return promise;
-    if (signal.aborted) return Promise.reject(signal.reason);
+    if (signal.aborted) return Promise.reject(reasonOf(signal));
     return new Promise((resolve, reject) => {
-        const onAbort = () => reject(signal.reason);
+        const onAbort = () => reject(reasonOf(signal));
         signal.addEventListener("abort", onAbort, { once: true });
         Promise.resolve(promise).then(
             value => { signal.removeEventListener("abort", onAbort); resolve(value); },
@@ -650,7 +659,7 @@ function createArtemisTransactionPlanExecutor(config) {
             if (signal) signal.removeEventListener("abort", onAbort);
         }
         if (state.canceled) {
-            const abortReason = signal && signal.aborted ? signal.reason : undefined;
+            const abortReason = signal && signal.aborted ? reasonOf(signal) : undefined;
             const cause = firstError(result);
             throw new ArtemisPlanError("failed", "The transaction plan did not complete",
                 { result, abortReason, cause: cause === undefined ? abortReason : cause });
