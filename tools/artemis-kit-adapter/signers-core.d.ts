@@ -1,4 +1,4 @@
-import type { ArtemisKeyGenerationOptions, ArtemisKeyPair, ArtemisKeyPairOptions } from "./keys.cjs";
+import type { ArtemisGrindOptions, ArtemisGrindManyOptions, ArtemisKeyGenerationOptions, ArtemisKeyPair, ArtemisKeyPairOptions } from "./keys.cjs";
 import type { ArtemisKitBytes, ArtemisKitTransaction, ArtemisKitTransactionMessage } from "./transaction.cjs";
 
 /** A compiled transaction as these functions read it. Kit's Transaction fits without a cast. */
@@ -83,3 +83,6 @@ export function partiallySignArtemisKitTransactionMessage<T = ArtemisKitTransact
 export function signArtemisKitTransactionMessage<T = ArtemisKitTransaction>(message: ArtemisSignableTransactionMessage, config?: ArtemisSignerConfig): Promise<T>;
 /** Sign with the other signers, then hand the transaction to the message's sending signer. */
 export function signAndSendArtemisKitTransactionMessage(message: ArtemisSignableTransactionMessage, config?: ArtemisSignerConfig): Promise<Uint8Array>;
+
+export function grindArtemisKeyPairSigner(options: ArtemisGrindOptions): Promise<ArtemisKeyPairSigner & { readonly keyPair: ArtemisKeyPair }>;
+export function grindArtemisKeyPairSigners(options: ArtemisGrindManyOptions): Promise<(ArtemisKeyPairSigner & { readonly keyPair: ArtemisKeyPair })[]>;

@@ -52,3 +52,15 @@ export function createArtemisAddressWithSeed(input: { readonly baseAddress: stri
 export function encodeArtemisSignature(signature: Uint8Array): string;
 /** Canonical Base58 text as the 64 signature bytes it stands for. */
 export function decodeArtemisSignature(signature: string): Uint8Array;
+
+export interface ArtemisGrindOptions extends ArtemisKeyGenerationOptions {
+    readonly matches: RegExp | ((address: string) => boolean);
+    readonly abortSignal?: AbortSignal;
+    /** Number of points normalized together, 1 to 256. Defaults to 16. */
+    readonly concurrency?: number;
+    /** Total candidate budget across all results. Defaults to 1,000,000. */
+    readonly maxAttempts?: number;
+}
+export type ArtemisGrindManyOptions = ArtemisGrindOptions & { readonly amount?: number };
+export function grindArtemisKeyPair(options: ArtemisGrindOptions): Promise<ArtemisKeyPair>;
+export function grindArtemisKeyPairs(options: ArtemisGrindManyOptions): Promise<ArtemisKeyPair[]>;

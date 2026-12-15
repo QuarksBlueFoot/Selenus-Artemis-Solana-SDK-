@@ -2,8 +2,8 @@
 
 const { decodeArtemisAddress, encodeArtemisAddress } = require("./address-core.js");
 
-// Hashing, Ed25519 and address derivation with no host cryptography. Nothing
-// here awaits, calls SubtleCrypto or does bigint arithmetic, so the same code
+// Hashing, Ed25519 and address derivation with no host cryptography. The primitives
+// never call SubtleCrypto or use bigint arithmetic, so the same code
 // signs and derives on Node, in a browser and on Hermes.
 
 function requireBytes(value, length, what) {
@@ -797,9 +797,18 @@ function createArtemisKeyPair(secret, options) {
 function generateArtemisKeyPair(options) {
     if (options !== undefined && (options === null || typeof options !== "object")) throw new TypeError("Invalid key pair options");
     const seed = new Uint8Array(32);
-    if (options?.random !== undefined) {
-        if (typeof options.random !== "function") throw new TypeError("options.random must fill a Uint8Array");
-        options.random(seed);
+    try {
+        fillSeed(seed, options?.random, options);
+        return createArtemisKeyPair(seed, options);
+    } finally {
+        seed.fill(0);
+    }
+}
+
+function fillSeed(seed, random, options) {
+    if (random !== undefined) {
+        if (typeof random !== "function") throw new TypeError("options.random must fill a Uint8Array");
+        Reflect.apply(random, options, [seed]);
     } else {
         const host = globalThis.crypto;
         if (!host || typeof host.getRandomValues !== "function") {
@@ -810,11 +819,111 @@ function generateArtemisKeyPair(options) {
     let any = 0;
     for (let i = 0; i < 32; i++) any |= seed[i];
     if (any === 0) throw new Error("The random source returned no entropy");
+}
+
+// Normalize a window of projective points with one field inversion. No caller
+// code runs until the window has been encoded and scalar scratch cleared.
+function grindWindow(rows, size) {
+    const product = fe(), inverse = fe();
+    fone(product);
     try {
-        return createArtemisKeyPair(seed, options);
+        for (let i = 0; i < size; i++) {
+            const { seed, p, before } = rows[i];
+            digest512(hash, seed);
+            hash[0] &= 248;
+            hash[31] = (hash[31] & 127) | 64;
+            scalarBase(p, hash);
+            fcopy(before, product);
+            fmul(product, product, p.Z);
+        }
+        finv(product, product);
+        for (let i = size - 1; i >= 0; i--) {
+            const { p, before, bytes } = rows[i];
+            fmul(inverse, product, before);
+            fmul(product, product, p.Z);
+            fmul(cX, p.X, inverse);
+            fmul(cY, p.Y, inverse);
+            fpack(bytes, 0, cY);
+            bytes[31] ^= fodd(cX) << 7;
+        }
     } finally {
-        seed.fill(0);
+        scrub();
     }
+}
+
+async function grindArtemisKeyPairs(options) {
+    const { matches, amount = 1, concurrency = 16, maxAttempts = 1000000, abortSignal,
+        extractable = false, random } = options;
+    if (!Number.isSafeInteger(amount) || amount < 0 || !Number.isSafeInteger(maxAttempts) || maxAttempts < amount ||
+        !Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 256) {
+        throw new RangeError("Invalid amount, concurrency or attempt limit");
+    }
+    const regex = matches instanceof RegExp ? new RegExp(matches.source, matches.flags) : null;
+    if (!regex && typeof matches !== "function") throw new TypeError("Expected a RegExp or address predicate");
+    if (regex && /^\^?[a-zA-Z0-9]+\$?$/.test(regex.source) &&
+        (regex.ignoreCase ? /[0]/ : /[0OIl]/).test(regex.source)) throw new RangeError("Invalid Base58 pattern");
+    const check = () => {
+        if (abortSignal?.aborted) throw abortSignal.reason ?? Object.assign(new Error("Search aborted"), { name: "AbortError" });
+    };
+    check();
+    if (!amount) return [];
+    const rows = Array.from({ length: Math.min(concurrency, maxAttempts) }, () => ({
+        seed: new Uint8Array(32), p: point(), before: fe(), bytes: new Uint8Array(32)
+    }));
+    const found = [], seen = new Set();
+    let remaining = maxAttempts, start = Date.now(), windows = 0;
+    try {
+        while (remaining) {
+            const size = Math.min(remaining, rows.length);
+            try {
+                for (let i = 0; i < size; i++) {
+                    check();
+                    const seed = new Uint8Array(32);
+                    try {
+                        fillSeed(seed, random, options);
+                        rows[i].seed.set(seed);
+                    } finally {
+                        seed.fill(0);
+                    }
+                }
+                grindWindow(rows, size);
+                for (let i = 0; i < size; i++) {
+                    check();
+                    const { seed, bytes } = rows[i];
+                    const address = encodeArtemisAddress(bytes);
+                    if (regex) regex.lastIndex = 0;
+                    const accept = regex ? regex.test(address) : matches(address);
+                    check();
+                    if (typeof accept !== "boolean") throw new TypeError("Address predicate must return a boolean");
+                    if (!accept || seen.has(address)) continue;
+                    seen.add(address);
+                    const pair = createArtemisKeyPair(seed, { extractable });
+                    found.push(pair);
+                    if (pair.address !== address) throw new Error("Inconsistent search result");
+                    if (found.length === amount) return found;
+                }
+            } finally {
+                for (const row of rows) row.seed.fill(0);
+            }
+            remaining -= size;
+            if (remaining && (++windows === 32 || Date.now() - start >= 4)) {
+                await new Promise(resolve => {
+                    if (typeof setImmediate === "function" && globalThis.process?.versions?.node) setImmediate(resolve);
+                    else setTimeout(resolve, 0);
+                });
+                start = Date.now();
+                windows = 0;
+            }
+        }
+        throw new RangeError("Key search exhausted its attempt limit");
+    } catch (error) {
+        for (const pair of found) pair.destroy();
+        throw error;
+    }
+}
+
+async function grindArtemisKeyPair(options) {
+    return (await grindArtemisKeyPairs({ ...options, amount: 1 }))[0];
 }
 
 // ---- Derived addresses ----------------------------------------------------
@@ -1001,4 +1110,4 @@ function decodeArtemisSignature(signature) {
     return result;
 }
 
-module.exports = { artemisSha256, artemisSha512, createArtemisKeyPair, generateArtemisKeyPair, verifyArtemisSignature, isArtemisOnCurve, createArtemisProgramAddress, findArtemisProgramAddress, createArtemisAddressWithSeed, encodeArtemisSignature, decodeArtemisSignature };
+module.exports = { artemisSha256, artemisSha512, createArtemisKeyPair, generateArtemisKeyPair, grindArtemisKeyPair, grindArtemisKeyPairs, verifyArtemisSignature, isArtemisOnCurve, createArtemisProgramAddress, findArtemisProgramAddress, createArtemisAddressWithSeed, encodeArtemisSignature, decodeArtemisSignature };

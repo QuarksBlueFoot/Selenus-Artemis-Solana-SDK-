@@ -475,3 +475,57 @@ test("signing leaves no secret in shared scratch", () => {
     assert.equal(core.verifyArtemisSignature(pair.address, signature, Uint8Array.of(1, 2, 3)), true);
     assert.deepEqual(signature, keys.createArtemisKeyPair(new Uint8Array(32).fill(3)).sign(Uint8Array.of(1, 2, 3)));
 });
+
+test("batched addresses agree with Node Ed25519 across partial and full windows", async () => {
+    const stream = random(303);
+    for (const concurrency of [1, 2, 7, 16, 32, 256]) {
+        const count = concurrency * 2 + 1, seeds = [], held = [];
+        let visited = 0;
+        const pair = await keys.grindArtemisKeyPair({
+            concurrency, maxAttempts: count, extractable: true,
+            random(bytes) {
+                bytes.set(stream.bytes(32));
+                held.push(bytes);
+                seeds.push(bytes.slice());
+            },
+            matches(address) {
+                assert.equal(address, encodeArtemisAddress(nodeKey(seeds[visited++]).pub));
+                return visited === count;
+            }
+        });
+        assert.equal(visited, count);
+        assert.deepEqual(pair.secretKey().slice(0, 32), seeds[count - 1]);
+        assert.ok(held.every(bytes => bytes.every(x => x === 0)));
+        pair.destroy();
+    }
+});
+
+test("key search respects limits, duplicates, regex state and cancellation", async () => {
+    let n = 0;
+    const matches = /^./g;
+    matches.lastIndex = 12;
+    const pairs = await keys.grindArtemisKeyPairs({
+        amount: 2, matches, maxAttempts: 3, random: bytes => bytes.fill(++n < 3 ? 1 : 2)
+    });
+    assert.equal(matches.lastIndex, 12);
+    assert.equal(pairs.length, 2);
+    assert.notEqual(pairs[0].address, pairs[1].address);
+    for (const pair of pairs) {
+        assert.throws(() => pair.secretKey());
+        pair.destroy();
+    }
+    await assert.rejects(keys.grindArtemisKeyPair({ matches: /^0/ }), /Base58/);
+    await assert.rejects(keys.grindArtemisKeyPair({ matches, concurrency: 0 }), RangeError);
+    await assert.rejects(keys.grindArtemisKeyPair({ matches, random() {} }), /entropy/);
+    await assert.rejects(keys.grindArtemisKeyPair({ matches: () => false, maxAttempts: 3 }), /limit/);
+    await assert.rejects(keys.grindArtemisKeyPair({ matches: async () => false }), /boolean/);
+    const signal = { aborted: false };
+    await assert.rejects(keys.grindArtemisKeyPair({
+        matches() { signal.aborted = true; return true; }, abortSignal: signal
+    }), { name: "AbortError" });
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new Error("cancel search")), 0);
+    await assert.rejects(keys.grindArtemisKeyPair({
+        matches: () => false, abortSignal: controller.signal, maxAttempts: 10000
+    }), /cancel search/);
+});

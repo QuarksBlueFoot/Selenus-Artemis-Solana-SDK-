@@ -213,3 +213,15 @@ test("a signal with neither throwIfAborted nor a reason, as React Native's has n
     assert.equal(signers.isArtemisKitTransactionFullySigned(await signers.signArtemisKitTransactionMessage(withHardware, { abortSignal: new Controller().signal })), true);
     assert.equal(modified, 1);
 }));
+
+test("matched signers sign with their advertised keys", async () => {
+    const content = Uint8Array.of(11);
+    const matched = await signers.grindArtemisKeyPairSigners({ matches: /./, amount: 2 });
+    matched.push(await signers.grindArtemisKeyPairSigner({ matches: /./ }));
+    assert.equal(matched.length, 3);
+    for (const signer of matched) {
+        const [map] = await signer.signMessages([{ content }]);
+        assert.ok(keys.verifyArtemisSignature(signer.address, map[signer.address], content));
+        signer.keyPair.destroy();
+    }
+});

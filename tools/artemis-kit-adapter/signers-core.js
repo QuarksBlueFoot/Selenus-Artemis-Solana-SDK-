@@ -1,6 +1,6 @@
 "use strict";
 
-const { createArtemisKeyPair, generateArtemisKeyPair, verifyArtemisSignature, encodeArtemisSignature } = require("./keys-core.js");
+const { createArtemisKeyPair, generateArtemisKeyPair, grindArtemisKeyPair, grindArtemisKeyPairs, verifyArtemisSignature, encodeArtemisSignature } = require("./keys-core.js");
 const { compileArtemisKitTransaction, encodeArtemisKitTransaction, decodeArtemisKitTransaction } = require("./kit-transaction-core.js");
 
 // Kit's signer shapes, produced and consumed without Kit. A signer made here
@@ -71,6 +71,14 @@ function createArtemisKeyPairSigner(source, options) {
 function generateArtemisKeyPairSigner(options) {
     return createArtemisKeyPairSigner(generateArtemisKeyPair(options));
 }
+async function grindArtemisKeyPairSigner(options) {
+    return createArtemisKeyPairSigner(await grindArtemisKeyPair(options));
+}
+
+async function grindArtemisKeyPairSigners(options) {
+    return (await grindArtemisKeyPairs(options)).map(pair => createArtemisKeyPairSigner(pair));
+}
+
 /** A signer that claims an address and signs nothing, for a signature added elsewhere. */
 function createArtemisNoopSigner(address) {
     if (typeof address !== "string" || !address) throw new TypeError("Expected an address");
@@ -234,4 +242,4 @@ async function signAndSendArtemisKitTransactionMessage(message, config) {
     return signature;
 }
 
-module.exports = { createArtemisKeyPairSigner, generateArtemisKeyPairSigner, createArtemisNoopSigner, partiallySignArtemisKitTransaction, signArtemisKitTransaction, isArtemisKitTransactionFullySigned, getArtemisKitTransactionSignature, verifyArtemisKitTransaction, partiallySignArtemisKitTransactionMessage, signArtemisKitTransactionMessage, signAndSendArtemisKitTransactionMessage };
+module.exports = { createArtemisKeyPairSigner, generateArtemisKeyPairSigner, grindArtemisKeyPairSigner, grindArtemisKeyPairSigners, createArtemisNoopSigner, partiallySignArtemisKitTransaction, signArtemisKitTransaction, isArtemisKitTransactionFullySigned, getArtemisKitTransactionSignature, verifyArtemisKitTransaction, partiallySignArtemisKitTransactionMessage, signArtemisKitTransactionMessage, signAndSendArtemisKitTransactionMessage };

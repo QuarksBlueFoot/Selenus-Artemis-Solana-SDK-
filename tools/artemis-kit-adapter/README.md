@@ -351,6 +351,8 @@ The /keys entry point holds what Kit takes from `@solana/keys` and the derivatio
 | --- | --- | --- |
 | `createKeyPairFromPrivateKeyBytes`, `createKeyPairFromBytes` | `createArtemisKeyPair(bytes)` | Same public key and address. The 64-byte form is refused unless its public half is the one the seed produces |
 | `generateKeyPair` | `generateArtemisKeyPair()` | Seed from `crypto.getRandomValues`, or from a function you pass; no weaker fallback |
+| `grindKeyPair`, `grindKeyPairs` | `grindArtemisKeyPair`, `grindArtemisKeyPairs` | Search by RegExp or synchronous address predicate. The plural form accepts `amount` and returns distinct keys. |
+| `grindKeyPairSigner`, `grindKeyPairSigners` | `grindArtemisKeyPairSigner`, `grindArtemisKeyPairSigners` | Same search under `/signers`. Call `signer.keyPair.destroy()` when finished. |
 | `signBytes` | `keyPair.sign(message)` | Byte-identical signatures (Ed25519 is deterministic) |
 | `verifySignature` | `verifyArtemisSignature(key, signature, message)` | The validator's strict rule, described below |
 | `getProgramDerivedAddress` | `findArtemisProgramAddress({ programAddress, seeds })` | Same address and bump |
@@ -385,6 +387,17 @@ Field arithmetic uses fifteen 17-bit limbs held in doubles and scalar arithmetic
 Not covered: key grinding, writing key files, WebCrypto `CryptoKey` interop, and Kit's error codes.
 
 Evidence: `keys.contract.cjs` compares hashes with Node's at every length across the block boundaries, runs the RFC 8032 vectors, compares 1,200 generated keys and signatures with Node's Ed25519, checks the curve test against a bigint reference on generated and special encodings, compares 1,500 derivations with an independent one, and loads the source with its internals visible to test field products at their stated bound (limbs of ±2^20) and scalar reduction at every boundary of the group order against bigint. The pinned script compares keys, signatures, derived addresses and signature text with Kit 8.6.0. A seeded-fault check outside the repository changed the source in 60 places; the tests failed for 59 of them. The one that passed compares 31 of the 32 bytes of R; it changes no reachable outcome, because R is hashed into the challenge and a changed R gives a different point.
+
+### Searching for an address
+
+Pass `{ matches: /^Ab/, maxAttempts: 5000, abortSignal }` to `grindArtemisKeyPair` from `/keys`.
+The default budget is one million candidates across all requested keys. Exhaustion rejects the search and destroys partial results.
+Keys default to non-extractable. Use the platform random source or supply a cryptographically secure 32-byte filler on hosts without one.
+
+The search shares one field inversion across a window of independent Ed25519 candidates. `concurrency` controls the window size (1 to 256, default 16).
+It yields to the event loop between windows after about 4 ms or 32 windows. A window or a slow predicate can take longer.
+Run `node bench-grind.cjs <directory-with-kit-installed>` to compare 4,096 candidates at a fixed match index.
+Use trusted patterns. Only simple literal patterns are checked for invalid Base58 characters. Regex state stays local to the search.
 
 ## Signers and transaction signing
 
@@ -1821,4 +1834,3 @@ Pool and session leases share one immutable iterator result per notification. Ea
 At 256 readers each run validates 262,144 deliveries. Batched reads took 26-32% less time than individual Core reads at this fan-out. These are single Windows x64 runs with visible timing variation. Kit uses `ws` and Artemis uses the runtime WebSocket, so the totals include different socket implementations. The measurements exclude provider latency and phone performance.
 
 Run `node --expose-gc tools/artemis-kit-adapter/bench-backlog.cjs` to measure the additional heap used by a full backlog. The benchmark creates 4,096 idle readers on one registration, collects garbage, queues 256 root notifications, collects again and takes the difference. On Node 26.15.0 the median of seven samples after a warmup fell from 8,613,856 bytes at `046b10c` to 42,312 bytes with shared cursors. Run the same script against the earlier module to reproduce the baseline. The samples vary with V8 garbage collection and exclude reader creation and socket buffers.
-

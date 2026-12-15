@@ -190,11 +190,11 @@ compileArtemisKitTransaction({ version: 0, instructions: [] });
 
 import {
     artemisSha256, artemisSha512, createArtemisAddressWithSeed, createArtemisKeyPair, createArtemisProgramAddress, decodeArtemisSignature,
-    encodeArtemisSignature, findArtemisProgramAddress, generateArtemisKeyPair, isArtemisOnCurve, verifyArtemisSignature,
+    encodeArtemisSignature, findArtemisProgramAddress, generateArtemisKeyPair, grindArtemisKeyPair, grindArtemisKeyPairs, isArtemisOnCurve, verifyArtemisSignature,
     type ArtemisKeyPair, type ArtemisProgramAddress
 } from "@selenus/artemis-core/keys";
 import {
-    createArtemisKeyPairSigner, createArtemisNoopSigner, generateArtemisKeyPairSigner, getArtemisKitTransactionSignature,
+    createArtemisKeyPairSigner, createArtemisNoopSigner, generateArtemisKeyPairSigner, grindArtemisKeyPairSigner, grindArtemisKeyPairSigners, getArtemisKitTransactionSignature,
     isArtemisKitTransactionFullySigned, partiallySignArtemisKitTransaction, partiallySignArtemisKitTransactionMessage,
     signAndSendArtemisKitTransactionMessage, signArtemisKitTransaction, signArtemisKitTransactionMessage, verifyArtemisKitTransaction,
     type ArtemisKeyPairSigner, type ArtemisSigningKey, type ArtemisTransactionVerification
@@ -541,3 +541,12 @@ artemisSol("1.5", "up");
 amountSol.raw = 1n;
 // @ts-expect-error a share is a whole numerator over a whole denominator
 shareOfArtemisAmount(amountUsdc, 0.995);
+
+async function searchKeys(signal: AbortSignal) {
+    const options = { matches: /^A/, maxAttempts: 512, abortSignal: signal };
+    const pair: ArtemisKeyPair = await grindArtemisKeyPair(options);
+    const pairs: ArtemisKeyPair[] = await grindArtemisKeyPairs({ ...options, amount: 2 });
+    const signer = await grindArtemisKeyPairSigner(options);
+    const signers = await grindArtemisKeyPairSigners({ matches: address => address.endsWith("A") });
+    for (const key of [pair, ...pairs, signer.keyPair, ...signers.map(s => s.keyPair)]) key.destroy();
+}
