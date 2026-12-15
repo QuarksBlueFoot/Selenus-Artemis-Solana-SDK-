@@ -600,3 +600,25 @@ const kitNested: (typeof kitWalked)[number] | undefined = nestArtemisInstruction
 void [walkedAsKit, readFromKitResponse, readBytes, kitNested];
 // @ts-expect-error a compiled message is required
 walkArtemisInstructions({ loadedAddresses: { writable: [], readonly: [] } });
+
+import { fetchArtemisLookupTables, decompileArtemisKitTransactionMessageFetchingLookupTables } from "@selenus/artemis-kit-adapter/lookup-tables";
+import { compressTransactionMessageUsingAddressLookupTables, decompileTransactionMessage, type AddressesByLookupTableAddress, type Address as KitTableAddress,
+    type TransactionMessage as KitMessageToCompress } from "@solana/kit";
+declare const kitMessageToCompress: KitMessageToCompress & { version: 0 };
+declare const kitCompiledToDecompile: Parameters<typeof decompileTransactionMessage>[0];
+// Kit's RPC object fetches, and both maps are what Kit's own functions take.
+fetchArtemisLookupTables(kitRpc, ["AddressLookupTab1e1111111111111111111111111"], { commitment: "confirmed", minContextSlot: 1n }).then(fetchedTables => {
+    const everything: AddressesByLookupTableAddress = fetchedTables.addressesByLookupTableAddress;
+    const loadable: AddressesByLookupTableAddress = fetchedTables.usableAddressesByLookupTableAddress;
+    void compressTransactionMessageUsingAddressLookupTables(kitMessageToCompress, loadable);
+    void decompileTransactionMessage(kitCompiledToDecompile, { addressesByLookupTableAddress: everything });
+    const tableAddress: KitTableAddress | undefined = fetchedTables.tables[0]?.address;
+    const contextSlot: bigint | undefined = fetchedTables.slot;
+    void [tableAddress, contextSlot];
+});
+// Kit's compiled message and Kit's transaction say which tables they reference.
+void fetchArtemisLookupTables(kitRpc, kitCompiledForWalk);
+void fetchArtemisLookupTables(kitRpc, kitTransaction);
+void decompileArtemisKitTransactionMessageFetchingLookupTables(kitTransaction.messageBytes, kitRpc, { lastValidBlockHeight: 9n });
+// @ts-expect-error the RPC object comes first, unlike in Kit's fetchAddressesForLookupTables
+fetchArtemisLookupTables(["AddressLookupTab1e1111111111111111111111111"], kitRpc);

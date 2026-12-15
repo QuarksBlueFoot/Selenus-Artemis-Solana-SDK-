@@ -473,3 +473,35 @@ void landed.then;
 void landed.instructions[0].trace.index;
 // @ts-expect-error program clients are given as a list
 parseArtemisInstructions(landed.instructions, artemisSystemProgram());
+
+import { fetchArtemisLookupTables, decodeArtemisLookupTable, artemisLookupTableAddressesAt, decompileArtemisKitTransactionMessageFetchingLookupTables,
+    ArtemisLookupTableError, type ArtemisLookupTable, type ArtemisLookupTables } from "@selenus/artemis-core/lookup-tables";
+// Tables by address, or the ones a message or a transaction references, over the typed RPC API.
+const tablesAsked: Promise<ArtemisLookupTables> = fetchArtemisLookupTables(structuralRpc, ["table"], { commitment: "confirmed", minContextSlot: 5n, abortSignal: new AbortController().signal });
+tablesAsked.then(fetched => {
+    const first: ArtemisLookupTable | undefined = fetched.tables[0];
+    const loadable: readonly string[] = first?.usableAddresses ?? [];
+    const answeredAt: bigint | undefined = fetched.slot;
+    const frozenTable: boolean = first?.authority === undefined;
+    // The usable view is what the compressor takes; the whole one is what decompiling takes.
+    const forSending = compressArtemisKitTransactionMessage({ version: 0 as const, feePayer: { address: "payer" }, instructions: [] }, fetched.usableAddressesByLookupTableAddress);
+    const forReading = decompileArtemisKitTransactionMessage(new Uint8Array(80), { addressesByLookupTableAddress: fetched.addressesByLookupTableAddress });
+    void [loadable, answeredAt, frozenTable, forSending, forReading];
+});
+void fetchArtemisLookupTables(structuralRpc, new Uint8Array(80));
+void fetchArtemisLookupTables(structuralRpc, { messageBytes: new Uint8Array(80) });
+void fetchArtemisLookupTables(structuralRpc, { version: 0, staticAccounts: ["payer"], addressTableLookups: [{ lookupTableAddress: "table", writableIndexes: [0], readonlyIndexes: [] }] });
+const rawTable = decodeArtemisLookupTable(new Uint8Array(56));
+const laterAddresses: readonly string[] = artemisLookupTableAddressesAt(rawTable, 9n);
+const deactivation: bigint = rawTable.deactivationSlot;
+const decompiledWithTables: Promise<{ readonly version: "legacy" | 0 | 1 }> = decompileArtemisKitTransactionMessageFetchingLookupTables(new Uint8Array(80), structuralRpc, { lastValidBlockHeight: 9n });
+decompiledWithTables.catch(error => {
+    if (error instanceof ArtemisLookupTableError && error.reason === "index-out-of-range") { const held: number | undefined = error.length; void [held, error.address, error.slot, error.index]; }
+});
+void [laterAddresses, deactivation];
+// @ts-expect-error a slot is a bigint
+artemisLookupTableAddressesAt(rawTable, 9);
+// @ts-expect-error tables are fetched from an RPC object, not from a URL
+fetchArtemisLookupTables("https://api.devnet.solana.com", ["table"]);
+// @ts-expect-error a fetched table is read, not written
+rawTable.addresses = [];

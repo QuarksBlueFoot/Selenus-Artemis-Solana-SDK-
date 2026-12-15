@@ -3429,3 +3429,187 @@ test('devnet transactions that invoked other programs are read as Kit reads them
     assert.ok(read > 0, 'no recent transaction could be fetched');
     t.diagnostic('read ' + read + ' devnet transactions (versions ' + [...versions].join(', ') + ') with ' + invoked + ' invoked instructions; ' + named + ' instructions named by the bundled clients');
 });
+
+import * as artemisTables from '@selenus/artemis-kit-adapter/lookup-tables';
+import * as artemisTransactions from '@selenus/artemis-kit-adapter/transaction';
+import * as artemisReading from '@selenus/artemis-kit-adapter/introspection';
+
+test('lookup tables are fetched into what Kit fetches, and a message decompiles with them as in Kit', async () => {
+    const PROGRAM = 'AddressLookupTab1e1111111111111111111111111', NEVER = 0xffffffffffffffffn;
+    const plain = value => JSON.parse(JSON.stringify(value, (_, v) => typeof v === 'bigint' ? 'n' + v : v instanceof Uint8Array ? 'b' + Array.from(v).join(',') : v));
+    const b64 = createArtemisTextCodec('base64');
+    let state = 31337;
+    const next = n => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) >>> 12) % n;
+    const raw = () => Uint8Array.from({ length: 32 }, () => next(256));
+    const key = () => encodeArtemisAddress(raw());
+    const accountBytes = fields => {
+        const bytes = new Uint8Array(56 + 32 * fields.addresses.length), view = new DataView(bytes.buffer);
+        view.setUint32(0, 1, true);
+        view.setBigUint64(4, fields.deactivationSlot, true);
+        view.setBigUint64(12, fields.lastExtendedSlot, true);
+        bytes[20] = fields.lastExtendedSlotStartIndex;
+        if (fields.authority) { bytes[21] = 1; bytes.set(kitNs.getAddressEncoder().encode(fields.authority), 22); }
+        fields.addresses.forEach((each, i) => bytes.set(kitNs.getAddressEncoder().encode(each), 56 + 32 * i));
+        return bytes;
+    };
+    const parsed = fields => ({ executable: false, lamports: 1n, owner: PROGRAM, space: BigInt(56 + 32 * fields.addresses.length), data: { program: 'address-lookup-table', space: BigInt(56 + 32 * fields.addresses.length),
+        parsed: { type: 'lookupTable', info: { addresses: fields.addresses, deactivationSlot: String(fields.deactivationSlot), lastExtendedSlot: String(fields.lastExtendedSlot),
+            lastExtendedSlotStartIndex: fields.lastExtendedSlotStartIndex, ...(fields.authority ? { authority: fields.authority } : null) } } } });
+    const inBytes = fields => ({ executable: false, lamports: 1n, owner: PROGRAM, space: 0n, data: [b64.decode(accountBytes(fields)), 'base64'] });
+    const serve = (accounts, slot = 500n) => {
+        const calls = [];
+        return { calls, rpc: { getMultipleAccounts: (addresses, config) => ({ send: async options => { calls.push({ addresses: [...addresses], config, signal: options?.abortSignal }); return { context: { slot }, value: addresses.map(each => accounts[each] ?? null) }; } }) } };
+    };
+
+    // Generated tables: both libraries ask the node the same thing and return the same contents.
+    const fields = {}, accounts = {};
+    for (let i = 0; i < 40; i++) {
+        const count = i % 5 === 0 ? 256 : next(40);
+        const table = key();
+        fields[table] = { deactivationSlot: next(5) === 0 ? BigInt(next(400)) : NEVER, lastExtendedSlot: BigInt(495 + next(10)), lastExtendedSlotStartIndex: count ? next(count + 1) : 0,
+            addresses: Array.from({ length: count }, key), authority: next(2) ? key() : undefined };
+        accounts[table] = parsed(fields[table]);
+        // The decoder of Kit's generated lookup table client reads the account's bytes into the same fields.
+        const bytes = accountBytes(fields[table]), ours = artemisTables.decodeArtemisLookupTable(bytes), theirs = kitLookupTableClient.getAddressLookupTableDecoder().decode(bytes);
+        assert.deepEqual([...ours.addresses], theirs.addresses);
+        assert.deepEqual([ours.deactivationSlot, ours.lastExtendedSlot, ours.lastExtendedSlotStartIndex, ours.authority], [theirs.deactivationSlot, theirs.lastExtendedSlot, theirs.lastExtendedSlotStartIndex, kitNs.unwrapOption(theirs.authority) ?? undefined]);
+    }
+    const all = Object.keys(accounts), signal = new AbortController().signal;
+    const forKit = serve(accounts), forArtemis = serve(accounts);
+    const theirs = await kitNs.fetchAddressesForLookupTables(all, forKit.rpc, { commitment: 'confirmed', minContextSlot: 9n, abortSignal: signal });
+    const ours = await artemisTables.fetchArtemisLookupTables(forArtemis.rpc, all, { commitment: 'confirmed', minContextSlot: 9n, abortSignal: signal });
+    assert.deepEqual({ ...ours.addressesByLookupTableAddress }, theirs);
+    assert.deepEqual(forArtemis.calls, forKit.calls);
+    assert.deepEqual(forKit.calls[0].config, { commitment: 'confirmed', minContextSlot: 9n, encoding: 'jsonParsed' });
+    // Beside Kit's map: what a transaction built now can load. Kit has no such view.
+    let trimmed = 0, left = 0;
+    for (const table of all) {
+        const f = fields[table], usable = ours.usableAddressesByLookupTableAddress[table];
+        if (f.deactivationSlot !== NEVER) { assert.equal(usable, undefined); left++; continue; }
+        assert.deepEqual(usable, f.lastExtendedSlot < 500n ? f.addresses : f.addresses.slice(0, f.lastExtendedSlotStartIndex));
+        if (usable.length < theirs[table].length) trimmed++;
+    }
+    assert.ok(trimmed > 3 && left > 3, trimmed + ' ' + left);
+    // Both maps are accepted by Kit's compressor, and the usable one keeps Kit from indexing an address that cannot be loaded yet.
+    const fresh = all.find(table => fields[table].deactivationSlot === NEVER && fields[table].lastExtendedSlot >= 500n && fields[table].lastExtendedSlotStartIndex < fields[table].addresses.length - 4 && fields[table].lastExtendedSlotStartIndex > 4);
+    assert.ok(fresh, 'no generated table was extended in the slot of the answer');
+    const start = fields[fresh].lastExtendedSlotStartIndex, payer = key();
+    const message = kitNs.pipe(kitNs.createTransactionMessage({ version: 0 }), m => kitNs.setTransactionMessageFeePayer(payer, m),
+        m => kitNs.setTransactionMessageLifetimeUsingBlockhash({ blockhash: key(), lastValidBlockHeight: 77n }, m),
+        m => kitNs.appendTransactionMessageInstruction({ programAddress: key(), accounts: [0, 1, start, start + 1].map(i => ({ address: fields[fresh].addresses[i], role: 1 })), data: Uint8Array.of(7) }, m));
+    const withAll = kitNs.compressTransactionMessageUsingAddressLookupTables(message, theirs), withUsable = kitNs.compressTransactionMessageUsingAddressLookupTables(message, ours.usableAddressesByLookupTableAddress);
+    assert.deepEqual(withAll.instructions[0].accounts.map(each => 'lookupTableAddress' in each), [true, true, true, true]);
+    assert.deepEqual(withUsable.instructions[0].accounts.map(each => 'lookupTableAddress' in each), [true, true, false, false]);
+
+    // A message that references tables decompiles to the same message from both.
+    for (const compressed of [withAll, withUsable, message]) {
+        const compiled = kitNs.compileTransactionMessage(compressed), messageBytes = new Uint8Array(kitNs.getCompiledTransactionMessageEncoder().encode(compiled));
+        const kitSide = serve(accounts), artemisSide = serve(accounts);
+        const fromKit = await kitNs.decompileTransactionMessageFetchingLookupTables(compiled, kitSide.rpc, { commitment: 'processed', lastValidBlockHeight: 77n });
+        const fromArtemis = await artemisTables.decompileArtemisKitTransactionMessageFetchingLookupTables(messageBytes, artemisSide.rpc, { commitment: 'processed', lastValidBlockHeight: 77n });
+        assert.deepEqual(plain(fromArtemis), plain(fromKit));
+        assert.deepEqual(artemisSide.calls, kitSide.calls);
+        assert.equal(kitSide.calls.length, compressed === message ? 0 : 1);
+        // Kit's compiled message and Kit's transaction name the tables as well as the bytes do.
+        const byObject = serve(accounts), byTransaction = serve(accounts);
+        await artemisTables.fetchArtemisLookupTables(byObject.rpc, compiled);
+        await artemisTables.fetchArtemisLookupTables(byTransaction.rpc, kitNs.compileTransaction(compressed));
+        assert.deepEqual(byObject.calls.map(call => call.addresses), kitSide.calls.map(call => call.addresses));
+        assert.deepEqual(byTransaction.calls.map(call => call.addresses), kitSide.calls.map(call => call.addresses));
+    }
+
+    // Where the two part.
+    const reason = name => error => error instanceof artemisTables.ArtemisLookupTableError && error.reason === name;
+    const [one, two] = all;
+    // A table that does not exist: both refuse, Artemis with the table and the slot.
+    await assert.rejects(kitNs.fetchAddressesForLookupTables([one, payer], serve(accounts).rpc), kitNs.isSolanaError);
+    await assert.rejects(artemisTables.fetchArtemisLookupTables(serve(accounts).rpc, [one, payer]), error => reason('not-found')(error) && error.address === payer && error.slot === 500n);
+    // An account of another program that the node parsed: Kit returns it with no addresses at all.
+    const mint = { executable: false, lamports: 1n, owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', space: 82n, data: { program: 'spl-token', space: 82n, parsed: { type: 'mint', info: { decimals: 6, supply: '0', isInitialized: true } } } };
+    assert.deepEqual(await kitNs.fetchAddressesForLookupTables([payer], serve({ [payer]: mint }).rpc), { [payer]: undefined });
+    await assert.rejects(artemisTables.fetchArtemisLookupTables(serve({ [payer]: mint }).rpc, [payer]), reason('not-a-lookup-table'));
+    // A node that answers the bytes instead of parsing them: Kit refuses the account, Artemis reads the bytes.
+    const bytesOnly = { [one]: inBytes(fields[one]) };
+    await assert.rejects(kitNs.fetchAddressesForLookupTables([one], serve(bytesOnly).rpc), kitNs.isSolanaError);
+    assert.deepEqual((await artemisTables.fetchArtemisLookupTables(serve(bytesOnly).rpc, [one])).addressesByLookupTableAddress[one], fields[one].addresses);
+    // A table named twice is asked for twice by Kit and once by Artemis.
+    const kitTwice = serve(accounts), artemisTwice = serve(accounts);
+    assert.deepEqual(await kitNs.fetchAddressesForLookupTables([one, two, one], kitTwice.rpc), { ...(await artemisTables.fetchArtemisLookupTables(artemisTwice.rpc, [one, two, one])).addressesByLookupTableAddress });
+    assert.deepEqual([kitTwice.calls[0].addresses, artemisTwice.calls[0].addresses], [[one, two, one], [one, two]]);
+    // More than a node answers at once: Kit sends them in one request, Artemis in parts held to one slot.
+    const many = Array.from({ length: 150 }, key), manyAccounts = Object.fromEntries(many.map(table => [table, parsed({ deactivationSlot: NEVER, lastExtendedSlot: 1n, lastExtendedSlotStartIndex: 0, addresses: [key()] })]));
+    const kitMany = serve(manyAccounts), artemisMany = serve(manyAccounts);
+    assert.deepEqual(await kitNs.fetchAddressesForLookupTables(many, kitMany.rpc), { ...(await artemisTables.fetchArtemisLookupTables(artemisMany.rpc, many)).addressesByLookupTableAddress });
+    assert.deepEqual(kitMany.calls.map(call => call.addresses.length), [150]);
+    assert.deepEqual(artemisMany.calls.map(call => [call.addresses.length, call.config.minContextSlot]), [[100, undefined], [50, 500n]]);
+    // An index its table does not hold: both refuse, Artemis before decompiling and with the table's length.
+    const compiled = kitNs.compileTransactionMessage(withAll), shortened = { ...accounts, [fresh]: parsed({ ...fields[fresh], addresses: fields[fresh].addresses.slice(0, start) }) };
+    await assert.rejects(kitNs.decompileTransactionMessageFetchingLookupTables(compiled, serve(shortened).rpc), kitNs.isSolanaError);
+    await assert.rejects(artemisTables.decompileArtemisKitTransactionMessageFetchingLookupTables(new Uint8Array(kitNs.getCompiledTransactionMessageEncoder().encode(compiled)), serve(shortened).rpc),
+        error => reason('index-out-of-range')(error) && error.address === fresh && error.length === start);
+});
+
+test('devnet lookup tables are fetched as Kit fetches them', { skip: !live }, async t => {
+    const url = process.env.ARTEMIS_DEVNET_RPC || 'https://api.devnet.solana.com', PROGRAM = 'AddressLookupTab1e1111111111111111111111111';
+    const rpc = createArtemisRpc(url), kitRpc = createSolanaRpc(url), b64 = createArtemisTextCodec('base64');
+    const pause = () => new Promise(resolve => setTimeout(resolve, 1500));
+    // The public endpoint limits bursts: wait between requests and ask once more after a refusal.
+    const retry = async run => { await pause(); try { return await run(); } catch (error) { if (error instanceof artemisTables.ArtemisLookupTableError) throw error; await pause(); await pause(); return run(); } };
+    const config = { maxSupportedTransactionVersion: 1, commitment: 'confirmed' };
+    // Tables that recent lookup table instructions created or extended.
+    const recent = await retry(() => rpc.getSignaturesForAddress(PROGRAM, { limit: 10 }).send());
+    const candidates = new Set();
+    for (const { signature, err } of recent) {
+        if (err || candidates.size >= 4) continue;
+        const response = await retry(() => rpc.getTransaction(signature, { ...config, encoding: 'base64' }).send());
+        if (!response) continue;
+        for (const each of artemisReading.readArtemisTransaction(response).instructions) if (each.programAddress === PROGRAM && each.accounts?.length) candidates.add(each.accounts[0].address);
+    }
+    const inBytes = await retry(() => rpc.getMultipleAccounts([...candidates], { encoding: 'base64', commitment: 'confirmed' }).send());
+    const tables = [...candidates].filter((_, i) => inBytes.value[i]?.owner === PROGRAM);
+    assert.ok(tables.length > 0, 'no recent lookup table still exists');
+    const ours = await retry(() => artemisTables.fetchArtemisLookupTables(rpc, tables, { commitment: 'confirmed' }));
+    const theirs = await retry(() => kitNs.fetchAddressesForLookupTables(tables, kitRpc, { commitment: 'confirmed' }));
+    let addresses = 0;
+    for (const entry of ours.tables) {
+        // A table only grows, so readings a moment apart agree on what both hold.
+        const other = theirs[entry.address], shared = Math.min(other.length, entry.addresses.length);
+        assert.deepEqual(entry.addresses.slice(0, shared), other.slice(0, shared));
+        const decoded = artemisTables.decodeArtemisLookupTable(b64.encode(inBytes.value[[...candidates].indexOf(entry.address)].data[0]));
+        assert.deepEqual(decoded.addresses, entry.addresses.slice(0, decoded.addresses.length));
+        assert.equal(decoded.authority, entry.authority);
+        assert.equal(entry.active, entry.deactivationSlot === 0xffffffffffffffffn);
+        assert.ok(entry.slot >= entry.lastExtendedSlot && entry.usableAddresses.length <= entry.addresses.length);
+        addresses += entry.addresses.length;
+    }
+    // A version 0 transaction that used one of them reads the same from fetched tables as from what the node recorded.
+    // Recently created tables are seldom in use yet, so recent transactions of a busy program are searched after theirs.
+    let resolved = 'no recent version 0 transaction was found';
+    search: for (const source of [...tables.slice(0, 2), 'ComputeBudget111111111111111111111111111111']) {
+        const used = await retry(() => rpc.getSignaturesForAddress(source, { limit: tables.includes(source) ? 3 : 15 }).send());
+        for (const { signature, err } of used) {
+            if (err) continue;
+            const response = await retry(() => rpc.getTransaction(signature, { ...config, encoding: 'base64' }).send());
+            if (!response || response.version !== 0) continue;
+            const landed = artemisReading.readArtemisTransaction(response);
+            if (!landed.addressTableLookups.length) continue;
+            const wire = b64.encode(response.transaction[0]), transaction = artemisTransactions.decodeArtemisKitTransaction(wire);
+            try {
+                const fetched = await retry(() => artemisTables.fetchArtemisLookupTables(rpc, transaction, { commitment: 'confirmed' }));
+                assert.deepEqual(artemisReading.readArtemisTransaction(wire, { addressesByLookupTableAddress: fetched.addressesByLookupTableAddress }).accounts, landed.accounts);
+                const decompiled = await retry(() => artemisTables.decompileArtemisKitTransactionMessageFetchingLookupTables(transaction.messageBytes, rpc, { commitment: 'confirmed' }));
+                // Another library may have ordered the accounts, so the instructions are compared and not recompiled bytes.
+                const shape = list => list.map(each => [each.programAddress, (each.accounts ?? []).map(account => account.address + ':' + account.role), Array.from(each.data ?? [])]);
+                assert.deepEqual(shape(decompiled.instructions), shape(landed.instructions.filter(each => each.trace.kind === 'outer')));
+                resolved = 'one version 0 transaction resolved from ' + fetched.tables.length + ' fetched tables to the accounts the node recorded';
+            } catch (error) {
+                // A table closed since the transaction landed cannot be fetched any more.
+                if (!(error instanceof artemisTables.ArtemisLookupTableError) || error.reason !== 'not-found') throw error;
+                resolved = 'a version 0 transaction was found, and its table has been closed since';
+                continue;
+            }
+            break search;
+        }
+    }
+    t.diagnostic('fetched ' + ours.tables.length + ' devnet lookup tables holding ' + addresses + ' addresses at slot ' + ours.slot + ', equal to Kit\'s; ' + resolved);
+});

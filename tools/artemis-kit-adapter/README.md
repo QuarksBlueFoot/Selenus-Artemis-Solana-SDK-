@@ -505,7 +505,7 @@ for (const { instruction, program, parsed } of parseArtemisInstructions(reading.
 
 - `readArtemisTransaction(source, options?)` takes the response, or a `Uint8Array` of wire bytes with `meta`, `loadedAddresses` or `addressesByLookupTableAddress` beside it. The reading holds `version`, `feePayer`, `lifetimeToken`, `accounts`, `staticAccounts`, `addressTableLookups`, `instructions`, `signatures` when the source carries them and, for version 1, `config`. Everything returned is frozen and holds copies of the bytes.
 - Each instruction is Kit's `TracedInstruction`: `programAddress`, `accounts` and `data` when not empty, and a `trace` that is `{ kind: 'outer', index }` or `{ kind: 'inner', outerIndex, innerIndex, stackHeight? }`. `walkArtemisInstructions` takes the arguments of Kit's `walkInstructions`, Kit's compiled message included.
-- A version 0 message's loaded accounts must be exactly the ones its lookups ask for. They come from the response's `meta.loadedAddresses`, or from the contents of the tables when a node's answer is not at hand, such as for a transaction that has not been sent.
+- A version 0 message's loaded accounts must be exactly the ones its lookups ask for. They come from the response's `meta.loadedAddresses`, or from the contents of the tables when a node's answer is not at hand, such as for a transaction that has not been sent; [`fetchArtemisLookupTables`](#lookup-tables) fetches them for the transaction.
 - `nestArtemisInstructions` returns `{ instruction, depth, calls }` for each outer instruction. A node that recorded no stack heights gives a tree one level deep. Heights that cannot form a tree are refused.
 - `parseArtemisInstructions` takes any clients from [`/programs`, `/codama` or `/solana-programs`](#program-clients-without-generated-code). An instruction a client cannot read carries the `problem` and the rest are still named; one for a program without a client carries only the instruction.
 - Refusals are `ArtemisIntrospectionError` with a `reason`: `json-parsed`, `unrecognized`, `malformed`, `unsupported-version`, `lookups-unresolved` or `index-out-of-range`. The `jsonParsed` encoding is refused, as in Kit: its instructions are already interpreted by the node and carry no indexes.
@@ -538,6 +538,64 @@ Each cell gives Artemis / Kit 8.6.0 in microseconds, from a response object to w
 | Call tree of the V0 swap, Artemis only | 1.72 | 1.15 |
 
 Medians of nine samples on one Intel Core i9-13900K, a single run on each Node version. Kit decodes the transaction, then the compiled message, then builds metas and walks; most of its time from base64 is in those decoders. From json neither side decodes a transaction, and the difference is smaller. [Raw samples](bench-kit-results.json).
+
+## Lookup tables
+
+The `/lookup-tables` entry point fetches address lookup tables, by address or for whatever references them: compiled message bytes, a transaction, or a compiled message object. It returns Kit's map of each table's contents and, beside it, the addresses a transaction sent now can load. It works with the RPC object from `createArtemisRpc` or Kit's `createSolanaRpc`, and is also available from `@selenus/artemis-kit-adapter/lookup-tables`.
+
+```ts
+import { fetchArtemisLookupTables, decompileArtemisKitTransactionMessageFetchingLookupTables } from '@selenus/artemis-core/lookup-tables';
+import { compressArtemisKitTransactionMessage, decodeArtemisKitTransaction } from '@selenus/artemis-core/transaction';
+import { readArtemisTransaction } from '@selenus/artemis-core/introspection';
+
+// Building: index only what a transaction sent now can load.
+const { usableAddressesByLookupTableAddress } = await fetchArtemisLookupTables(rpc, [tableAddress], { commitment: 'confirmed' });
+const compressed = compressArtemisKitTransactionMessage(message, usableAddressesByLookupTableAddress);
+
+// Reading: a transaction a wallet was asked to sign, before any node has run it.
+const transaction = decodeArtemisKitTransaction(wireBytes);
+const { addressesByLookupTableAddress } = await fetchArtemisLookupTables(rpc, transaction);
+const reading = readArtemisTransaction(wireBytes, { addressesByLookupTableAddress });
+const decompiled = await decompileArtemisKitTransactionMessageFetchingLookupTables(transaction.messageBytes, rpc);
+```
+
+- `fetchArtemisLookupTables(rpc, source, config?)` takes a list of table addresses, compiled message bytes, a transaction with `messageBytes`, or a compiled message object such as Kit's. `config` is `commitment`, `minContextSlot` and `abortSignal`. The result holds `slot`, `tables`, `addressesByLookupTableAddress` and `usableAddressesByLookupTableAddress`.
+- `addressesByLookupTableAddress` is what Kit's `fetchAddressesForLookupTables` returns: everything each table holds. It is the map for reading and decompiling, where every index a landed message uses must resolve.
+- `usableAddressesByLookupTableAddress` is the map for building. The runtime loads an address only in a slot after the one that appended it, so the addresses appended in the slot of the answer are left out; a table whose deactivation has begun is left out whole, since it stops resolving once its cooldown ends. Compressing against the whole map right after extending a table gives a transaction the node refuses for an invalid lookup index.
+- Each entry of `tables` is `{ address, slot, active, deactivationSlot, lastExtendedSlot, lastExtendedSlotStartIndex, authority?, addresses, usableAddresses }`. `artemisLookupTableAddressesAt(table, slot)` answers the same question for another slot.
+- When the source references the tables, every index it asks for must be in its table. A message that references none is answered without a request.
+- More than 100 tables are asked for in parts. The first answer fixes a slot that the others must have reached, so no table is older than it, and each table is judged at the slot of its own answer.
+- `decodeArtemisLookupTable(bytes)` reads a table account's bytes, for an account that came from a subscription or a `base64` read. `decompileArtemisKitTransactionMessageFetchingLookupTables(messageBytes, rpc, config?)` is Kit's function of that name from message bytes; `config` also takes `lastValidBlockHeight`.
+- Refusals are `ArtemisLookupTableError` with a `reason`: `not-found`, `not-a-lookup-table`, `malformed` or `index-out-of-range`, and the `address` of the table. `not-found` and `index-out-of-range` carry the `slot` of the answer.
+
+### Differences from Kit
+
+The request and the map equal Kit's for tables both fetch. These are the cases where they part, each asserted in the [upstream comparison](upstream.contract.mjs):
+
+- The RPC object is the first argument, as in the rest of Artemis Core. Kit takes the addresses first.
+- Kit returns only the contents. Artemis also returns each table's state and the addresses loadable now.
+- Kit returns an account of another program that the node parsed as a table without addresses. Artemis refuses it with `not-a-lookup-table`.
+- Kit refuses a table the node answered as bytes instead of parsing it. Artemis decodes the bytes.
+- Kit asks for a table named twice twice, and for more than 100 tables in one request, which a node refuses. Artemis asks once, in parts of 100.
+- Kit's decompile fails on an index its table does not hold while decompiling. Artemis refuses it before, with the table and its length.
+- The lists of addresses are the node's own text in both: neither library decodes them when fetching, and compiling with them does.
+
+### Evidence
+
+The [lookup table tests](lookup-tables.contract.cjs) write table accounts out byte by byte, read 300 generated tables from bytes and from a parsed answer and require the same table from both, compare the decoder with the lookup table program client, cut a message's bytes at every position, and check cancellation against a host that ignores its signal. Seeding 128 single faults into the source made the tests fail 128 times. The upstream comparison fetches 40 generated tables through both libraries and requires the same request and the same map, gives Kit's compressor both maps for a table extended in the slot of the answer, and decompiles messages Kit compressed. In the nightly run it also fetches recent devnet tables through both libraries: on December 15, 2026 four tables holding 161 addresses were equal to Kit's and to a local decode of their bytes. Separate reads that day resolved three version 0 devnet transactions from a fetched table of 256 addresses to the accounts the node had recorded. The tests pass on Node 22 and 26 and on Hermes on a Seeker. No table was created, extended or deactivated on a cluster for these tests, so the rule for addresses appended in the current slot is taken from the runtime's source and checked only against generated tables.
+
+### Lookup table benchmark against Kit
+
+Each cell gives Artemis / Kit 8.6.0 in microseconds. `bench-lookup-tables.cjs` requires equal results from both sides before timing nine alternating rounds. Decoding is compared with the decoder Kit's generated lookup table client composes from Kit's codecs. Reading is from a fixed parsed answer, so no network or node time is included.
+
+| Work | Node 22.16.0 | Node 26.15.0 |
+| --- | ---: | ---: |
+| Decode a table of 30 addresses from its bytes, 1,016 bytes | 11.4 / 230 | 12.1 / 151 |
+| Decode a table of 256 addresses from its bytes, 8,248 bytes | 89.6 / 1,841 | 93.1 / 1,173 |
+| Read 3 fetched tables of 256 addresses from a parsed answer | 0.96 / 0.97 | 1.08 / 0.56 |
+| Read 30 fetched tables of 256 addresses from a parsed answer | 5.02 / 11.3 | 4.39 / 8.10 |
+
+Medians of nine samples on one Intel Core i9-13900K, a single run on each Node version. Decoding is faster because addresses are written as Base58 without a big integer. Reading a parsed answer is a few microseconds for either library: Kit is faster for three tables on Node 26, where it reads none of a table's state, and slower for thirty, where it copies its result once per table. Both are small beside the request itself. [Raw samples](bench-kit-results.json).
 
 ## Solana RPC API without Kit
 
@@ -1048,7 +1106,7 @@ Each file is prepared the way a React Native release build prepares it: one bund
 
 ### Tests
 
-25 test files run on the phone and all 167 tests in them pass, including the Kit transaction fixtures, the planner, the confirmation tracker, the subscription session, the program clients and `keys-engine`, whose digest over keys, signatures, curve answers, derived addresses and signed transfers equals the one computed on Node. The cancellation tests run there against the real `abort-controller` package, which is React Native's `AbortController`. Test files that need Node itself (its crypto as the reference, its `vm`, the packaging checks) stay on the desk.
+26 test files run on the phone and all 177 tests in them pass, including the Kit transaction fixtures, the planner, the confirmation tracker, the subscription session, the program clients and `keys-engine`, whose digest over keys, signatures, curve answers, derived addresses and signed transfers equals the one computed on Node. The cancellation tests run there against the real `abort-controller` package, which is React Native's `AbortController`. Test files that need Node itself (its crypto as the reference, its `vm`, the packaging checks) stay on the desk.
 
 The phone found three faults that no desktop run had, all fixed before these numbers were taken: `utf8` layout fields threw because Hermes has no `TextDecoder`; cancellation relied on `signal.reason` and `throwIfAborted`, which React Native's signal does not have; and the Fetch RPC host refused every response because React Native's `fetch` has no response stream. They are described under [strict UTF-8](#strict-utf-8) and [Fetch without response streams](#fetch-without-response-streams-react-native).
 
@@ -1173,6 +1231,19 @@ From a response object to walked instructions, both libraries producing the same
 | The same swap from json | 487.3 | 1,850.5 | 3.8 |
 | V1 swap with 12 invoked instructions from base64 | 788.4 | 8,368.7 | 10.6 |
 | Call tree of the V0 swap, Artemis only | 11.7 | | |
+
+### Lookup tables on Hermes
+
+Nine warmed samples a row with the order of the libraries alternating, both producing the same result first, on December 15, 2026. [Raw samples](hermes/results/seeker-bench-lookup-tables.json)
+
+| Work on the Seeker | Artemis (µs) | Kit 8.6.0 (µs) | Kit / Artemis |
+| --- | ---: | ---: | ---: |
+| Decode a table of 30 addresses from its bytes | 439.9 | 9,135.7 | 20.8 |
+| Decode a table of 256 addresses from its bytes | 3,626.2 | 77,217.2 | 21.3 |
+| Read 3 fetched tables of 256 addresses from a parsed answer | 28.8 | 17.2 | 0.60 |
+| Read 30 fetched tables of 256 addresses from a parsed answer | 114.8 | 78.6 | 0.68 |
+
+Kit is faster on the last two rows: it returns the node's lists and reads nothing else, and Artemis also reads each table's state and works out what is loadable. The difference is 12 to 36 microseconds for a call that waits on a network request.
 
 ### Limits of these numbers
 
