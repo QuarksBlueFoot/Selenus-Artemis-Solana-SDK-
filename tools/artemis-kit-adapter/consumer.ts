@@ -622,3 +622,21 @@ void fetchArtemisLookupTables(kitRpc, kitTransaction);
 void decompileArtemisKitTransactionMessageFetchingLookupTables(kitTransaction.messageBytes, kitRpc, { lastValidBlockHeight: 9n });
 // @ts-expect-error the RPC object comes first, unlike in Kit's fetchAddressesForLookupTables
 fetchArtemisLookupTables(["AddressLookupTab1e1111111111111111111111111"], kitRpc);
+
+import { artemisSol, artemisSolAmounts, artemisTokenAmounts, artemisSolToLamports, addArtemisAmounts, shareOfArtemisAmount, artemisAmountToString, type ArtemisSolAmount } from "@selenus/artemis-kit-adapter/amounts";
+import { sol as kitSol, solToLamports as kitSolToLamports, addDecimalFixedPoint as kitAddDecimalFixedPoint, decimalFixedPoint as kitDecimalFixedPoint, type Sol as KitSol,
+    type DecimalFixedPoint as KitDecimalFixedPoint, type Lamports as KitLamports } from "@solana/kit";
+// An amount from either library is an amount in the other.
+const amountForKit: KitSol = artemisSol("1.5");
+const amountFromKit: ArtemisSolAmount = kitSol("1.5");
+const amountKitLamports: KitLamports = kitSolToLamports(artemisSol("1.5"));
+const amountLamportsForKit: KitLamports = artemisSolToLamports<KitLamports>(kitSol("1.5"));
+const amountAddedByKit: KitSol = kitAddDecimalFixedPoint(kitSol("1"), artemisSol("2"));
+const amountAddedByArtemis: KitSol = addArtemisAmounts(artemisSol("1"), kitSol("2"));
+const amountTokenForKit: KitDecimalFixedPoint<"unsigned", 64, 6> = artemisTokenAmounts(6).parse("2.5");
+const amountKitToken = kitDecimalFixedPoint("unsigned", 64, 6)("1");
+const amountTokenText: string = artemisAmountToString(shareOfArtemisAmount(amountKitToken, 9950n, 10000n, "floor"));
+artemisSolAmounts.assert(kitSol("1"));
+void [amountForKit, amountFromKit, amountKitLamports, amountLamportsForKit, amountAddedByKit, amountAddedByArtemis, amountTokenForKit, amountTokenText];
+// @ts-expect-error SOL and a six-decimal token are not added
+addArtemisAmounts(artemisSol("1"), artemisTokenAmounts(6).parse("1"));

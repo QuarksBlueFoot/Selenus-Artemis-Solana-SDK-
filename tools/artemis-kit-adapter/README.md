@@ -600,6 +600,69 @@ Each cell gives Artemis / Kit 8.6.0 in microseconds. `bench-lookup-tables.cjs` r
 
 Medians of nine samples on one Intel Core i9-13900K, a single run on each Node version. Decoding is faster because addresses are written as Base58 without a big integer. Reading a parsed answer is faster for three reasons. A slot the node states is kept as a number when a number holds it exactly, checked by reading it back as text, and becomes a bigint only where it is handed out. The map for building is the same object as Kit's map until a table is found that is not wholly loadable. Each table's state is made when `tables` is first read, which the rows marked so do on every call; Kit returns no state, and copies its result once per table. An earlier version read thirty tables in 4.39 µs and three in 1.08 µs on Node 26, slower than Kit for three. Either way the read is small beside the request itself. [Raw samples](bench-kit-results.json).
 
+## Amounts
+
+The `/amounts` entry point holds amounts of SOL and of tokens as whole numbers of their smallest unit and does exact arithmetic on them. It covers Kit's `@solana/fixed-points` package and its `sol` helpers. The values have Kit's shape, so an amount made by either library is an amount in the other. It uses no RPC and no other entry point, and is also available from `@selenus/artemis-kit-adapter/amounts`.
+
+```ts
+import { artemisSol, artemisTokenAmounts, shareOfArtemisAmount, splitArtemisAmount, artemisAmountToString } from '@selenus/artemis-core/amounts';
+
+const fee = artemisSol('0.000005');                                              // raw: 5000n lamports
+const usdc = artemisTokenAmounts(6);                                             // unsigned, 64 bits, six decimals
+const quoted = usdc.parse('1250.75');                                            // raw: 1250750000n
+const minimumOut = shareOfArtemisAmount(quoted, 9950n, 10000n, 'floor');         // half a percent of slippage
+const [treasury, team, stakers] = splitArtemisAmount(quoted, [50n, 30n, 20n]);   // three amounts that add up to quoted
+artemisAmountToString(minimumOut);                                               // '1244.49625'
+const data = usdc.encode(minimumOut);                                            // eight little-endian bytes for an instruction
+```
+
+- A kind of amount is described once. `artemisDecimalAmounts(signedness, totalBits, decimals, config?)` counts in decimal fractions, `artemisBinaryAmounts(signedness, totalBits, fractionalBits, config?)` in binary ones such as a Q32.32 price, `artemisTokenAmounts(decimals)` is a token's unsigned 64-bit amount, and `artemisSolAmounts` is SOL. Its range is worked out then, not on every operation.
+- The description makes values with `parse(text, rounding?)`, `of(raw)` and `ratio(numerator, denominator, rounding?)`, checks them with `is(value)` and `assert(value)`, and moves them to and from bytes with `encode(value)`, `write(value, bytes, offset?)` and `decode(bytes, offset?)`, little-endian unless `config.endian` is `'be'`. It also holds `min`, `max`, `size` and `zero`.
+- `artemisSol(text, rounding?)`, `artemisLamportsToSol(lamports)` and `artemisSolToLamports(sol)` are Kit's `sol`, `lamportsToSol` and `solToLamports`.
+- The operations take either kind: `addArtemisAmounts`, `subtractArtemisAmounts`, `multiplyArtemisAmount` and `divideArtemisAmount` by a whole number or by an amount, `negateArtemisAmount`, `absoluteArtemisAmount`, `compareArtemisAmounts`, `rescaleArtemisAmount`, `toSignedArtemisAmount` and `toUnsignedArtemisAmount`. A result outside the amount's range is refused. Nothing wraps and nothing passes through a double.
+- Where a result may not be exact, a rounding is asked for by name: `strict`, the default, refuses it; `trunc`, `floor`, `ceil`, and `round`, which takes a half away from zero.
+- `shareOfArtemisAmount(amount, numerator, denominator, rounding?)` is a fraction of an amount, rounded once and checked against the range once. Multiplying and then dividing checks the product too, which for an amount in the top of its range does not fit.
+- `splitArtemisAmount(amount, parts)` divides an amount among a count of equal parts or a list of weights. The parts add up to the amount exactly: what does not divide evenly goes one raw unit at a time to the parts that were cut the most, the earlier first.
+- `sumArtemisAmounts(list)` adds a list and checks the range once, at the end.
+- `artemisAmountToString(amount, { decimals?, rounding?, padTrailingZeros? })` is the exact decimal text, for binary fractions too. `formatArtemisAmount(formatter, amount)` gives an `Intl.NumberFormat` every digit as text. `artemisAmountToNumber(amount)` is the nearest double, for a chart.
+- Refusals are `ArtemisAmountError` with a `reason`: `invalid-text`, `out-of-range`, `overflow`, `precision-loss`, `division-by-zero`, `mismatch`, `not-an-amount` or `truncated`. An overflow carries the `result` and the `min` and `max` it had to fit. An argument of the wrong type is a `TypeError`.
+
+### Differences from Kit
+
+Text, values, refusals and bytes equal Kit's for everything both accept. These are the cases where they part, each asserted in the [upstream comparison](upstream.contract.mjs) or the [amounts tests](amounts.contract.cjs):
+
+- Artemis has 24 names where Kit's fixed points and SOL helpers have 56. One description of a kind stands for Kit's three factories, three codec functions and two guards, and one set of operations serves decimal and binary amounts. `compareArtemisAmounts(a, b)` against zero stands for Kit's `eq`, `lt`, `lte`, `gt` and `gte`.
+- The description is not a Kit codec object. `encode`, `write` and `decode` are its own methods.
+- Kit takes a rounding name it does not know as `round`. Artemis refuses the name.
+- Kit's encoder writes raw units that are outside the range as their low bytes. Artemis refuses them.
+- Kit sets no limit on width or scale. Artemis takes up to 1,024 bits and 1,024 decimals or fractional bits, which every engine's bigint holds: Hermes stops at 65,536 bits, and a wider amount fails there with a `RangeError`.
+- `shareOfArtemisAmount`, `splitArtemisAmount` and `sumArtemisAmounts` have no counterpart in Kit. A sum whose running total leaves the range and comes back is accepted, where adding in order with Kit is refused.
+
+### Evidence
+
+The [amounts tests](amounts.contract.cjs) read text against a table of exact cases at each boundary: 2^53, the ends of every range, each rounding on both sides of zero. They read 5,500 generated texts against one big division written from the definitions, write 2,000 generated amounts as text and read them back, check 3,000 generated values against bytes worked out one at a time, and check that 600 generated splits add up and favour the parts cut the most. Changing one operator or constant at a time made 523 faulty copies of the source: the tests fail on 476, and the other 47 give the same results by another route, such as text that takes the long way where it took the short one. The upstream comparison puts 12,000 generated amounts per run through both libraries: reading, fifteen operations, text, a formatter and bytes in both byte orders, requiring the same value or the same refusal from each, and each library reads the text the other writes. The tests pass on Node 22 and 26 and on Hermes on a Seeker, where the first run found the bigint limit above.
+
+### Amounts benchmark against Kit
+
+Each cell gives Artemis / Kit 8.6.0 in microseconds for 200 values. `bench-amounts.cjs` requires equal results from both sides before timing nine alternating rounds.
+
+| Work, 200 values | Node 22.16.0 | Node 26.15.0 |
+| --- | ---: | ---: |
+| SOL from text | 21.7 / 50.5 | 17.5 / 40.9 |
+| A six-decimal token amount from text | 22.8 / 37.9 | 18.9 / 32.9 |
+| A binary fixed point from text, 32 fractional bits | 24.5 / 41.9 | 23.1 / 34.9 |
+| SOL to text | 9.86 / 17.7 | 7.74 / 15.6 |
+| Add two amounts | 7.64 / 28.4 | 5.96 / 9.25 |
+| Compare two amounts | 2.30 / 8.70 | 2.33 / 2.28 |
+| 99.5% of an amount, rounded down: one `shareOfArtemisAmount` against Kit's multiply then divide | 9.34 / 60.0 | 7.31 / 20.8 |
+| The same in two steps on both sides | 17.6 / 56.2 | 12.8 / 18.7 |
+| An amount in SOL multiplied by a price in SOL, rounded | 34.0 / 82.4 | 19.8 / 40.6 |
+| The total of the 200: `sumArtemisAmounts` against a fold of Kit's add | 1.28 / 29.8 | 1.28 / 9.89 |
+| A u64 amount to bytes | 8.59 / 53.1 | 7.25 / 43.9 |
+| A u64 amount from bytes | 9.38 / 95.7 | 8.15 / 67.4 |
+
+Medians of nine samples on one Intel Core i9-13900K, a single run on each Node version. Comparing two amounts is level with Kit on Node 26. Text is read without a regular expression where it is short: each side of the point is read as a number and accepted only if it reads back as the text it came from, and the raw units are worked out in a double while they stay below 2^53, with one bigint made at the end. Kit matches a regular expression, raises ten to a power as a bigint and multiplies. A range is two stored bigints where Kit shifts to make it on every operation, and a result is written out field by field where Kit spreads the first operand. Eight bytes holding less than 2^53 are read and written as two halves of a double, with no view over the bytes. [Raw samples](bench-kit-results.json).
+
 ## Solana RPC API without Kit
 
 The /rpc-api entry point is the Solana JSON-RPC API with Kit's calling shape and Kit's result values, without Kit: `rpc.getBalance(address).send()`. It carries the 54 methods Kit declares and a `request()` for any other. Every integer in a result is a bigint except at the members Kit keeps as numbers, such as `decimals`, `uiAmount` and instruction indexes.
@@ -1109,7 +1172,7 @@ Each file is prepared the way a React Native release build prepares it: one bund
 
 ### Tests
 
-26 test files run on the phone and all 177 tests in them pass, including the Kit transaction fixtures, the planner, the confirmation tracker, the subscription session, the program clients and `keys-engine`, whose digest over keys, signatures, curve answers, derived addresses and signed transfers equals the one computed on Node. The cancellation tests run there against the real `abort-controller` package, which is React Native's `AbortController`. Test files that need Node itself (its crypto as the reference, its `vm`, the packaging checks) stay on the desk.
+27 test files run on the phone and all 186 tests in them pass, including the Kit transaction fixtures, the planner, the confirmation tracker, the subscription session, the program clients and `keys-engine`, whose digest over keys, signatures, curve answers, derived addresses and signed transfers equals the one computed on Node. The cancellation tests run there against the real `abort-controller` package, which is React Native's `AbortController`. Test files that need Node itself (its crypto as the reference, its `vm`, the packaging checks) stay on the desk.
 
 The phone found three faults that no desktop run had, all fixed before these numbers were taken: `utf8` layout fields threw because Hermes has no `TextDecoder`; cancellation relied on `signal.reason` and `throwIfAborted`, which React Native's signal does not have; and the Fetch RPC host refused every response because React Native's `fetch` has no response stream. They are described under [strict UTF-8](#strict-utf-8) and [Fetch without response streams](#fetch-without-response-streams-react-native).
 
@@ -1249,6 +1312,27 @@ Nine warmed samples a row with the order of the libraries alternating, both prod
 | The same, reading every table's state | 68.3 | 77.0 | 1.13 |
 
 An earlier version took 28.8 and 114.8 microseconds for three and thirty tables and was slower than Kit, which returns the node's lists and reads nothing else. Timing single operations on this phone showed where the time went: testing a slot's text with a regular expression took about 0.8 µs and making a bigint from it 0.4 µs, against 0.2 µs to read it as a number, and a set of thirty addresses took 8.7 µs. A slot is now read as a number and checked by reading it back, no set is made, and a table's state is made when it is asked for. Reading three tables with every table's state is level with Kit, which returns no state. These are differences of microseconds in a call that waits on a network request.
+
+### Amounts on Hermes
+
+Nine warmed samples a row with the order of the libraries alternating, both producing the same result first, on December 15, 2026. Each row is 200 values. [Raw samples](hermes/results/seeker-bench-amounts.json)
+
+| Work on the Seeker, 200 values | Artemis (µs) | Kit 8.6.0 (µs) | Kit / Artemis |
+| --- | ---: | ---: | ---: |
+| SOL from text | 298 | 3,129 | 10.5 |
+| A six-decimal token amount from text | 298 | 672 | 2.26 |
+| A binary fixed point from text, 32 fractional bits | 649 | 3,606 | 5.55 |
+| SOL to text | 277 | 458 | 1.65 |
+| Add two amounts | 172 | 300 | 1.74 |
+| Compare two amounts | 98.0 | 153 | 1.56 |
+| 99.5% of an amount, rounded down | 448 | 708 | 1.58 |
+| The same in two steps on both sides | 593 | 707 | 1.19 |
+| An amount in SOL multiplied by a price in SOL, rounded | 602 | 3,988 | 6.63 |
+| The total of the 200 | 74.7 | 289 | 3.86 |
+| A u64 amount to bytes | 174 | 333 | 1.91 |
+| A u64 amount from bytes | 149 | 278 | 1.86 |
+
+Reading SOL from text is where the engine matters most: Kit raises ten to a bigint power for every value, which Hermes does slowly, and Artemis makes one bigint from a double.
 
 ### Limits of these numbers
 

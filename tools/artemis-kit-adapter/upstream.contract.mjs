@@ -3614,3 +3614,119 @@ test('devnet lookup tables are fetched as Kit fetches them', { skip: !live }, as
     }
     t.diagnostic('fetched ' + ours.tables.length + ' devnet lookup tables holding ' + addresses + ' addresses at slot ' + ours.slot + ', equal to Kit\'s; ' + resolved);
 });
+
+import * as artemisAmounts from '@selenus/artemis-kit-adapter/amounts';
+
+test('amounts are Kit\'s fixed points: the same values, refusals, text and bytes', t => {
+    const a = artemisAmounts;
+    let seed = 12345;
+    const next = n => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 12) % n; };
+    const pick = list => list[next(list.length)];
+    const modes = ['strict', 'trunc', 'floor', 'ceil', 'round'];
+    const kitReasons = new Map([
+        [kitNs.SOLANA_ERROR__FIXED_POINTS__INVALID_STRING, 'invalid-text'], [kitNs.SOLANA_ERROR__FIXED_POINTS__VALUE_OUT_OF_RANGE, 'out-of-range'], [kitNs.SOLANA_ERROR__FIXED_POINTS__ARITHMETIC_OVERFLOW, 'overflow'],
+        [kitNs.SOLANA_ERROR__FIXED_POINTS__STRICT_MODE_PRECISION_LOSS, 'precision-loss'], [kitNs.SOLANA_ERROR__FIXED_POINTS__DIVISION_BY_ZERO, 'division-by-zero'],
+        [kitNs.SOLANA_ERROR__FIXED_POINTS__INVALID_ZERO_DENOMINATOR_RATIO, 'division-by-zero'], [kitNs.SOLANA_ERROR__FIXED_POINTS__SHAPE_MISMATCH, 'mismatch']
+    ]);
+    const outcome = run => {
+        try { return { value: run() }; } catch (error) {
+            if (error instanceof a.ArtemisAmountError) return { refusal: error.reason };
+            assert.ok(kitNs.isSolanaError(error), String(error));
+            return { refusal: kitReasons.get(error.context.__code) ?? 'kit ' + error.context.__code };
+        }
+    };
+    const digits = n => { let out = ''; for (let i = 0; i < n; i++) out += next(10); return out; };
+    const tally = { read: 0, readRefused: 0, operations: 0, operationsRefused: 0, text: 0, bytes: 0 };
+    const same = (ours, theirs, label) => {
+        assert.deepEqual(ours, theirs, label);
+        return 'refusal' in ours;
+    };
+    const kinds = {
+        decimal: { parse: kitNs.decimalFixedPoint, raw: kitNs.rawDecimalFixedPoint, ratio: kitNs.ratioDecimalFixedPoint, add: kitNs.addDecimalFixedPoint, subtract: kitNs.subtractDecimalFixedPoint,
+            multiply: kitNs.multiplyDecimalFixedPoint, divide: kitNs.divideDecimalFixedPoint, negate: kitNs.negateDecimalFixedPoint, absolute: kitNs.absoluteDecimalFixedPoint, cmp: kitNs.cmpDecimalFixedPoint,
+            rescale: kitNs.rescaleDecimalFixedPoint, toSigned: kitNs.toSignedDecimalFixedPoint, toUnsigned: kitNs.toUnsignedDecimalFixedPoint, toString: kitNs.decimalFixedPointToString,
+            toNumber: kitNs.decimalFixedPointToNumber, format: kitNs.formatDecimalFixedPoint, codec: kitNs.getDecimalFixedPointCodec, is: kitNs.isDecimalFixedPoint, make: a.artemisDecimalAmounts },
+        binary: { parse: kitNs.binaryFixedPoint, raw: kitNs.rawBinaryFixedPoint, ratio: kitNs.ratioBinaryFixedPoint, add: kitNs.addBinaryFixedPoint, subtract: kitNs.subtractBinaryFixedPoint,
+            multiply: kitNs.multiplyBinaryFixedPoint, divide: kitNs.divideBinaryFixedPoint, negate: kitNs.negateBinaryFixedPoint, absolute: kitNs.absoluteBinaryFixedPoint, cmp: kitNs.cmpBinaryFixedPoint,
+            rescale: kitNs.rescaleBinaryFixedPoint, toSigned: kitNs.toSignedBinaryFixedPoint, toUnsigned: kitNs.toUnsignedBinaryFixedPoint, toString: kitNs.binaryFixedPointToString,
+            toNumber: kitNs.binaryFixedPointToNumber, format: kitNs.formatBinaryFixedPoint, codec: kitNs.getBinaryFixedPointCodec, is: kitNs.isBinaryFixedPoint, make: a.artemisBinaryAmounts }
+    };
+    const oddText = ['', '.', '-', '-.', '1e3', ' 1', '1 ', '+1', '0x10', '1.2.3', '--1', '1,5', 'NaN', 'Infinity', '\u0661', '1_0', '5.', '.5', '-.5', '-0', '-0.0', '007', '00.10'];
+    for (let round = 0; round < 12000; round++) {
+        const K = next(3) === 0 ? kinds.binary : kinds.decimal, signedness = pick(['signed', 'unsigned']), totalBits = pick([8, 16, 32, 64, 64, 64, 128, 128, 24, 72, 7, 53]);
+        const scale = K === kinds.decimal ? pick([0, 2, 6, 9, 9, 18, 15, 16]) : pick([0, 1, 8, 16, 32, 48]);
+        const type = K.make(signedness, totalBits, scale), kitParse = K.parse(signedness, totalBits, scale), kitRaw = K.raw(signedness, totalBits, scale), kitRatio = K.ratio(signedness, totalBits, scale);
+        // Text sized to the width more often than not, so that most of it is read.
+        const room = Math.max(1, Math.floor(totalBits * 0.3) - (K === kinds.decimal ? scale : Math.ceil(scale * 0.3)) - 1);
+        const input = next(25) === 0 ? pick(oddText)
+            : (signedness === 'signed' && next(3) === 0 || next(40) === 0 ? '-' : '') + (next(6) === 0 ? '' : digits(1 + next(next(8) === 0 ? 24 : room))) + (next(3) === 0 ? '' : '.' + digits(next(next(4) === 0 ? 25 : Math.max(1, Math.min(scale, 12)) + 1)));
+        const mode = next(3) === 0 ? undefined : pick(modes), label = JSON.stringify(input) + ' ' + mode + ' ' + signedness + ' ' + totalBits + '/' + scale;
+        const ours = outcome(() => type.parse(input, mode));
+        tally.read++;
+        if (same(ours, outcome(() => kitParse(input, mode)), 'read ' + label)) { tally.readRefused++; continue; }
+        const x = ours.value, span = type.max - type.min + 1n;
+        const far = type.min + BigInt('0x' + [...Array(1 + next(34))].map(() => next(16).toString(16)).join('')) % span, near = BigInt(next(2000)) - 1000n;
+        const yRaw = next(2) === 0 && near >= type.min && near <= type.max ? near : far, y = type.of(yRaw), whole = BigInt(next(41)) - 20n;
+        assert.deepEqual(y, kitRaw(yRaw));
+        const newBits = pick([8, 32, 64, 128, 40]), newScale = K === kinds.decimal ? pick([0, 3, 9, 12, 20]) : pick([0, 4, 16, 40]);
+        for (const [name, mine, kits] of [
+            ['add', () => a.addArtemisAmounts(x, y), () => K.add(x, y)], ['subtract', () => a.subtractArtemisAmounts(x, y), () => K.subtract(x, y)],
+            ['multiply', () => a.multiplyArtemisAmount(x, y, mode), () => K.multiply(x, y, mode)], ['multiply by a whole number', () => a.multiplyArtemisAmount(x, whole, mode), () => K.multiply(x, whole, mode)],
+            ['divide', () => a.divideArtemisAmount(x, y, mode), () => K.divide(x, y, mode)], ['divide by a whole number', () => a.divideArtemisAmount(x, whole, mode), () => K.divide(x, whole, mode)],
+            ['negate', () => a.negateArtemisAmount(x), () => K.negate(x)], ['absolute', () => a.absoluteArtemisAmount(x), () => K.absolute(x)], ['compare', () => a.compareArtemisAmounts(x, y), () => K.cmp(x, y)],
+            ['to signed', () => a.toSignedArtemisAmount(x), () => K.toSigned(x)], ['to unsigned', () => a.toUnsignedArtemisAmount(x), () => K.toUnsigned(x)],
+            ['ratio', () => type.ratio(yRaw, whole, mode), () => kitRatio(yRaw, whole, mode)], ['to number', () => a.artemisAmountToNumber(x), () => K.toNumber(x)],
+            ['is', () => type.is(y), () => K.is(y, signedness, totalBits, scale)],
+            ['rescale to ' + newBits + '/' + newScale, () => a.rescaleArtemisAmount(x, newBits, newScale, mode), () => K.rescale(x, newBits, newScale, mode)]
+        ]) {
+            tally.operations++;
+            if (same(outcome(mine), outcome(kits), name + ' of ' + label + ' with ' + yRaw + ' or ' + whole)) tally.operationsRefused++;
+        }
+        const echo = { format: given => given };
+        for (const value of [x, y]) {
+            const options = pick([undefined, {}, { padTrailingZeros: true }, { decimals: next(12), rounding: mode }, { decimals: next(30), rounding: mode, padTrailingZeros: true }]);
+            same(outcome(() => a.artemisAmountToString(value, options)), outcome(() => K.toString(value, options)), 'text of ' + value.raw + ' ' + JSON.stringify(options));
+            assert.equal(a.formatArtemisAmount(echo, value), K.format(echo, value));
+            // Either library reads what the other writes.
+            assert.deepEqual(kitParse(a.artemisAmountToString(value)), value);
+            assert.deepEqual(type.parse(K.toString(value)), value);
+            tally.text++;
+        }
+        if (totalBits % 8 === 0) {
+            const endian = pick(['le', 'be']), typed = K.make(signedness, totalBits, scale, { endian }), codec = K.codec(signedness, totalBits, scale, { endian });
+            for (const value of [x, y]) {
+                const bytes = typed.encode(value);
+                assert.deepEqual(bytes, new Uint8Array(codec.encode(value)), 'bytes of ' + value.raw + ' ' + endian);
+                assert.deepEqual(typed.decode(bytes), codec.decode(bytes));
+                tally.bytes++;
+            }
+        }
+    }
+    assert.ok(tally.read - tally.readRefused > 6000 && tally.readRefused > 1500 && tally.operationsRefused > 10000 && tally.operations - tally.operationsRefused > 50000 && tally.bytes > 8000, JSON.stringify(tally));
+
+    // SOL as Kit's sol, lamportsToSol and solToLamports have it.
+    for (const input of ['1.5', '0.000000001', '18446744073.709551615', '18446744073.709551616', '1.1234567891', '-1', '0', 'one']) {
+        for (const mode of [undefined, 'round']) same(outcome(() => a.artemisSol(input, mode)), outcome(() => kitNs.sol(input, mode)), 'sol ' + input);
+    }
+    assert.deepEqual(a.artemisLamportsToSol(1500000000n), kitNs.lamportsToSol(kitNs.lamports(1500000000n)));
+    assert.equal(a.artemisSolToLamports(kitNs.sol('1.5')), kitNs.solToLamports(a.artemisSol('1.5')));
+    assert.deepEqual(new Uint8Array(kitNs.getSolCodec().encode(a.artemisSol('1.5'))), a.artemisSolAmounts.encode(kitNs.sol('1.5')));
+
+    // Where they part.
+    const usdc = a.artemisTokenAmounts(6), kitUsdc = kitNs.rawDecimalFixedPoint('unsigned', 64, 6), top = usdc.of(18446744073709551610n);
+    // A rounding Kit does not know is taken as round; Artemis refuses the name.
+    assert.equal(kitNs.divideDecimalFixedPoint(kitUsdc(3n), 2n, 'up').raw, 2n);
+    assert.throws(() => a.divideArtemisAmount(usdc.of(3n), 2n, 'up'), TypeError);
+    // Kit's encoder writes raw units outside the range as their low bytes; Artemis refuses them.
+    const outside = { ...usdc.of(1n), raw: (1n << 64n) + 5n };
+    assert.deepEqual(new Uint8Array(kitNs.getDecimalFixedPointCodec('unsigned', 64, 6).encode(outside)), usdc.encode(usdc.of(5n)));
+    assert.throws(() => usdc.encode(outside), error => error.reason === 'out-of-range');
+    // A share of an amount near the top of its range: Kit's two steps overflow on the product, one step does not.
+    assert.throws(() => kitNs.divideDecimalFixedPoint(kitNs.multiplyDecimalFixedPoint(top, 9950n), 10000n, 'floor'), error => kitNs.isSolanaError(error, kitNs.SOLANA_ERROR__FIXED_POINTS__ARITHMETIC_OVERFLOW));
+    assert.equal(a.shareOfArtemisAmount(top, 9950n, 10000n, 'floor').raw, 18446744073709551610n * 9950n / 10000n);
+    // A sum is checked at its end; adding in order with Kit leaves the range on the way.
+    const signed = a.artemisDecimalAmounts('signed', 64, 6), most = signed.of(signed.max), list = [most, most, signed.of(-signed.max)];
+    assert.throws(() => list.reduce((total, amount) => kitNs.addDecimalFixedPoint(total, amount)), error => kitNs.isSolanaError(error, kitNs.SOLANA_ERROR__FIXED_POINTS__ARITHMETIC_OVERFLOW));
+    assert.deepEqual(a.sumArtemisAmounts(list), most);
+    t.diagnostic(JSON.stringify(tally));
+});

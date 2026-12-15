@@ -505,3 +505,39 @@ artemisLookupTableAddressesAt(rawTable, 9);
 fetchArtemisLookupTables("https://api.devnet.solana.com", ["table"]);
 // @ts-expect-error a fetched table is read, not written
 rawTable.addresses = [];
+
+import { artemisSol, artemisSolAmounts, artemisTokenAmounts, artemisBinaryAmounts, artemisDecimalAmounts, sumArtemisAmounts, multiplyArtemisAmount, shareOfArtemisAmount, splitArtemisAmount,
+    compareArtemisAmounts, rescaleArtemisAmount, toSignedArtemisAmount, artemisAmountToString, formatArtemisAmount, artemisAmountToNumber, artemisLamportsToSol, artemisSolToLamports, ArtemisAmountError,
+    type ArtemisSolAmount, type ArtemisDecimalAmount, type ArtemisBinaryAmount, type ArtemisAmounts } from "@selenus/artemis-core/amounts";
+// SOL, a token and a binary price, each of a kind described once.
+const amountSol: ArtemisSolAmount = artemisSol("1.5", "round");
+const amountLamports: bigint = artemisSolToLamports(artemisLamportsToSol(5000n));
+const amountUsdcKind = artemisTokenAmounts(6);
+const amountUsdc: ArtemisDecimalAmount<"unsigned", 64, 6> = amountUsdcKind.parse("2.5");
+const amountPrice: ArtemisBinaryAmount<"unsigned", 64, 32> = artemisBinaryAmounts("unsigned", 64, 32).ratio(1n, 3n, "floor");
+const amountAfterSlippage = shareOfArtemisAmount(amountUsdc, 9950n, 10000n, "floor");
+const amountParts: readonly ArtemisDecimalAmount<"unsigned", 64, 6>[] = splitArtemisAmount(amountAfterSlippage, [70n, 30n]);
+const amountOrder: -1 | 0 | 1 = compareArtemisAmounts(sumArtemisAmounts(amountParts), amountAfterSlippage);
+const amountAtNine: ArtemisDecimalAmount<"unsigned", 64, 9> = rescaleArtemisAmount(amountUsdc, 64, 9);
+const amountSigned: ArtemisDecimalAmount<"signed", 64, 6> = toSignedArtemisAmount(amountUsdc);
+const amountBytes: Uint8Array = amountUsdcKind.encode(amountUsdc);
+const amountAfterBytes: number = amountUsdcKind.write(amountUsdc, new Uint8Array(16), 8);
+const amountText: string = artemisAmountToString(amountSol, { decimals: 2, rounding: "round", padTrailingZeros: true }) + formatArtemisAmount(new Intl.NumberFormat("en-US"), amountPrice);
+const amountNearest: number = artemisAmountToNumber(amountPrice);
+const amountKind: ArtemisAmounts<ArtemisSolAmount> = artemisSolAmounts;
+const amountWide = artemisDecimalAmounts("signed", 128, 18, { endian: "be" });
+const amountWideSize: number | undefined = amountWide.size;
+try { multiplyArtemisAmount(amountSol, 2n); } catch (error) {
+    if (error instanceof ArtemisAmountError && error.reason === "overflow") { const amountLimit: bigint | undefined = error.max; void [amountLimit, error.result, error.operation]; }
+}
+declare const amountUnknown: unknown;
+if (amountUsdcKind.is(amountUnknown)) { const amountNarrowed: bigint = amountUnknown.raw; void amountNarrowed; }
+void [amountLamports, amountOrder, amountAtNine, amountSigned, amountBytes, amountAfterBytes, amountText, amountNearest, amountKind, amountWideSize];
+// @ts-expect-error raw units are a bigint
+amountUsdcKind.of(5);
+// @ts-expect-error a rounding is one of five names
+artemisSol("1.5", "up");
+// @ts-expect-error an amount is read, not written
+amountSol.raw = 1n;
+// @ts-expect-error a share is a whole numerator over a whole denominator
+shareOfArtemisAmount(amountUsdc, 0.995);

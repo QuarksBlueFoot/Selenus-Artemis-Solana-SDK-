@@ -29,7 +29,7 @@ artifacts=(
   "nativeloader.jar com/facebook/soloader/nativeloader/0.12.1/nativeloader-0.12.1.jar 971ded86009c0ac56fb2275e128f852e7dcbc41a40cd799688f8a1aebde5195d"
 )
 # Test files that need Node itself (its crypto, its vm, the file system or an installed package) stay on the desk.
-suites=(address accounts binary binary-bits binary-dependent binary-forms codama confirmation introspection keys-engine kit-transaction legacy
+suites=(address accounts amounts binary binary-bits binary-dependent binary-forms codama confirmation introspection keys-engine kit-transaction legacy
   lookup-tables offchain plans programs realtime resources rpc-api solana-programs text v1 v1-budget v1-capability v1-inspect v1-prepared)
 
 fail() { echo "device.sh: $*" >&2; exit 1; }

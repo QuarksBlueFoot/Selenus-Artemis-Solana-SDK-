@@ -67,6 +67,7 @@ These are desktop Node results for the staged JavaScript packages. They do not f
 | Transaction planning | 200 token transfers in order; 1,000 in any order; 1,000 in any order in V1 messages; 100,000 bytes through a packer | 0.086 / 53.1 ms; 1.12 / 15,858 ms; 2.14 / 1,346 ms; 0.168 / 14.0 ms | Node 26.15.0 |
 | Reading a landed transaction | `getTransaction` response to walked instructions: legacy transfer from base64; V0 swap with 12 invoked instructions from base64; the same from json; V1 swap from base64 | 4.11 / 47.9 µs; 21.8 / 280 µs; 12.9 / 56.0 µs; 28.2 / 195 µs | Node 26.15.0 |
 | Lookup tables | Decode a table of 256 addresses from its 8,248 bytes, against Kit's codecs; read 30 fetched tables from a parsed answer; read 3 | 93.6 / 1,194 µs; 1.61 / 8.10 µs; 0.35 / 0.57 µs | Node 26.15.0 |
+| Amounts | 200 values: SOL from text; 99.5% of an amount; the total; a u64 amount from bytes | 17.5 / 40.9 µs; 7.31 / 20.8 µs; 1.28 / 9.89 µs; 8.15 / 67.4 µs | Node 26.15.0 |
 | JSON parse | Four RPC responses, 124 to 46,415 bytes | 3.5 to 7.5 times faster | Node 22.16.0 and 26.15.0 |
 | JSON encode | Same responses | 1.06 to 2.2 times faster; the two narrowest margins are a tie | Node 22.16.0 and 26.15.0 |
 | Base58 | 32, 64, 1232 and 4096 bytes, both directions | 3.9 to 38 times faster | Node 22.16.0 and 26.15.0 |
@@ -112,6 +113,9 @@ The same JavaScript benchmarks, run on December 14, 2026 on a Solana Mobile Seek
 | | The same swap from json | 487 µs | 1.85 ms | 3.8 |
 | Lookup tables | Decode a table of 256 addresses from its bytes | 3.61 ms | 77.5 ms | 21.5 |
 | | Read 30 fetched tables from a parsed answer | 57.5 µs | 77.0 µs | 1.34 |
+| Amounts, 200 values | SOL from text | 298 µs | 3,129 µs | 10.5 |
+| | An amount in SOL at a price in SOL | 602 µs | 3,988 µs | 6.63 |
+| | A u64 amount from bytes | 149 µs | 278 µs | 1.86 |
 | Keys (no Kit column) | Sign 200 bytes | 1.95 ms | | |
 | | Verify 200 bytes | 5.98 ms | | |
 
