@@ -554,3 +554,33 @@ const movement: Codec<Option<Movement>> = asArtemisCodec(compileArtemisLayout({
 }));
 void movement.encode(some(Movement.Idle));
 void movement.encode(none());
+
+import { artemisOffchainMessage, decodeArtemisOffchainMessage, encodeArtemisOffchainEnvelope, signArtemisOffchainEnvelope, signArtemisOffchainMessage,
+    verifyArtemisOffchainEnvelope, ArtemisOffchainError, type ArtemisOffchainMessage } from "@selenus/artemis-kit-adapter/offchain";
+import type { MessagePartialSigner as KitOffchainSigner, OffchainMessage, OffchainMessageEnvelope } from "@solana/kit";
+declare const kitOffchainMessage: OffchainMessage;
+declare const kitOffchainEnvelope: OffchainMessageEnvelope;
+declare const kitOffchainSigner: KitOffchainSigner;
+// Kit's messages, envelopes and message signers are taken as they are.
+const offchainFromKit: ArtemisOffchainMessage = kitOffchainMessage;
+const offchainMissing: readonly string[] = verifyArtemisOffchainEnvelope(kitOffchainEnvelope).missing;
+const offchainWire: Uint8Array = encodeArtemisOffchainEnvelope(kitOffchainEnvelope);
+void signArtemisOffchainEnvelope([kitOffchainSigner], kitOffchainEnvelope, { abortSignal: new AbortController().signal });
+const offchainOne = artemisOffchainMessage("Sign in", { signatories: [kitOffchainSigner] });
+const offchainOneVersion: 1 = offchainOne.version;
+const offchainZero = artemisOffchainMessage("Sign in", { signatories: [kitOffchainSigner.address], applicationDomain: kitOffchainSigner.address });
+const offchainFormat: 0 | 1 | 2 = offchainZero.content.format;
+void signArtemisOffchainMessage(offchainZero).catch((error: unknown) => {
+    if (error instanceof ArtemisOffchainError && error.reason === "not-signed") { const missing: readonly string[] | undefined = error.missing; void missing; }
+});
+const offchainRead = decodeArtemisOffchainMessage(offchainWire);
+const offchainText: string = offchainRead.version === 0 ? offchainRead.content.text : offchainRead.content;
+void [offchainFromKit, offchainMissing, offchainOneVersion, offchainFormat, offchainText];
+// @ts-expect-error a version 1 message has no application domain
+artemisOffchainMessage("Sign in", { signatories: [kitOffchainSigner], applicationDomain: kitOffchainSigner.address, version: 1 });
+// @ts-expect-error the signatories are required
+artemisOffchainMessage("Sign in", {});
+// @ts-expect-error a version 1 message's content is its text, not a format and text
+void offchainOne.content.text;
+// @ts-expect-error an address alone cannot sign
+void signArtemisOffchainEnvelope([kitOffchainSigner.address], kitOffchainEnvelope);

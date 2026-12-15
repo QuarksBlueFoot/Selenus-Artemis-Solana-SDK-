@@ -382,7 +382,7 @@ A string seed is UTF-8, as in Kit, with one difference: a lone surrogate is refu
 
 Field arithmetic uses fifteen 17-bit limbs held in doubles and scalar arithmetic thirteen 21-bit limbs, so signing and derivation involve no bigint. The fixed-base multiplication reads its table through masks, never by a secret index, and takes the same steps for every scalar. That is care, not a guarantee: JavaScript engines make no constant-time promise, and this code has had no independent audit. Keep user funds behind a wallet, Seed Vault or a hardware signer; use these keys for servers, tests, session keys and verification.
 
-Not covered: off-chain message signing, key grinding, writing key files, WebCrypto `CryptoKey` interop, and Kit's error codes.
+Not covered: key grinding, writing key files, WebCrypto `CryptoKey` interop, and Kit's error codes.
 
 Evidence: `keys.contract.cjs` compares hashes with Node's at every length across the block boundaries, runs the RFC 8032 vectors, compares 1,200 generated keys and signatures with Node's Ed25519, checks the curve test against a bigint reference on generated and special encodings, compares 1,500 derivations with an independent one, and loads the source with its internals visible to test field products at their stated bound (limbs of ±2^20) and scalar reduction at every boundary of the group order against bigint. The pinned script compares keys, signatures, derived addresses and signature text with Kit 8.6.0. A seeded-fault check outside the repository changed the source in 60 places; the tests failed for 59 of them. The one that passed compares 31 of the 32 bytes of R; it changes no reachable outcome, because R is hashed into the challenge and a changed R gives a different point.
 
@@ -438,6 +438,47 @@ bench-keys.cjs asserts that both sides produce the same keys, signatures, addres
 | Compile and sign a transfer message | 62.9 / 141 | 64.4 / 209 |
 
 Kit signs and verifies through the platform's native Ed25519, and for a single signature or verification that is faster than this JavaScript: about 1.5 to 1.9 times for signing and 1.9 to 2.2 times for verification here. Artemis is ahead where Kit's cost is the route to the primitive instead of the primitive: importing a key (several WebCrypto calls per key in Kit), deriving an address (one awaited digest and a bigint curve test per bump) and signing a transaction message (Kit compiles the message first, and compiling dominates). Key import shows how much this depends on the runtime: Kit's took 607 µs on Node 22 and 67.9 µs on Node 26. Where WebCrypto Ed25519 is missing, as on Hermes, Kit needs a polyfill and none of Kit's figures apply; that configuration was not measured. One machine, one run per Node version; [raw samples](bench-kit-results.json).
+
+## Off-chain messages
+
+An off-chain message is text a key signs that can never be taken for a transaction: it begins with a byte no transaction begins with. Wallets sign one for sign-in and for consent. The `/offchain` entry point writes and reads the same bytes as Kit 8.6.0 for version 0 and version 1 messages and their envelopes, and signs and verifies them with the keys in `/keys`, so it runs where there is no WebCrypto. It is also available from `@selenus/artemis-kit-adapter/offchain`.
+
+```ts
+import { artemisOffchainMessage, signArtemisOffchainMessage, encodeArtemisOffchainEnvelope,
+    decodeArtemisOffchainEnvelope, verifyArtemisOffchainEnvelope } from '@selenus/artemis-core/offchain';
+
+// A wallet is a message signer; a key pair from /keys signs as well.
+const message = artemisOffchainMessage('Sign in to example.org\nNonce: 8f3a', { signatories: [wallet] });
+const envelope = await signArtemisOffchainMessage(message);
+const wire = encodeArtemisOffchainEnvelope(envelope);
+
+// On the server, or anywhere else: no await, no WebCrypto.
+const report = verifyArtemisOffchainEnvelope(decodeArtemisOffchainEnvelope(wire));
+if (!report.valid) throw new Error('missing ' + report.missing + ', wrong ' + report.invalid);
+const text = report.message.version === 1 ? report.message.content : report.message.content.text;
+```
+
+`artemisOffchainMessage` makes a version 1 message, or a version 0 message when given an `applicationDomain`. For version 0 it picks the format: restricted ASCII when every character is between space and tilde, UTF-8 otherwise, and long UTF-8 once the whole message passes the 1,232 bytes a hardware wallet signs in one piece. Messages and envelopes have Kit's shapes, so either library's objects can be handed to the other.
+
+- `partiallySignArtemisOffchainEnvelope` and `signArtemisOffchainEnvelope` take key pairs and message signers together. A signer that is not a signatory is refused before anyone is asked to sign. A signature a message signer returns is verified against the message, and one for an address that is not a signatory is refused, so a wallet that signed something else cannot produce an envelope that looks signed.
+- `verifyArtemisOffchainEnvelope` returns `{ valid, message, missing, invalid, unexpected }`. The message in the report is decoded from the bytes the signatures cover, so the text shown to a user is the text that was signed.
+- Decoding reads the whole input: the domain, the version, each signatory, the stated length and strict UTF-8, with nothing left over. An envelope's message is checked the same way.
+- Refusals are `ArtemisOffchainError` with a `reason`: `invalid-message`, `invalid-content`, `invalid-signatories`, `invalid-signature`, `unsupported-version`, `too-long`, `malformed`, `signers-mismatch` or `not-signed`, and the addresses concerned in `missing`, `unexpected` or `address`.
+
+### Differences from Kit
+
+The bytes are Kit's wherever both accept the input. These are the inputs where they part, each asserted in the [upstream comparison](upstream.contract.mjs):
+
+- Kit writes a NUL or a leading byte order mark and drops it when reading, so the text it returns is not the text that was signed, and it refuses its own version 0 message that contains either because the stated length no longer matches. Artemis returns the text as signed.
+- Kit reads ill-formed UTF-8 as U+FFFD and writes a lone surrogate as U+FFFD. Artemis refuses both.
+- Kit accepts a version 0 message that names a signatory twice. Artemis refuses it when writing and when reading.
+- Kit's envelope reader looks only at the signatories of the message it carries. Artemis reads the message whole.
+- Kit puts no limit on version 1 text. Artemis stops at 65,535 bytes, the limit of the longest version 0 format.
+- Kit's verification throws on the first failure and needs WebCrypto. Artemis reports every signatory in one pass and needs neither a promise nor WebCrypto.
+
+### Evidence
+
+The [off-chain message tests](offchain.contract.cjs) write both layouts out by hand and compare, cut and change the bytes at every position of the preamble, and check the size limits at their boundaries. Seeding 72 single faults into the source made the tests fail 72 times. The upstream comparison encodes 3,000 generated messages with both libraries, damages each once and requires that whatever Artemis reads, Kit reads the same; it signs and verifies envelopes in both directions, with Kit's signers inside Artemis and Artemis's signers inside Kit. The tests pass on Node 22 and 26 and with `TextDecoder` and `crypto` removed. They have not yet been run on a phone, and no wallet has signed one of these messages in these tests: the message signers are in-process.
 
 ## Solana RPC API without Kit
 

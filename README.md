@@ -627,6 +627,7 @@ The package remains private and unpublished. CommonJS and ESM entry points are g
 | `/solana-programs` | System, Token, Token-2022, Associated Token, Compute Budget, Memo, Address Lookup Table and Stake, building the same instructions as the generated `@solana-program/*` clients |
 | `/plans` | Instruction plans turned into transactions and run: the same transactions as Kit's planner from a running size instead of a compile per question, with lookup tables, a compute unit budget, bounded concurrency and a plan for what is left after a failure |
 | `/resources` | Estimate compute units and loaded account bytes by unsigned simulation, reserve space while packing and fill limits before signing |
+| `/offchain` | Off-chain messages for sign-in and consent: Kit's version 0 and version 1 bytes and envelopes, signed and verified without WebCrypto, with the text read back exactly as it was signed |
 | `/confirmation` | Send and confirm over HTTP alone: one status request for every pending transaction, resending while a transaction can land, expiry reported only once it cannot, and the function a plan executor runs for each transaction |
 | `/realtime` | Pooled WebSocket subscriptions with heartbeat, explicit gaps and a transport for Kit's subscriptions API |
 

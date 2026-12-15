@@ -3153,3 +3153,106 @@ test('enum and integer failures expose Kit codes and context', () => {
     compare(() => word.encode(65536), () => u16.encode(65536));
     for (const b of [new Uint8Array(), Uint8Array.of(1)]) compare(() => word.decode(b), () => u16.decode(b));
 });
+
+import { artemisOffchainMessage, encodeArtemisOffchainMessage, decodeArtemisOffchainMessage, compileArtemisOffchainMessage, encodeArtemisOffchainEnvelope,
+    decodeArtemisOffchainEnvelope, signArtemisOffchainEnvelope, signArtemisOffchainMessage, verifyArtemisOffchainEnvelope, ArtemisOffchainError } from '@selenus/artemis-kit-adapter/offchain';
+
+test('off-chain messages are the bytes Kit writes, and each side signs for and verifies the other', async () => {
+    const char = String.fromCharCode, plain = value => JSON.parse(JSON.stringify(value));
+    const kitMessages = kitNs.getOffchainMessageCodec(), kitEnvelopes = kitNs.getOffchainMessageEnvelopeCodec();
+    let state = 77;
+    const next = n => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) % n;
+    const glyphs = ['a', 'Z', ' ', '~', char(0xe9), char(0x20ac), char(0xd83d, 0xde00), char(10)];
+    let bothRead = 0, bothRefuse = 0, stricter = 0;
+    for (let round = 0; round < 3000; round++) {
+        const requiredSignatories = Array.from({ length: 1 + next(4) }, (_, i) => ({ address: encodeArtemisAddress(Uint8Array.from({ length: 32 }, (_, at) => at === 0 ? i : next(256))) }));
+        let body = '';
+        for (let i = 1 + next(40); i > 0; i--) body += glyphs[next(glyphs.length)];
+        const format = /^[ -~]+$/.test(body) ? next(3) : 1 + next(2);
+        const message = next(2) ? { version: 1, content: body, requiredSignatories }
+            : { version: 0, applicationDomain: requiredSignatories[0].address, content: { format, text: body }, requiredSignatories };
+        const bytes = encodeArtemisOffchainMessage(message);
+        assert.deepEqual(bytes, new Uint8Array(kitMessages.encode(message)));
+        assert.deepEqual(plain(decodeArtemisOffchainMessage(bytes)), plain(kitMessages.decode(bytes)));
+        // The same bytes with one bit changed, one byte replaced, the end cut off, or a byte added.
+        const damaged = Uint8Array.from(bytes), kind = next(4);
+        if (kind === 0) damaged[next(damaged.length)] ^= 1 << next(8);
+        else if (kind === 1) damaged[next(damaged.length)] = next(256);
+        const input = kind === 2 ? damaged.subarray(0, next(damaged.length)) : kind === 3 ? Uint8Array.from([...damaged, next(256)]) : damaged;
+        let ours, theirs, refusal;
+        try { ours = decodeArtemisOffchainMessage(input); } catch (error) { assert.ok(error instanceof ArtemisOffchainError, String(error)); refusal = error; }
+        try { theirs = kitMessages.decode(input); } catch { /* Kit refuses */ }
+        if (ours) { assert.ok(theirs, 'Artemis read what Kit refuses'); assert.deepEqual(plain(ours), plain(theirs)); bothRead++; }
+        else if (!theirs) bothRefuse++;
+        // Kit reads ill-formed text as U+FFFD, and takes a version 0 signatory named twice.
+        else { assert.ok(['malformed', 'invalid-signatories'].includes(refusal.reason), refusal.reason); stricter++; }
+    }
+    assert.ok(bothRead > 1500 && bothRefuse > 300 && stricter < 30, [bothRead, bothRefuse, stricter].join(' '));
+
+    const seeds = [7, 9].map(n => new Uint8Array(32).fill(n));
+    const [a, b] = seeds.map(seed => createArtemisKeyPair(seed));
+    const kitPairs = await Promise.all(seeds.map(seed => createKeyPairFromPrivateKeyBytes(seed)));
+    const kitSigners = await Promise.all(seeds.map(seed => createKeyPairSignerFromPrivateKeyBytes(seed)));
+    const text = 'Sign in ' + char(0x2014) + ' h' + char(0xe9) + 'llo';
+    for (const message of [artemisOffchainMessage(text, { signatories: [a.address, b.address] }),
+        artemisOffchainMessage(text, { signatories: [b.address, a.address], applicationDomain: a.address }),
+        artemisOffchainMessage('plain text', { signatories: [b.address, a.address], applicationDomain: b.address })]) {
+        const ours = await signArtemisOffchainEnvelope([a, b], compileArtemisOffchainMessage(message));
+        const theirs = await kitNs.signOffchainMessageEnvelope(kitPairs, kitNs.compileOffchainMessageEnvelope(message));
+        assert.deepEqual(Object.keys(ours.signatures), Object.keys(theirs.signatures));
+        assert.deepEqual(encodeArtemisOffchainEnvelope(ours), new Uint8Array(kitEnvelopes.encode(theirs)));
+        assert.equal(verifyArtemisOffchainEnvelope(theirs).valid, true);
+        await kitNs.verifyOffchainMessageEnvelope(ours);
+        const half = await kitNs.partiallySignOffchainMessageEnvelope([kitPairs[0]], kitNs.compileOffchainMessageEnvelope(message));
+        assert.deepEqual(verifyArtemisOffchainEnvelope(half).missing, [b.address]);
+        const wire = encodeArtemisOffchainEnvelope(half);
+        assert.deepEqual(wire, new Uint8Array(kitEnvelopes.encode(half)));
+        assert.deepEqual(plain(decodeArtemisOffchainEnvelope(wire)), plain(kitEnvelopes.decode(wire)));
+        // Kit's signers sign through Artemis, and Artemis's signers through Kit.
+        const signerOf = (list, signatory) => list[signatory.address === a.address ? 0 : 1];
+        const withKitSigners = await signArtemisOffchainMessage({ ...message, requiredSignatories: message.requiredSignatories.map(s => signerOf(kitSigners, s)) });
+        assert.deepEqual(encodeArtemisOffchainEnvelope(withKitSigners), encodeArtemisOffchainEnvelope(ours));
+        const ownSigners = [a, b].map(pair => createArtemisKeyPairSigner(pair));
+        const throughKit = await kitNs.signOffchainMessageWithSigners({ ...message, requiredSignatories: message.requiredSignatories.map(s => signerOf(ownSigners, s)) });
+        assert.deepEqual(new Uint8Array(kitEnvelopes.encode(throughKit)), encodeArtemisOffchainEnvelope(ours));
+        // A changed signature fails on both sides.
+        const flipped = Uint8Array.from(ours.signatures[a.address]); flipped[0] ^= 1;
+        const forged = { content: ours.content, signatures: { ...ours.signatures, [a.address]: flipped } };
+        assert.deepEqual(verifyArtemisOffchainEnvelope(forged).invalid, [a.address]);
+        await assert.rejects(kitNs.verifyOffchainMessageEnvelope(forged));
+    }
+
+    // Where the two differ, Artemis keeps to the text that was signed and to one signature a signatory.
+    const one = [{ address: a.address }], head = encodeArtemisOffchainMessage({ version: 1, content: 'x', requiredSignatories: one }).subarray(0, 50);
+    const reason = run => { try { run(); } catch (error) { return error.reason; } return 'read'; };
+    for (const hidden of ['a' + char(0) + 'b', char(0xfeff) + 'a']) {
+        // Kit writes these characters and drops them when it reads; its own version 0 message then fails its length check.
+        const v1 = { version: 1, content: hidden, requiredSignatories: one }, v0 = { version: 0, applicationDomain: b.address, content: { format: 1, text: hidden }, requiredSignatories: one };
+        assert.deepEqual(encodeArtemisOffchainMessage(v1), new Uint8Array(kitMessages.encode(v1)));
+        assert.equal(decodeArtemisOffchainMessage(encodeArtemisOffchainMessage(v1)).content, hidden);
+        assert.equal(kitMessages.decode(kitMessages.encode(v1)).content, hidden.replace(/[^a-z]/g, ''));
+        assert.deepEqual(encodeArtemisOffchainMessage(v0), new Uint8Array(kitMessages.encode(v0)));
+        assert.equal(decodeArtemisOffchainMessage(encodeArtemisOffchainMessage(v0)).content.text, hidden);
+        assert.throws(() => kitMessages.decode(kitMessages.encode(v0)));
+    }
+    for (const body of [[0x80], [0xc0, 0xaf], [0xed, 0xa0, 0x80], [0x61, 0xe2, 0x82]]) {
+        const bytes = Uint8Array.from([...head, ...body]);
+        assert.ok(kitMessages.decode(bytes).content.includes(char(0xfffd)));
+        assert.equal(reason(() => decodeArtemisOffchainMessage(bytes)), 'malformed');
+        // Kit's envelope reader looks only at the signatories; Artemis reads the message it carries.
+        const envelope = Uint8Array.from([1, ...new Uint8Array(64), ...bytes]);
+        assert.deepEqual(Object.keys(kitEnvelopes.decode(envelope).signatures), [a.address]);
+        assert.equal(reason(() => decodeArtemisOffchainEnvelope(envelope)), 'malformed');
+    }
+    const lone = { version: 1, content: 'a' + char(0xd800) + 'b', requiredSignatories: one };
+    assert.deepEqual(Array.from(kitMessages.encode(lone).slice(50)), [0x61, 0xef, 0xbf, 0xbd, 0x62]);
+    assert.equal(reason(() => encodeArtemisOffchainMessage(lone)), 'invalid-content');
+    const twice = { version: 0, applicationDomain: b.address, content: { format: 0, text: 'x' }, requiredSignatories: [one[0], one[0]] };
+    assert.equal(kitMessages.decode(kitMessages.encode(twice)).requiredSignatories.length, 2);
+    assert.equal(reason(() => encodeArtemisOffchainMessage(twice)), 'invalid-signatories');
+    assert.equal(reason(() => decodeArtemisOffchainMessage(new Uint8Array(kitMessages.encode(twice)))), 'invalid-signatories');
+    const long = { version: 1, content: 'a'.repeat(65536), requiredSignatories: one };
+    assert.equal(kitMessages.encode(long).length, 50 + 65536);
+    assert.equal(reason(() => encodeArtemisOffchainMessage(long)), 'too-long');
+    assert.deepEqual(encodeArtemisOffchainMessage({ ...long, content: 'a'.repeat(65535) }), new Uint8Array(kitMessages.encode({ ...long, content: 'a'.repeat(65535) })));
+});

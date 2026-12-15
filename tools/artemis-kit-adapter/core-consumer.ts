@@ -418,3 +418,25 @@ enum Stage { New = "new", Sent = "sent" }
 const state = compileArtemisLayout({ kind: "option", representation: "kit", item: { kind: "tsEnum", members: Stage } });
 const present = state.decode(state.encode({ __option: "Some", value: Stage.New }));
 if (present.__option === "Some") { const stage: Stage = present.value; void stage; }
+
+import { artemisOffchainMessage, artemisOffchainMessagesEqual, compileArtemisOffchainMessage, decodeArtemisOffchainEnvelope, encodeArtemisOffchainEnvelope,
+    partiallySignArtemisOffchainEnvelope, signArtemisOffchainMessage, verifyArtemisOffchainEnvelope, ARTEMIS_OFFCHAIN_FORMATS,
+    type ArtemisOffchainEnvelope, type ArtemisOffchainMessageV0 } from "@selenus/artemis-core/offchain";
+const offchainPair = createArtemisKeyPair(new Uint8Array(32).fill(1)), offchainSigner = createArtemisKeyPairSigner(new Uint8Array(32).fill(2));
+// A key pair and a message signer both sign; a wallet is a message signer.
+const offchainMessage: ArtemisOffchainMessageV0 = artemisOffchainMessage("Sign in to example.org", { signatories: [offchainPair, offchainSigner], applicationDomain: offchainPair.address });
+const offchainAscii: boolean = offchainMessage.content.format === ARTEMIS_OFFCHAIN_FORMATS.restrictedAscii;
+void signArtemisOffchainMessage(offchainMessage).then(envelope => {
+    const report = verifyArtemisOffchainEnvelope(decodeArtemisOffchainEnvelope(encodeArtemisOffchainEnvelope(envelope)));
+    const valid: boolean = report.valid && artemisOffchainMessagesEqual(report.message, offchainMessage);
+    return valid;
+});
+const offchainEmpty: ArtemisOffchainEnvelope = compileArtemisOffchainMessage(offchainMessage);
+const offchainPlace: Uint8Array | null | undefined = offchainEmpty.signatures[offchainPair.address];
+void partiallySignArtemisOffchainEnvelope([offchainPair], offchainEmpty).then(half => partiallySignArtemisOffchainEnvelope([offchainSigner], half));
+void [offchainAscii, offchainPlace];
+// @ts-expect-error the report is returned, not awaited
+void verifyArtemisOffchainEnvelope(offchainEmpty).then;
+// @ts-expect-error a format is 0, 1 or 2
+const offchainBad: ArtemisOffchainMessageV0 = { ...offchainMessage, content: { format: 3, text: "x" } };
+void offchainBad;
