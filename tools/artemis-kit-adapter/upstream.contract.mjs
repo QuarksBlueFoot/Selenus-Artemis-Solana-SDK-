@@ -3532,10 +3532,11 @@ test('lookup tables are fetched into what Kit fetches, and a message decompiles 
     const bytesOnly = { [one]: inBytes(fields[one]) };
     await assert.rejects(kitNs.fetchAddressesForLookupTables([one], serve(bytesOnly).rpc), kitNs.isSolanaError);
     assert.deepEqual((await artemisTables.fetchArtemisLookupTables(serve(bytesOnly).rpc, [one])).addressesByLookupTableAddress[one], fields[one].addresses);
-    // A table named twice is asked for twice by Kit and once by Artemis.
+    // A table named twice is asked for as it was named by both, and Artemis keeps it once.
     const kitTwice = serve(accounts), artemisTwice = serve(accounts);
     assert.deepEqual(await kitNs.fetchAddressesForLookupTables([one, two, one], kitTwice.rpc), { ...(await artemisTables.fetchArtemisLookupTables(artemisTwice.rpc, [one, two, one])).addressesByLookupTableAddress });
-    assert.deepEqual([kitTwice.calls[0].addresses, artemisTwice.calls[0].addresses], [[one, two, one], [one, two]]);
+    assert.deepEqual([kitTwice.calls[0].addresses, artemisTwice.calls[0].addresses], [[one, two, one], [one, two, one]]);
+    assert.deepEqual((await artemisTables.fetchArtemisLookupTables(serve(accounts).rpc, [one, two, one])).tables.map(entry => entry.address), [one, two]);
     // More than a node answers at once: Kit sends them in one request, Artemis in parts held to one slot.
     const many = Array.from({ length: 150 }, key), manyAccounts = Object.fromEntries(many.map(table => [table, parsed({ deactivationSlot: NEVER, lastExtendedSlot: 1n, lastExtendedSlotStartIndex: 0, addresses: [key()] })]));
     const kitMany = serve(manyAccounts), artemisMany = serve(manyAccounts);

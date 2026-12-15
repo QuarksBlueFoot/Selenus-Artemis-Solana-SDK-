@@ -14,6 +14,8 @@ const PROGRAM = "AddressLookupTab1e1111111111111111111111111", NEVER = 0xfffffff
 const base64 = createArtemisTextCodec("base64");
 // Distinct addresses: the number in the first four bytes, the rest a fixed fill.
 const key = n => encodeArtemisAddress(Uint8Array.from({ length: 32 }, (_, i) => i < 4 ? (n >>> (8 * i)) & 255 : 7));
+// The four things a fetch returns, `tables` read through its getter.
+const view = fetched => ({ slot: fetched.slot, tables: fetched.tables, addressesByLookupTableAddress: fetched.addressesByLookupTableAddress, usableAddressesByLookupTableAddress: fetched.usableAddressesByLookupTableAddress });
 const reason = name => error => error instanceof ArtemisLookupTableError && error.reason === name;
 
 /** The bytes of a lookup table account, written out field by field. */
@@ -106,13 +108,19 @@ test("tables are fetched once each, in the order asked, with what Kit returns fo
     const abortSignal = new AbortController().signal;
     const fetched = await fetchArtemisLookupTables(rpc, [tableB, tableA, tableB], { commitment: "confirmed", minContextSlot: 9n, abortSignal });
     assert.equal(calls.length, 1);
-    assert.deepEqual(calls[0].addresses, [tableB, tableA]);
+    // The request is the list as given, as Kit sends it; a table named twice is kept once.
+    assert.deepEqual(calls[0].addresses, [tableB, tableA, tableB]);
     assert.deepEqual(calls[0].config, { commitment: "confirmed", minContextSlot: 9n, encoding: "jsonParsed" });
     assert.equal(calls[0].options.abortSignal, abortSignal);
     assert.equal(fetched.slot, 500n);
     assert.deepEqual(fetched.addressesByLookupTableAddress, { [tableB]: held[tableB], [tableA]: held[tableA] });
     assert.deepEqual(Object.keys(fetched.addressesByLookupTableAddress), [tableB, tableA]);
-    assert.deepEqual(fetched.usableAddressesByLookupTableAddress, fetched.addressesByLookupTableAddress);
+    // Every table here is wholly loadable, so the usable map is Kit's map itself, not a second one.
+    assert.equal(fetched.usableAddressesByLookupTableAddress, fetched.addressesByLookupTableAddress);
+    // The tables' state is converted when asked for, once.
+    assert.equal(fetched.tables, fetched.tables);
+    assert.deepEqual(Object.keys(fetched), ["slot", "addressesByLookupTableAddress", "usableAddressesByLookupTableAddress"]);
+    assert.ok(Object.isFrozen(fetched.tables) && !Object.keys(fetched).includes("tables") && "tables" in fetched);
     assert.deepEqual(fetched.tables, [
         { address: tableB, slot: 500n, active: true, deactivationSlot: NEVER, lastExtendedSlot: 300n, lastExtendedSlotStartIndex: 1, addresses: held[tableB], usableAddresses: held[tableB] },
         { address: tableA, slot: 500n, active: true, deactivationSlot: NEVER, lastExtendedSlot: 400n, lastExtendedSlotStartIndex: 0, addresses: held[tableA], usableAddresses: held[tableA], authority: key(5) }
@@ -133,11 +141,12 @@ test("tables are fetched once each, in the order asked, with what Kit returns fo
     assert.equal(bare.calls[0].options.abortSignal, undefined);
     const none = await fetchArtemisLookupTables(bare.rpc, []);
     assert.equal(bare.calls.length, 1);
-    assert.deepEqual(none, { slot: undefined, tables: [], addressesByLookupTableAddress: {}, usableAddressesByLookupTableAddress: {} });
+    assert.deepEqual(view(none), { slot: undefined, tables: [], addressesByLookupTableAddress: {}, usableAddressesByLookupTableAddress: {} });
 
     // A node that cannot parse an account answers its bytes: the same table comes of them.
     const raw = fixture({ [tableA]: rawAccount({ lastExtendedSlot: 400n, authority: key(5), addresses: held[tableA] }), [tableB]: accounts[tableB] });
-    assert.deepEqual(await fetchArtemisLookupTables(raw.rpc, [tableB, tableA]), fetched);
+    const fromBytes = await fetchArtemisLookupTables(raw.rpc, [tableB, tableA]);
+    assert.deepEqual(view(fromBytes), view(fetched));
 });
 
 test("a new transaction is offered only the addresses it can load", async () => {
@@ -160,7 +169,9 @@ test("a new transaction is offered only the addresses it can load", async () => 
     assert.deepEqual([deactivating.active, deactivating.deactivationSlot, deactivating.usableAddresses, deactivating.addresses], [false, 450n, [], twelve]);
     assert.equal(appendedNothing.usableAddresses, appendedNothing.addresses);
     assert.deepEqual([closed.active, closed.usableAddresses], [false, []]);
-    // Reading keeps every table whole; building leaves out what cannot be loaded.
+    // Reading keeps every table whole; building leaves out what cannot be loaded, in a map of its own.
+    assert.notEqual(fetched.usableAddressesByLookupTableAddress, fetched.addressesByLookupTableAddress);
+    assert.ok(Object.isFrozen(fetched.usableAddressesByLookupTableAddress) && Object.isFrozen(fetched.addressesByLookupTableAddress));
     assert.deepEqual(Object.keys(fetched.addressesByLookupTableAddress), Object.keys(accounts));
     for (const address of Object.keys(accounts)) assert.deepEqual(fetched.addressesByLookupTableAddress[address], accounts[address].data.parsed.info.addresses);
     assert.deepEqual(fetched.usableAddressesByLookupTableAddress, {
@@ -217,7 +228,7 @@ test("what is not a lookup table is refused by name", async () => {
     await refused({ ...good, data: { parsed: { type: "lookupTable" } } }, "malformed");
     await refused(info({ addresses: "none" }), "malformed");
     await refused(info({ addresses: Array.from({ length: 257 }, (_, i) => key(i)) }), "malformed");
-    for (const slot of ["", "-1", "1.5", "01", "18446744073709551616", "1e3", null, undefined, -1, 1.5, -1n, NEVER + 1n, {}]) {
+    for (const slot of ["", "-1", "-0", "+5", " 5", "5 ", "1.5", "1.0", "01", "0x10", "0b1", "9e2", "1e3", "Infinity", "NaN", "18446744073709551616", "09007199254740993", "9007199254740993.0", "900719925474099x", "1" + "0".repeat(20), null, undefined, -1, 1.5, 2 ** 53, NaN, -1n, NEVER + 1n, {}, true]) {
         await refused(info({ deactivationSlot: slot }), "malformed");
         await refused(info({ lastExtendedSlot: slot }), "malformed");
     }
@@ -228,6 +239,13 @@ test("what is not a lookup table is refused by name", async () => {
     const { rpc } = fixture({ [tableA]: info({ deactivationSlot: NEVER, lastExtendedSlot: 12, lastExtendedSlotStartIndex: 2n, authority: null }) });
     const [loose] = (await fetchArtemisLookupTables(rpc, [tableA])).tables;
     assert.deepEqual([loose.active, loose.lastExtendedSlot, loose.lastExtendedSlotStartIndex, "authority" in loose], [true, 12n, 2, false]);
+    // Slots past what a number holds exactly are compared as exactly as the small ones.
+    const far = async (lastExtendedSlot, slot) => (await fetchArtemisLookupTables(fixture({ [tableA]: info({ lastExtendedSlot, lastExtendedSlotStartIndex: 1 }) }, slot).rpc, [tableA])).tables[0];
+    for (const [extended, slot, loadable] of [["9007199254740993", 9007199254740993n, 1], ["9007199254740993", 9007199254740994n, 3], ["9007199254740992", 9007199254740993n, 3], ["9007199254740991", 9007199254740991n, 1],
+        ["9007199254740991", 9007199254740992n, 3], [9007199254740993n, 9007199254740992n, 1], ["18446744073709551615", 18446744073709551615n, 1], ["1000000000000000", 999999999999999n, 1], ["5", 6, 3], [6, 6, 1]]) {
+        const entry = await far(extended, slot);
+        assert.deepEqual([entry.lastExtendedSlot, entry.slot, entry.usableAddresses.length], [BigInt(extended), BigInt(slot), loadable], String(extended) + " at " + slot);
+    }
     const zero = (await fetchArtemisLookupTables(fixture({ [tableA]: info({ deactivationSlot: "0", lastExtendedSlot: "18446744073709551615" }) }).rpc, [tableA])).tables[0];
     assert.deepEqual([zero.active, zero.deactivationSlot, zero.lastExtendedSlot], [false, 0n, NEVER]);
 
@@ -271,6 +289,11 @@ test("more than 100 tables are asked for in parts, none older than the first", a
     const lower = fixture(accounts, 800n);
     await fetchArtemisLookupTables(lower.rpc, addresses, { minContextSlot: 700n });
     assert.deepEqual(lower.calls.map(call => call.config.minContextSlot), [700n, 800n, 800n]);
+    // A node that states its slot as a number is given the floor as a bigint, and every slot handed back is one.
+    const plain = fixture(accounts, 800);
+    const counted = await fetchArtemisLookupTables(plain.rpc, addresses);
+    assert.deepEqual(plain.calls.map(call => call.config.minContextSlot), [undefined, 800n, 800n]);
+    assert.deepEqual([counted.slot, counted.tables[0].slot, counted.tables[249].slot], [800n, 800n, 802n]);
     // Exactly 100 is one request; one more is two. A missing table in a later part is named.
     const exact = fixture(accounts);
     await fetchArtemisLookupTables(exact.rpc, addresses.slice(0, 100));
@@ -278,6 +301,7 @@ test("more than 100 tables are asked for in parts, none older than the first", a
     assert.deepEqual(exact.calls.map(call => call.addresses.length), [100, 100, 1]);
     const { [addresses[180]]: gone, ...rest } = accounts;
     await assert.rejects(fetchArtemisLookupTables(fixture(rest).rpc, addresses), error => error.reason === "not-found" && error.address === addresses[180] && error.slot === 501n);
+    await assert.rejects(fetchArtemisLookupTables(fixture(rest, 500).rpc, addresses), error => error.reason === "not-found" && error.slot === 501n);
 });
 
 test("the tables a message references are found in its bytes, and its indexes are checked against them", async () => {
@@ -325,17 +349,19 @@ test("the tables a message references are found in its bytes, and its indexes ar
     // In bytes, a writable index the table does not hold; tableB holds two addresses and index 1 is asked of it.
     const shortB = { ...accounts, [tableB]: parsedAccount({ addresses: held[tableB].slice(0, 1) }) };
     await assert.rejects(fetchArtemisLookupTables(fixture(shortB).rpc, transaction.messageBytes), error => reason("index-out-of-range")(error) && error.address === tableB && error.index === 1 && error.length === 1);
+    await assert.rejects(fetchArtemisLookupTables(fixture(short, 500).rpc, compiled), error => reason("index-out-of-range")(error) && error.slot === 500n);
     // Lengths of 128 and more take two bytes in a message, and the lookups after them are still found.
     const long = swap();
     const wide = compileArtemisKitTransaction({ ...long, instructions: [{ ...long.instructions[0], data: new Uint8Array(300).fill(9) }, long.instructions[1]] });
     const afterLong = fixture(accounts);
     assert.deepEqual((await fetchArtemisLookupTables(afterLong.rpc, wide.messageBytes)).addressesByLookupTableAddress, expected.addressesByLookupTableAddress);
-    // A table named twice is fetched once and both lookups are checked.
+    // A table named twice is asked for as it was named, kept once, and both lookups are checked.
     const twice = { addressTableLookups: [{ lookupTableAddress: tableA, writableIndexes: [0] }, { lookupTableAddress: tableA, readonlyIndexes: [3] }] };
     const double = fixture(accounts);
     await assert.rejects(fetchArtemisLookupTables(double.rpc, twice), reason("index-out-of-range"));
-    assert.deepEqual(double.calls[0].addresses, [tableA]);
+    assert.deepEqual(double.calls[0].addresses, [tableA, tableA]);
     assert.equal((await fetchArtemisLookupTables(fixture(accounts).rpc, { addressTableLookups: [{ lookupTableAddress: tableA }] })).tables.length, 1);
+    assert.equal((await fetchArtemisLookupTables(fixture({ [tableA]: parsedAccount({}) }).rpc, [tableA, tableA])).tables.length, 1);
     for (const lookups of ["none", 5, {}]) await assert.rejects(fetchArtemisLookupTables(rpc, { addressTableLookups: lookups }), reason("malformed"));
     await assert.rejects(fetchArtemisLookupTables(rpc, { addressTableLookups: [null] }), reason("malformed"));
     await assert.rejects(fetchArtemisLookupTables(rpc, { addressTableLookups: [{ lookupTableAddress: 5 }] }), TypeError);

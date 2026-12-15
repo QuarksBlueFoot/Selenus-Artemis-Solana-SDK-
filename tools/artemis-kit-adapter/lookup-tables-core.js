@@ -50,35 +50,48 @@ function send(request, abortSignal) {
 
 // The runtime loads an address only in a slot after the one that appended it,
 // and nothing new should be built on a table that is being deactivated.
+// Slots are compared as they are held, numbers and bigints alike.
 function usable(addresses, active, lastExtendedSlot, startIndex, slot) {
     if (!active) return EMPTY;
     if (slot > lastExtendedSlot || startIndex >= addresses.length) return addresses;
     return addresses.slice(0, startIndex);
 }
 
+// A slot as a node states it, kept as a number when a number holds it exactly.
+// Where there is no compiler a BigInt or a regular expression costs more than
+// the rest of reading a table, and only what is asked for is converted.
 function slotOf(value, what, address) {
-    // What a node writes for a table that is not being deactivated; BigInt is slow where there is no compiler.
-    if (value === NEVER_TEXT) return NEVER;
-    if (typeof value === "bigint" && value >= 0n && value <= NEVER) return value;
-    if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return BigInt(value);
-    if (typeof value === "string" && /^(0|[1-9][0-9]{0,19})$/.test(value)) {
-        const slot = BigInt(value);
-        if (slot <= NEVER) return slot;
-    }
+    if (typeof value === "string") {
+        const number = +value;
+        // Only the canonical decimal of a whole number reads back as itself.
+        if (number >= 0 && number <= Number.MAX_SAFE_INTEGER && Number.isInteger(number) && "" + number === value) return number;
+        if (/^[1-9][0-9]{15,19}$/.test(value)) {
+            const slot = BigInt(value);
+            if (slot <= NEVER) return slot;
+        }
+    } else if (typeof value === "bigint") {
+        if (value >= 0n && value <= NEVER) return value;
+    } else if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return value;
     fail("malformed", "Lookup table " + address + " has a " + what + " that is not a slot", { address });
 }
+const big = value => typeof value === "bigint" ? value : BigInt(value);
 
-function table(address, slot, fields) {
-    const active = fields.deactivationSlot === NEVER;
+// What reading a table keeps: enough to say what is loadable, with nothing converted yet.
+function held(address, slot, deactivationSlot, lastExtendedSlot, startIndex, authority, addresses) {
+    const active = deactivationSlot === NEVER;
+    return { address, slot, active, deactivationSlot, lastExtendedSlot, startIndex, authority, addresses, usable: usable(addresses, active, lastExtendedSlot, startIndex, slot) };
+}
+// The table as the caller sees it, made when the caller asks for it.
+function record(entry) {
     const out = {
-        address, slot, active,
-        deactivationSlot: fields.deactivationSlot,
-        lastExtendedSlot: fields.lastExtendedSlot,
-        lastExtendedSlotStartIndex: fields.lastExtendedSlotStartIndex,
-        addresses: fields.addresses,
-        usableAddresses: usable(fields.addresses, active, fields.lastExtendedSlot, fields.lastExtendedSlotStartIndex, slot)
+        address: entry.address, slot: big(entry.slot), active: entry.active,
+        deactivationSlot: big(entry.deactivationSlot),
+        lastExtendedSlot: big(entry.lastExtendedSlot),
+        lastExtendedSlotStartIndex: entry.startIndex,
+        addresses: entry.addresses,
+        usableAddresses: entry.usable
     };
-    if (fields.authority !== undefined) out.authority = fields.authority;
+    if (entry.authority !== undefined) out.authority = entry.authority;
     return Object.freeze(out);
 }
 
@@ -183,36 +196,15 @@ function wanted(source) {
             return lookup.lookupTableAddress;
         });
     }
-    const seen = new Set();
-    for (const address of list) {
+    for (let i = 0; i < list.length; i++) {
+        const address = list[i];
         if (typeof address !== "string" || address.length < 32 || address.length > 44) throw new TypeError("Expected a lookup table address");
-        seen.add(address);
     }
-    return { addresses: Array.from(seen), lookups };
-}
-
-function parsedFields(address, info) {
-    if (!isObject(info) || !Array.isArray(info.addresses) || info.addresses.length > MAX_ADDRESSES) {
-        fail("malformed", "Lookup table " + address + " was answered without a list of up to " + MAX_ADDRESSES + " addresses", { address });
-    }
-    const start = typeof info.lastExtendedSlotStartIndex === "bigint" ? Number(info.lastExtendedSlotStartIndex) : info.lastExtendedSlotStartIndex;
-    if (!Number.isInteger(start) || start < 0 || start > 255) fail("malformed", "Lookup table " + address + " has a start index that is not a byte", { address });
-    if (info.authority != null && (typeof info.authority !== "string" || info.authority.length < 32 || info.authority.length > 44)) {
-        fail("malformed", "Lookup table " + address + " has an authority that is not an address", { address });
-    }
-    return {
-        deactivationSlot: slotOf(info.deactivationSlot, "deactivation slot", address),
-        lastExtendedSlot: slotOf(info.lastExtendedSlot, "last extended slot", address),
-        lastExtendedSlotStartIndex: start,
-        authority: info.authority == null ? undefined : info.authority,
-        // The node's list as it is, like Kit's: copying 256 addresses for every table costs
-        // more than the rest of the read, and compiling with them decodes each one.
-        addresses: info.addresses
-    };
+    return { addresses: list, lookups };
 }
 
 function read(address, account, slot) {
-    if (account === null || account === undefined) fail("not-found", "Lookup table " + address + " does not exist at slot " + slot, { address, slot });
+    if (account === null || account === undefined) fail("not-found", "Lookup table " + address + " does not exist at slot " + slot, { address, slot: big(slot) });
     if (!isObject(account)) fail("malformed", "Lookup table " + address + " was not answered as an account", { address });
     if (account.owner !== PROGRAM) fail("not-a-lookup-table", "Account " + address + " belongs to " + account.owner + ", not to the lookup table program", { address });
     const data = account.data;
@@ -226,11 +218,49 @@ function read(address, account, slot) {
             if (error instanceof ArtemisLookupTableError) fail(error.reason, "Lookup table " + address + ": " + error.message, { address });
             fail("malformed", "Lookup table " + address + " is not base64: " + (error?.message ?? error), { address });
         }
-        return table(address, slot, fields);
+        return held(address, slot, fields.deactivationSlot, fields.lastExtendedSlot, fields.lastExtendedSlotStartIndex, fields.authority, fields.addresses);
     }
     if (!isObject(data) || !isObject(data.parsed)) fail("malformed", "Lookup table " + address + " was answered without its contents", { address });
     if (data.parsed.type !== "lookupTable") fail("not-a-lookup-table", "Account " + address + " is " + String(data.parsed.type) + ", not a lookup table", { address });
-    return table(address, slot, parsedFields(address, data.parsed.info));
+    const info = data.parsed.info;
+    if (!isObject(info) || !Array.isArray(info.addresses) || info.addresses.length > MAX_ADDRESSES) {
+        fail("malformed", "Lookup table " + address + " was answered without a list of up to " + MAX_ADDRESSES + " addresses", { address });
+    }
+    const start = typeof info.lastExtendedSlotStartIndex === "bigint" ? Number(info.lastExtendedSlotStartIndex) : info.lastExtendedSlotStartIndex;
+    if (!Number.isInteger(start) || start < 0 || start > 255) fail("malformed", "Lookup table " + address + " has a start index that is not a byte", { address });
+    const authority = info.authority == null ? undefined : info.authority;
+    if (authority !== undefined && (typeof authority !== "string" || authority.length < 32 || authority.length > 44)) {
+        fail("malformed", "Lookup table " + address + " has an authority that is not an address", { address });
+    }
+    // The list is the node's own, like Kit's: copying 256 addresses for every table costs
+    // more than the rest of the read, and compiling with them decodes each one.
+    return held(address, slot,
+        // What a node writes for a table that is not being deactivated.
+        info.deactivationSlot === NEVER_TEXT ? NEVER : slotOf(info.deactivationSlot, "deactivation slot", address),
+        slotOf(info.lastExtendedSlot, "last extended slot", address), start, authority, info.addresses);
+}
+
+// What a fetch returns. The two maps are there at once; each table's state is
+// converted and frozen when `tables` is first read. The getter is on the
+// prototype, since defining one on every result costs more than the fetch's
+// own work, so `tables` is not among the result's own keys. What is not yet
+// converted is held under a symbol, in an object the frozen result can fill.
+const UNREAD = Symbol("artemis.lookupTables");
+class FetchedLookupTables {
+    constructor(slot, all, loadable, entries) {
+        this.slot = slot;
+        this.addressesByLookupTableAddress = all;
+        this.usableAddressesByLookupTableAddress = loadable;
+        this[UNREAD] = { entries, tables: undefined };
+    }
+    get tables() {
+        const state = this[UNREAD];
+        if (state.tables === undefined) {
+            state.tables = Object.freeze(state.entries.map(record));
+            state.entries = undefined;
+        }
+        return state.tables;
+    }
 }
 
 /**
@@ -244,36 +274,49 @@ async function fetchArtemisLookupTables(rpc, source, config) {
     const { abortSignal, ...rest } = config ?? {};
     const { addresses, lookups } = wanted(source);
     if (abortSignal?.aborted) throw abortReason(abortSignal);
-    const tables = new Array(addresses.length);
+    const count = addresses.length, answered = new Array(count);
     let lowest;
-    const ask = async (start, floor) => {
-        const chunk = addresses.slice(start, start + MAX_PER_REQUEST);
-        const settings = { ...rest, encoding: "jsonParsed" };
-        if (floor !== undefined) settings.minContextSlot = floor;
-        const response = await send(rpc.getMultipleAccounts(chunk, settings), abortSignal);
+    const take = (start, chunk, response) => {
         if (!isObject(response) || !Array.isArray(response.value) || response.value.length !== chunk.length) throw new Error("The node answered a different number of accounts than were asked for");
-        const slot = slotOf(response.context?.slot, "context slot", chunk[0]);
-        for (let i = 0; i < chunk.length; i++) tables[start + i] = read(chunk[i], response.value[i], slot);
+        const slot = slotOf(response.context?.slot, "context slot", chunk[0]), value = response.value;
+        for (let i = 0; i < chunk.length; i++) answered[start + i] = read(chunk[i], value[i], slot);
         if (lowest === undefined || slot < lowest) lowest = slot;
         return slot;
     };
-    if (addresses.length > 0) {
+    if (count > 0) {
         // A node answers at most 100 accounts at once. The first answer fixes a
         // slot that the others must have reached, so no table is older than it.
-        const first = await ask(0, rest.minContextSlot);
-        const floor = rest.minContextSlot !== undefined && BigInt(rest.minContextSlot) > first ? rest.minContextSlot : first;
-        const more = [];
-        for (let start = MAX_PER_REQUEST; start < addresses.length; start += MAX_PER_REQUEST) more.push(ask(start, floor));
-        await Promise.all(more);
+        const head = count > MAX_PER_REQUEST ? addresses.slice(0, MAX_PER_REQUEST) : addresses;
+        const first = take(0, head, await send(rpc.getMultipleAccounts(head, { ...rest, encoding: "jsonParsed" }), abortSignal));
+        if (count > MAX_PER_REQUEST) {
+            const floor = rest.minContextSlot !== undefined && rest.minContextSlot > first ? rest.minContextSlot : big(first);
+            const more = [];
+            for (let start = MAX_PER_REQUEST; start < count; start += MAX_PER_REQUEST) {
+                const chunk = addresses.slice(start, start + MAX_PER_REQUEST);
+                more.push(send(rpc.getMultipleAccounts(chunk, { ...rest, encoding: "jsonParsed", minContextSlot: floor }), abortSignal).then(response => take(start, chunk, response)));
+            }
+            await Promise.all(more);
+        }
     }
-    const all = {}, loadable = {};
-    for (const entry of tables) {
-        all[entry.address] = entry.addresses;
-        if (entry.active) loadable[entry.address] = entry.usableAddresses;
+    // One walk builds Kit's map, and the usable one only from the first table that is
+    // not wholly loadable: until then the two are the same map. A table asked for
+    // twice was answered twice and is kept once.
+    const all = {}, entries = [];
+    let loadable = null;
+    for (let i = 0; i < count; i++) {
+        const entry = answered[i], address = entry.address;
+        if (all[address] !== undefined) continue;
+        all[address] = entry.addresses;
+        if (loadable === null && entry.usable !== entry.addresses) {
+            loadable = {};
+            for (let j = 0; j < entries.length; j++) loadable[entries[j].address] = entries[j].addresses;
+        }
+        if (loadable !== null && entry.active) loadable[address] = entry.usable;
+        entries.push(entry);
     }
     if (lookups) {
         const byAddress = new Map();
-        for (const entry of tables) byAddress.set(entry.address, entry);
+        for (const entry of entries) byAddress.set(entry.address, entry);
         for (const lookup of lookups) {
             const entry = byAddress.get(lookup.lookupTableAddress), length = entry.addresses.length;
             for (const list of [lookup.writableIndexes, lookup.readonlyIndexes]) {
@@ -282,18 +325,14 @@ async function fetchArtemisLookupTables(rpc, source, config) {
                     const index = typeof value === "bigint" ? Number(value) : value;
                     if (!Number.isInteger(index) || index < 0 || index >= length) {
                         fail("index-out-of-range", "Lookup table " + entry.address + " has " + length + " addresses at slot " + entry.slot + " and index " + String(value) + " was asked for",
-                            { address: entry.address, index: value, length, slot: entry.slot });
+                            { address: entry.address, index: value, length, slot: big(entry.slot) });
                     }
                 }
             }
         }
     }
-    return Object.freeze({
-        slot: lowest,
-        tables: Object.freeze(tables),
-        addressesByLookupTableAddress: Object.freeze(all),
-        usableAddressesByLookupTableAddress: Object.freeze(loadable)
-    });
+    Object.freeze(all);
+    return Object.freeze(new FetchedLookupTables(lowest === undefined ? undefined : big(lowest), all, loadable === null ? all : Object.freeze(loadable), entries));
 }
 
 /**

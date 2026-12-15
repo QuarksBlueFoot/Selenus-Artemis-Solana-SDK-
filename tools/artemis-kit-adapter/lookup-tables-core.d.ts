@@ -43,11 +43,18 @@ export interface ArtemisLookupTable<TAddress extends string = string> extends Ar
 export interface ArtemisLookupTables<TAddress extends string = string> {
     /** The lowest slot any table was answered at. Undefined when no table was asked for. */
     readonly slot: bigint | undefined;
-    /** Each table once, in the order first asked for. */
+    /**
+     * Each table once, in the order first asked for. The states are made when this is
+     * first read and are the same list after that. It is read through the result's
+     * prototype, so it is not among the result's own keys and a spread leaves it behind.
+     */
     readonly tables: readonly ArtemisLookupTable<TAddress>[];
     /** Kit's fetchAddressesForLookupTables result: everything each table holds. For reading and decompiling. */
     readonly addressesByLookupTableAddress: Readonly<Record<string, TAddress[]>>;
-    /** Active tables and the addresses loadable now. For compressing a message that will be sent. */
+    /**
+     * Active tables and the addresses loadable now. For compressing a message that will be sent.
+     * The same object as `addressesByLookupTableAddress` when every table is wholly loadable.
+     */
     readonly usableAddressesByLookupTableAddress: Readonly<Record<string, TAddress[]>>;
 }
 
@@ -68,9 +75,10 @@ export type ArtemisLookupTableReferences =
     };
 
 /**
- * Fetch lookup tables by address, or the ones a message references. More than
- * 100 are asked for in several requests, none answered at an older slot than
- * the first. A table that does not exist, an account that is not a lookup
+ * Fetch lookup tables by address, or the ones a message references. The node
+ * is asked for the addresses as they were named, and a table named twice is
+ * kept once. More than 100 are asked for in several requests, none answered at
+ * an older slot than the first. A table that does not exist, an account that is not a lookup
  * table and an index the table does not hold are refused by name.
  */
 export function fetchArtemisLookupTables<TAddress extends string = LookupTableAddressText>(

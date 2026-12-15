@@ -90,6 +90,8 @@ async function main() {
             assert.deepStrictEqual(theirs, { ...ours.addressesByLookupTableAddress });
             sides.push({ name: "kit", run: async () => Object.keys(await kit.fetchAddressesForLookupTables(addresses, rpc)).length });
         }
+        // Each table's state is made when `tables` is first read. This side reads it on every call.
+        sides.push({ name: "artemis, with every table's state", run: async () => (await fetchArtemisLookupTables(rpc, addresses)).tables.length });
         results.push(await measure("read " + tables + " fetched tables of " + count + " addresses from a parsed answer", sides));
     }
     console.log(JSON.stringify({ node: process.version, device: globalThis.__device, rounds, unit: "microseconds per call",

@@ -562,7 +562,7 @@ const decompiled = await decompileArtemisKitTransactionMessageFetchingLookupTabl
 - `fetchArtemisLookupTables(rpc, source, config?)` takes a list of table addresses, compiled message bytes, a transaction with `messageBytes`, or a compiled message object such as Kit's. `config` is `commitment`, `minContextSlot` and `abortSignal`. The result holds `slot`, `tables`, `addressesByLookupTableAddress` and `usableAddressesByLookupTableAddress`.
 - `addressesByLookupTableAddress` is what Kit's `fetchAddressesForLookupTables` returns: everything each table holds. It is the map for reading and decompiling, where every index a landed message uses must resolve.
 - `usableAddressesByLookupTableAddress` is the map for building. The runtime loads an address only in a slot after the one that appended it, so the addresses appended in the slot of the answer are left out; a table whose deactivation has begun is left out whole, since it stops resolving once its cooldown ends. Compressing against the whole map right after extending a table gives a transaction the node refuses for an invalid lookup index.
-- Each entry of `tables` is `{ address, slot, active, deactivationSlot, lastExtendedSlot, lastExtendedSlotStartIndex, authority?, addresses, usableAddresses }`. `artemisLookupTableAddressesAt(table, slot)` answers the same question for another slot.
+- Each entry of `tables` is `{ address, slot, active, deactivationSlot, lastExtendedSlot, lastExtendedSlotStartIndex, authority?, addresses, usableAddresses }`. `artemisLookupTableAddressesAt(table, slot)` answers the same question for another slot. The entries are made when `tables` is first read and are the same list after that. `tables` is read through the result's prototype, so it is not among the result's own keys and a spread leaves it behind.
 - When the source references the tables, every index it asks for must be in its table. A message that references none is answered without a request.
 - More than 100 tables are asked for in parts. The first answer fixes a slot that the others must have reached, so no table is older than it, and each table is judged at the slot of its own answer.
 - `decodeArtemisLookupTable(bytes)` reads a table account's bytes, for an account that came from a subscription or a `base64` read. `decompileArtemisKitTransactionMessageFetchingLookupTables(messageBytes, rpc, config?)` is Kit's function of that name from message bytes; `config` also takes `lastValidBlockHeight`.
@@ -576,13 +576,14 @@ The request and the map equal Kit's for tables both fetch. These are the cases w
 - Kit returns only the contents. Artemis also returns each table's state and the addresses loadable now.
 - Kit returns an account of another program that the node parsed as a table without addresses. Artemis refuses it with `not-a-lookup-table`.
 - Kit refuses a table the node answered as bytes instead of parsing it. Artemis decodes the bytes.
-- Kit asks for a table named twice twice, and for more than 100 tables in one request, which a node refuses. Artemis asks once, in parts of 100.
+- Both ask for a table named twice as it was named. Artemis keeps it once in `tables`.
+- Kit asks for more than 100 tables in one request, which a node refuses. Artemis asks in parts of 100.
 - Kit's decompile fails on an index its table does not hold while decompiling. Artemis refuses it before, with the table and its length.
 - The lists of addresses are the node's own text in both: neither library decodes them when fetching, and compiling with them does.
 
 ### Evidence
 
-The [lookup table tests](lookup-tables.contract.cjs) write table accounts out byte by byte, read 300 generated tables from bytes and from a parsed answer and require the same table from both, compare the decoder with the lookup table program client, cut a message's bytes at every position, and check cancellation against a host that ignores its signal. Seeding 128 single faults into the source made the tests fail 128 times. The upstream comparison fetches 40 generated tables through both libraries and requires the same request and the same map, gives Kit's compressor both maps for a table extended in the slot of the answer, and decompiles messages Kit compressed. In the nightly run it also fetches recent devnet tables through both libraries: on December 15, 2026 four tables holding 161 addresses were equal to Kit's and to a local decode of their bytes. Separate reads that day resolved three version 0 devnet transactions from a fetched table of 256 addresses to the accounts the node had recorded. The tests pass on Node 22 and 26 and on Hermes on a Seeker. No table was created, extended or deactivated on a cluster for these tests, so the rule for addresses appended in the current slot is taken from the runtime's source and checked only against generated tables.
+The [lookup table tests](lookup-tables.contract.cjs) write table accounts out byte by byte, read 300 generated tables from bytes and from a parsed answer and require the same table from both, compare the decoder with the lookup table program client, cut a message's bytes at every position, and check cancellation against a host that ignores its signal. Seeding 152 single faults into the source made the tests fail 152 times. The upstream comparison fetches 40 generated tables through both libraries and requires the same request and the same map, gives Kit's compressor both maps for a table extended in the slot of the answer, and decompiles messages Kit compressed. In the nightly run it also fetches recent devnet tables through both libraries: on December 15, 2026 four tables holding 161 addresses were equal to Kit's and to a local decode of their bytes. Separate reads that day resolved three version 0 devnet transactions from a fetched table of 256 addresses to the accounts the node had recorded. The tests pass on Node 22 and 26 and on Hermes on a Seeker. No table was created, extended or deactivated on a cluster for these tests, so the rule for addresses appended in the current slot is taken from the runtime's source and checked only against generated tables.
 
 ### Lookup table benchmark against Kit
 
@@ -590,12 +591,14 @@ Each cell gives Artemis / Kit 8.6.0 in microseconds. `bench-lookup-tables.cjs` r
 
 | Work | Node 22.16.0 | Node 26.15.0 |
 | --- | ---: | ---: |
-| Decode a table of 30 addresses from its bytes, 1,016 bytes | 11.4 / 230 | 12.1 / 151 |
-| Decode a table of 256 addresses from its bytes, 8,248 bytes | 89.6 / 1,841 | 93.1 / 1,173 |
-| Read 3 fetched tables of 256 addresses from a parsed answer | 0.96 / 0.97 | 1.08 / 0.56 |
-| Read 30 fetched tables of 256 addresses from a parsed answer | 5.02 / 11.3 | 4.39 / 8.10 |
+| Decode a table of 30 addresses from its bytes, 1,016 bytes | 11.5 / 229 | 11.8 / 145 |
+| Decode a table of 256 addresses from its bytes, 8,248 bytes | 88.4 / 1,830 | 93.6 / 1,194 |
+| Read 3 fetched tables of 256 addresses from a parsed answer | 0.38 / 0.88 | 0.35 / 0.57 |
+| The same, reading every table's state | 0.51 / 0.88 | 0.41 / 0.57 |
+| Read 30 fetched tables of 256 addresses from a parsed answer | 1.55 / 11.4 | 1.61 / 8.10 |
+| The same, reading every table's state | 2.67 / 11.4 | 2.34 / 8.10 |
 
-Medians of nine samples on one Intel Core i9-13900K, a single run on each Node version. Decoding is faster because addresses are written as Base58 without a big integer. Reading a parsed answer is a few microseconds for either library: Kit is faster for three tables on Node 26, where it reads none of a table's state, and slower for thirty, where it copies its result once per table. Both are small beside the request itself. [Raw samples](bench-kit-results.json).
+Medians of nine samples on one Intel Core i9-13900K, a single run on each Node version. Decoding is faster because addresses are written as Base58 without a big integer. Reading a parsed answer is faster for three reasons. A slot the node states is kept as a number when a number holds it exactly, checked by reading it back as text, and becomes a bigint only where it is handed out. The map for building is the same object as Kit's map until a table is found that is not wholly loadable. Each table's state is made when `tables` is first read, which the rows marked so do on every call; Kit returns no state, and copies its result once per table. An earlier version read thirty tables in 4.39 µs and three in 1.08 µs on Node 26, slower than Kit for three. Either way the read is small beside the request itself. [Raw samples](bench-kit-results.json).
 
 ## Solana RPC API without Kit
 
@@ -1238,12 +1241,14 @@ Nine warmed samples a row with the order of the libraries alternating, both prod
 
 | Work on the Seeker | Artemis (µs) | Kit 8.6.0 (µs) | Kit / Artemis |
 | --- | ---: | ---: | ---: |
-| Decode a table of 30 addresses from its bytes | 439.9 | 9,135.7 | 20.8 |
-| Decode a table of 256 addresses from its bytes | 3,626.2 | 77,217.2 | 21.3 |
-| Read 3 fetched tables of 256 addresses from a parsed answer | 28.8 | 17.2 | 0.60 |
-| Read 30 fetched tables of 256 addresses from a parsed answer | 114.8 | 78.6 | 0.68 |
+| Decode a table of 30 addresses from its bytes | 439.6 | 9,163.3 | 20.8 |
+| Decode a table of 256 addresses from its bytes | 3,610.7 | 77,469.5 | 21.5 |
+| Read 3 fetched tables of 256 addresses from a parsed answer | 15.8 | 17.1 | 1.08 |
+| The same, reading every table's state | 17.2 | 17.1 | 1.00 |
+| Read 30 fetched tables of 256 addresses from a parsed answer | 57.5 | 77.0 | 1.34 |
+| The same, reading every table's state | 68.3 | 77.0 | 1.13 |
 
-Kit is faster on the last two rows: it returns the node's lists and reads nothing else, and Artemis also reads each table's state and works out what is loadable. The difference is 12 to 36 microseconds for a call that waits on a network request.
+An earlier version took 28.8 and 114.8 microseconds for three and thirty tables and was slower than Kit, which returns the node's lists and reads nothing else. Timing single operations on this phone showed where the time went: testing a slot's text with a regular expression took about 0.8 µs and making a bigint from it 0.4 µs, against 0.2 µs to read it as a number, and a set of thirty addresses took 8.7 µs. A slot is now read as a number and checked by reading it back, no set is made, and a table's state is made when it is asked for. Reading three tables with every table's state is level with Kit, which returns no state. These are differences of microseconds in a call that waits on a network request.
 
 ### Limits of these numbers
 
