@@ -3161,9 +3161,9 @@ test('off-chain messages are the bytes Kit writes, and each side signs for and v
     const char = String.fromCharCode, plain = value => JSON.parse(JSON.stringify(value));
     const kitMessages = kitNs.getOffchainMessageCodec(), kitEnvelopes = kitNs.getOffchainMessageEnvelopeCodec();
     let state = 77;
-    const next = n => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) % n;
+    const next = n => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) >>> 12) % n;
     const glyphs = ['a', 'Z', ' ', '~', char(0xe9), char(0x20ac), char(0xd83d, 0xde00), char(10)];
-    let bothRead = 0, bothRefuse = 0, stricter = 0;
+    let bothRead = 0, bothRefuse = 0, stricter = 0, kept = 0;
     for (let round = 0; round < 3000; round++) {
         const requiredSignatories = Array.from({ length: 1 + next(4) }, (_, i) => ({ address: encodeArtemisAddress(Uint8Array.from({ length: 32 }, (_, at) => at === 0 ? i : next(256))) }));
         let body = '';
@@ -3182,12 +3182,24 @@ test('off-chain messages are the bytes Kit writes, and each side signs for and v
         let ours, theirs, refusal;
         try { ours = decodeArtemisOffchainMessage(input); } catch (error) { assert.ok(error instanceof ArtemisOffchainError, String(error)); refusal = error; }
         try { theirs = kitMessages.decode(input); } catch { /* Kit refuses */ }
-        if (ours) { assert.ok(theirs, 'Artemis read what Kit refuses'); assert.deepEqual(plain(ours), plain(theirs)); bothRead++; }
+        const text = ours && (ours.version === 0 ? ours.content.text : ours.content);
+        if (ours && (text.includes(char(0)) || text.startsWith(char(0xfeff)))) {
+            // Damage made a NUL or a leading byte order mark. Kit drops it from the text, then refuses a version 0 message for its length.
+            const dropped = text.replace(/^\ufeff/, '').split(char(0)).join('');
+            if (theirs) assert.deepEqual(plain(theirs), plain(ours.version === 0 ? { ...ours, content: { ...ours.content, text: dropped } } : { ...ours, content: dropped }));
+            kept++;
+        }
+        else if (ours) { assert.ok(theirs, 'Artemis read what Kit refuses'); assert.deepEqual(plain(ours), plain(theirs)); bothRead++; }
         else if (!theirs) bothRefuse++;
         // Kit reads ill-formed text as U+FFFD, and takes a version 0 signatory named twice.
-        else { assert.ok(['malformed', 'invalid-signatories'].includes(refusal.reason), refusal.reason); stricter++; }
+        else {
+            const kitText = theirs.version === 0 ? theirs.content.text : theirs.content, named = theirs.requiredSignatories.map(s => s.address);
+            if (refusal.reason === 'invalid-signatories') assert.ok(new Set(named).size < named.length, 'refused signatories Kit read as distinct');
+            else { assert.equal(refusal.reason, 'malformed'); assert.ok(kitText.includes(char(0xfffd)), 'refused text Kit read without a replacement character: ' + refusal.message); }
+            stricter++;
+        }
     }
-    assert.ok(bothRead > 1500 && bothRefuse > 300 && stricter < 30, [bothRead, bothRefuse, stricter].join(' '));
+    assert.ok(bothRead > 1000 && bothRefuse > 300 && stricter > 100 && stricter < 600 && kept > 0 && kept < 30, [bothRead, bothRefuse, stricter, kept].join(' '));
 
     const seeds = [7, 9].map(n => new Uint8Array(32).fill(n));
     const [a, b] = seeds.map(seed => createArtemisKeyPair(seed));
@@ -3255,4 +3267,165 @@ test('off-chain messages are the bytes Kit writes, and each side signs for and v
     assert.equal(kitMessages.encode(long).length, 50 + 65536);
     assert.equal(reason(() => encodeArtemisOffchainMessage(long)), 'too-long');
     assert.deepEqual(encodeArtemisOffchainMessage({ ...long, content: 'a'.repeat(65535) }), new Uint8Array(kitMessages.encode({ ...long, content: 'a'.repeat(65535) })));
+});
+
+import { readArtemisTransaction, walkArtemisInstructions, nestArtemisInstructions, parseArtemisInstructions, ArtemisIntrospectionError } from '@selenus/artemis-kit-adapter/introspection';
+
+test('a landed transaction is walked into the instructions Kit walks it into, from every encoding', () => {
+    const plain = value => JSON.parse(JSON.stringify(value, (_, v) => typeof v === 'bigint' ? 'n' + v : v instanceof Uint8Array ? 'b' + Array.from(v).join(',') : v));
+    const b58 = kitNs.getBase58Decoder(), b64 = kitNs.getBase64Decoder();
+    let state = 4242;
+    const next = n => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) >>> 12) % n;
+    const key = () => encodeArtemisAddress(Uint8Array.from({ length: 32 }, () => next(256)));
+    const tally = { legacy: 0, 0: 0, 1: 0, json: 0, tables: 0, inner: 0 };
+    let sample;
+    for (let round = 0; round < 600; round++) {
+        const version = ['legacy', 0, 1][next(3)];
+        const payer = key(), pool = Array.from({ length: 2 + next(10) }, key), programs = Array.from({ length: 1 + next(3) }, key);
+        const instructions = Array.from({ length: next(6) }, () => {
+            const accounts = Array.from({ length: next(5) }, () => ({ address: pool[next(pool.length)], role: next(4) }));
+            const data = Uint8Array.from({ length: next(40) }, () => next(256));
+            return { programAddress: programs[next(programs.length)], ...(accounts.length ? { accounts } : null), ...(data.length ? { data } : null) };
+        });
+        let message = kitNs.pipe(kitNs.createTransactionMessage({ version }),
+            m => kitNs.setTransactionMessageFeePayer(payer, m),
+            m => kitNs.setTransactionMessageLifetimeUsingBlockhash({ blockhash: key(), lastValidBlockHeight: 9n }, m),
+            m => kitNs.appendTransactionMessageInstructions(instructions, m));
+        const tables = {};
+        if (version === 0 && next(3)) {
+            for (let t = 1 + next(2); t > 0; t--) tables[key()] = [key(), ...pool.filter(() => next(2)), key()];
+            message = kitNs.compressTransactionMessageUsingAddressLookupTables(message, tables);
+        }
+        const transaction = kitNs.compileTransaction(message);
+        const wire = new Uint8Array(kitNs.getTransactionEncoder().encode(transaction));
+        const compiledMessage = kitNs.getCompiledTransactionMessageDecoder().decode(transaction.messageBytes);
+        const loadedAddresses = { writable: [], readonly: [] };
+        for (const lookup of compiledMessage.addressTableLookups ?? []) {
+            for (const i of lookup.writableIndexes) loadedAddresses.writable.push(tables[lookup.lookupTableAddress][i]);
+            for (const i of lookup.readonlyIndexes) loadedAddresses.readonly.push(tables[lookup.lookupTableAddress][i]);
+        }
+        const loadedCount = loadedAddresses.writable.length + loadedAddresses.readonly.length, total = compiledMessage.staticAccounts.length + loadedCount;
+        const outerCount = version === 1 ? compiledMessage.numInstructions : compiledMessage.instructions.length;
+        const heights = next(2) === 0, innerInstructions = [];
+        for (let index = 0; index < outerCount; index++) {
+            if (next(2)) continue;
+            let height = 1;
+            innerInstructions.push({ index, instructions: Array.from({ length: 1 + next(5) }, () => {
+                height = 2 + next(Math.min(height, 4));
+                return { programIdIndex: next(total), accounts: Array.from({ length: next(4) }, () => next(total)),
+                    data: b58.decode(Uint8Array.from({ length: next(12) }, () => next(256))), ...(heights ? { stackHeight: height } : null) };
+            }) });
+        }
+        const meta = { err: null, innerInstructions, ...(version === 'legacy' && next(2) ? null : { loadedAddresses }) };
+        const responses = [{ meta, version, transaction: [b64.decode(wire), 'base64'] }, { meta, version, transaction: [b58.decode(wire), 'base58'] }];
+        if (version !== 1) {
+            responses.push({ meta, version, transaction: { signatures: Object.keys(transaction.signatures).map(() => '1'.repeat(64)), message: {
+                accountKeys: compiledMessage.staticAccounts, recentBlockhash: compiledMessage.lifetimeToken,
+                header: { numRequiredSignatures: compiledMessage.header.numSignerAccounts, numReadonlySignedAccounts: compiledMessage.header.numReadonlySignerAccounts,
+                    numReadonlyUnsignedAccounts: compiledMessage.header.numReadonlyNonSignerAccounts },
+                instructions: compiledMessage.instructions.map(ix => ({ programIdIndex: ix.programAddressIndex, accounts: [...(ix.accountIndices ?? [])], data: b58.decode(ix.data ?? new Uint8Array()), stackHeight: 1 })),
+                ...(version === 0 ? { addressTableLookups: (compiledMessage.addressTableLookups ?? []).map(l => ({ accountKey: l.lookupTableAddress, writableIndexes: l.writableIndexes, readonlyIndexes: l.readonlyIndexes })) } : null)
+            } } });
+            tally.json++;
+        }
+        for (const response of responses) {
+            const decoded = kitNs.decodeTransactionFromRpcResponse(response);
+            const theirs = kitNs.walkInstructions({ compiledMessage: decoded.compiledMessage, loadedAddresses: decoded.loadedAddresses, meta });
+            const reading = readArtemisTransaction(response);
+            assert.deepEqual(plain(reading.instructions), plain(theirs));
+            assert.deepEqual(plain(reading.accounts), plain(kitNs.getAccountMetasFromCompiledTransactionMessage(decoded.compiledMessage, decoded.loadedAddresses)));
+            assert.deepEqual(plain(reading.instructions.filter(each => each.trace.kind === 'outer').map(({ trace, ...rest }) => rest)),
+                plain(kitNs.getInstructionsFromCompiledTransactionMessage(decoded.compiledMessage, decoded.loadedAddresses)));
+            assert.deepEqual(plain(reading.instructions.filter(each => each.trace.kind === 'inner').sort((a, b) => a.trace.outerIndex - b.trace.outerIndex)),
+                plain(kitNs.getInnerInstructionsFromMeta(meta, kitNs.getAccountMetasFromCompiledTransactionMessage(decoded.compiledMessage, decoded.loadedAddresses))));
+            assert.deepEqual(plain(walkArtemisInstructions({ compiledMessage: decoded.compiledMessage, loadedAddresses: decoded.loadedAddresses, meta })), plain(theirs));
+            assert.equal(reading.feePayer, payer);
+            assert.equal(reading.lifetimeToken, compiledMessage.lifetimeToken);
+            // The tree holds Kit's own walked instructions, each once, in the order walked.
+            const flat = [];
+            (function visit(nodes) { for (const node of nodes) { flat.push(node.instruction); visit(node.calls); } })(nestArtemisInstructions(theirs));
+            assert.deepEqual(flat, theirs);
+            tally.inner += theirs.length - outerCount;
+            if (loadedCount && innerInstructions.length) sample = { response, compiledMessage: decoded.compiledMessage, meta, tables, loadedAddresses };
+        }
+        if (loadedCount) {
+            assert.deepEqual(plain(readArtemisTransaction(wire, { meta: { innerInstructions }, addressesByLookupTableAddress: tables }).instructions), plain(readArtemisTransaction(responses[0]).instructions));
+            tally.tables++;
+        }
+        tally[version]++;
+    }
+    assert.ok(tally.legacy > 150 && tally[0] > 150 && tally[1] > 150 && tally.tables > 30 && tally.inner > 1000, JSON.stringify(tally));
+
+    // Where the two differ. Kit takes a version 0 message without the accounts it loads and fails only if an instruction
+    // reaches one; with fewer than the message asks for it gives the wrong account an index. Artemis asks for exactly those accounts.
+    const reason = run => { try { run(); } catch (error) { return error instanceof ArtemisIntrospectionError ? error.reason : String(error); } return 'read'; };
+    const { response, compiledMessage, meta, tables, loadedAddresses } = sample;
+    assert.equal(reason(() => readArtemisTransaction({ ...response, meta: { ...meta, loadedAddresses: undefined } })), 'lookups-unresolved');
+    assert.equal(reason(() => walkArtemisInstructions({ compiledMessage, meta: { innerInstructions: [] } })), 'lookups-unresolved');
+    assert.equal(kitNs.getAccountMetasFromCompiledTransactionMessage(compiledMessage).length, compiledMessage.staticAccounts.length);
+    const short = { writable: loadedAddresses.writable.slice(1), readonly: [...loadedAddresses.readonly, loadedAddresses.readonly[0] ?? loadedAddresses.writable[0]] };
+    assert.equal(kitNs.getAccountMetasFromCompiledTransactionMessage(compiledMessage, short).length, compiledMessage.staticAccounts.length + short.writable.length + short.readonly.length);
+    assert.equal(reason(() => walkArtemisInstructions({ compiledMessage, loadedAddresses: short, meta: { innerInstructions: [] } })), 'lookups-unresolved');
+    assert.equal(walkArtemisInstructions({ compiledMessage, addressesByLookupTableAddress: tables, meta }).length, kitNs.walkInstructions({ compiledMessage, loadedAddresses, meta }).length);
+    // Inner instructions recorded for an instruction the message does not have: Kit appends them, Artemis refuses.
+    const stray = { loadedAddresses, innerInstructions: [{ index: 200, instructions: [{ programIdIndex: 0, accounts: [], data: '' }] }] };
+    assert.equal(kitNs.walkInstructions({ compiledMessage, loadedAddresses, meta: stray }).at(-1).trace.outerIndex, 200);
+    assert.equal(reason(() => walkArtemisInstructions({ compiledMessage, loadedAddresses, meta: stray })), 'index-out-of-range');
+    // A header that cannot describe the accounts: Kit computes roles from it, Artemis refuses.
+    const bent = { ...compiledMessage, header: { ...compiledMessage.header, numReadonlyNonSignerAccounts: compiledMessage.staticAccounts.length + 3 } };
+    assert.ok(kitNs.getAccountMetasFromCompiledTransactionMessage(bent, loadedAddresses).some(each => each.address === undefined));
+    assert.equal(reason(() => walkArtemisInstructions({ compiledMessage: bent, loadedAddresses })), 'malformed');
+    // Both refuse the jsonParsed encoding.
+    const parsed = { meta: null, transaction: { signatures: [], message: { accountKeys: [], instructions: [], recentBlockhash: compiledMessage.lifetimeToken } } };
+    assert.throws(() => kitNs.decodeTransactionFromRpcResponse(parsed));
+    assert.equal(reason(() => readArtemisTransaction(parsed)), 'json-parsed');
+
+    // A transfer compiled by Kit's generated client is named by the Artemis client, as an outer and as an invoked instruction.
+    const source = { address: key(), signTransactions: async () => [] }, destination = key();
+    const transfer = kitSystemClient.getTransferSolInstruction({ source, destination, amount: 77n });
+    const compiled = kitNs.compileTransaction(kitNs.pipe(kitNs.createTransactionMessage({ version: 0 }), m => kitNs.setTransactionMessageFeePayer(source.address, m),
+        m => kitNs.setTransactionMessageLifetimeUsingBlockhash({ blockhash: key(), lastValidBlockHeight: 9n }, m), m => kitNs.appendTransactionMessageInstructions([transfer], m)));
+    const reading = readArtemisTransaction({ transaction: [b64.decode(kitNs.getTransactionEncoder().encode(compiled)), 'base64'],
+        meta: { innerInstructions: [{ index: 0, instructions: [{ programIdIndex: 2, accounts: [0, 1], data: b58.decode(transfer.data), stackHeight: 2 }] }] } });
+    const named = parseArtemisInstructions(reading.instructions, [artemisSystemProgram()]);
+    assert.deepEqual(named.map(each => [each.instruction.trace.kind, each.program, each.parsed.name, each.parsed.data.amount, each.parsed.accounts.destination.address]),
+        [['outer', 'system', 'transferSol', 77n, destination], ['inner', 'system', 'transferSol', 77n, destination]]);
+    assert.deepEqual(kitSystemClient.parseTransferSolInstruction(reading.instructions[1]).data.amount, 77n);
+});
+
+test('devnet transactions that invoked other programs are read as Kit reads them', { skip: !live }, async t => {
+    const rpc = createArtemisRpc(process.env.ARTEMIS_DEVNET_RPC || 'https://api.devnet.solana.com');
+    const pause = () => new Promise(resolve => setTimeout(resolve, 1500));
+    // The public endpoint limits bursts: wait between requests and ask once more after a refusal.
+    const ask = async pending => { await pause(); try { return await pending().send(); } catch { await pause(); await pause(); return pending().send(); } };
+    const plain = value => JSON.parse(JSON.stringify(value, (_, v) => typeof v === 'bigint' ? 'n' + v : v instanceof Uint8Array ? 'b' + Array.from(v).join(',') : v));
+    const config = { maxSupportedTransactionVersion: 1, commitment: 'confirmed' };
+    const recent = await ask(() => rpc.getSignaturesForAddress('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL', { limit: 6 }));
+    const clients = [artemisSystemProgram(), artemisTokenProgram(), artemisAssociatedTokenProgram(), artemisComputeBudgetProgram()];
+    let read = 0, invoked = 0, named = 0;
+    const versions = new Set();
+    for (const { signature } of recent) {
+        if (read === 3) break;
+        const inBase64 = await ask(() => rpc.getTransaction(signature, { ...config, encoding: 'base64' }));
+        const inJson = await ask(() => rpc.getTransaction(signature, { ...config, encoding: 'json' }));
+        if (!inBase64 || !inJson) continue;
+        const reading = readArtemisTransaction(inBase64);
+        assert.equal(reading.signatures[0], signature);
+        const decoded = kitNs.decodeTransactionFromRpcResponse(inBase64);
+        assert.deepEqual(plain(reading.instructions), plain(kitNs.walkInstructions({ compiledMessage: decoded.compiledMessage, loadedAddresses: decoded.loadedAddresses, meta: inBase64.meta })));
+        // The node's own json of the same transaction gives the same reading.
+        const fromJson = readArtemisTransaction(inJson);
+        assert.deepEqual(fromJson.instructions, reading.instructions);
+        assert.deepEqual(fromJson.accounts, reading.accounts);
+        assert.deepEqual(fromJson.signatures, reading.signatures);
+        // A current node records a stack height for every invoked instruction, and they form a tree.
+        const tree = nestArtemisInstructions(reading.instructions);
+        assert.equal(tree.length, reading.instructions.filter(each => each.trace.kind === 'outer').length);
+        for (const each of reading.instructions) if (each.trace.kind === 'inner') { invoked++; assert.ok(each.trace.stackHeight >= 2); }
+        named += parseArtemisInstructions(reading.instructions, clients).filter(each => each.parsed).length;
+        versions.add(reading.version);
+        read++;
+    }
+    assert.ok(read > 0, 'no recent transaction could be fetched');
+    t.diagnostic('read ' + read + ' devnet transactions (versions ' + [...versions].join(', ') + ') with ' + invoked + ' invoked instructions; ' + named + ' instructions named by the bundled clients');
 });

@@ -27,6 +27,7 @@ const coreModules = [
     ["plans", "plans-core", "module.exports = { artemisInstructionPlan, artemisSequentialPlan, artemisParallelPlan, artemisAtomicPlan, artemisInstructionsPackerPlan, artemisLinearPackerPlan, artemisReallocPackerPlan, createArtemisTransactionPlanner, planArtemisTransactions, createArtemisTransactionPlanExecutor, flattenArtemisPlan, summarizeArtemisPlanResult, remainingArtemisTransactionPlan, ArtemisPlanError };"],
     ["resources", "resources-core", "module.exports = { createArtemisResourceEstimator, reserveArtemisResourceLimits, ArtemisResourceError };"],
     ["offchain", "offchain-core", "module.exports = { ARTEMIS_OFFCHAIN_FORMATS, artemisOffchainMessage, artemisOffchainMessagesEqual, encodeArtemisOffchainMessage, decodeArtemisOffchainMessage, compileArtemisOffchainMessage, encodeArtemisOffchainEnvelope, decodeArtemisOffchainEnvelope, partiallySignArtemisOffchainEnvelope, signArtemisOffchainEnvelope, signArtemisOffchainMessage, verifyArtemisOffchainEnvelope, ArtemisOffchainError };"],
+    ["introspection", "introspection-core", "module.exports = { readArtemisTransaction, walkArtemisInstructions, nestArtemisInstructions, parseArtemisInstructions, ArtemisIntrospectionError };"],
     ["confirmation", "confirmation-core", "module.exports = { createArtemisConfirmationTracker, createArtemisTransactionMessageSender, ArtemisConfirmationError };"]
 ];
 const signerFooter = "module.exports = { createArtemisKitPartialSigner, createArtemisKitSendingSigner, ArtemisKitSubmissionError };";

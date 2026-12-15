@@ -584,3 +584,19 @@ artemisOffchainMessage("Sign in", {});
 void offchainOne.content.text;
 // @ts-expect-error an address alone cannot sign
 void signArtemisOffchainEnvelope([kitOffchainSigner.address], kitOffchainEnvelope);
+
+import { readArtemisTransaction, walkArtemisInstructions, nestArtemisInstructions } from "@selenus/artemis-kit-adapter/introspection";
+import { walkInstructions, decodeTransactionFromRpcResponse, type Instruction as KitWalkedInstruction, type AccountMeta as KitWalkedAccount, type CompiledTransactionMessage as KitCompiledForWalk } from "@solana/kit";
+declare const kitCompiledForWalk: KitCompiledForWalk;
+declare const kitRpcTransaction: Parameters<typeof decodeTransactionFromRpcResponse>[0];
+// Kit's compiled message goes in, and what comes out is usable as Kit's instructions.
+const walkedHere = walkArtemisInstructions({ compiledMessage: kitCompiledForWalk, loadedAddresses: { writable: [], readonly: [] }, meta: { innerInstructions: [] } });
+const walkedAsKit: readonly KitWalkedInstruction<string, readonly KitWalkedAccount[]>[] = walkedHere;
+const readFromKitResponse = readArtemisTransaction(kitRpcTransaction);
+const readBytes: ReturnType<typeof readArtemisTransaction> = readArtemisTransaction(kitTransaction.messageBytes);
+// Kit's own walked instructions nest as they are, and stay Kit's type.
+const kitWalked = walkInstructions({ compiledMessage: kitCompiledForWalk });
+const kitNested: (typeof kitWalked)[number] | undefined = nestArtemisInstructions(kitWalked)[0]?.calls[0]?.instruction;
+void [walkedAsKit, readFromKitResponse, readBytes, kitNested];
+// @ts-expect-error a compiled message is required
+walkArtemisInstructions({ loadedAddresses: { writable: [], readonly: [] } });

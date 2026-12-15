@@ -360,7 +360,7 @@ test("verification reports who has not signed and whose signature is wrong, from
 
 test("generated messages round-trip, and no damaged byte string is read as a message it is not", () => {
     let state = 0x0ffc4a1;
-    const next = n => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) % n;
+    const next = n => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) >>> 12) % n;
     const glyphs = ["a", "Z", " ", "~", char(0xe9), char(0x20ac), char(0xd83d, 0xde00), char(10), char(0)];
     let read = 0, refused = 0;
     for (let round = 0; round < 1500; round++) {

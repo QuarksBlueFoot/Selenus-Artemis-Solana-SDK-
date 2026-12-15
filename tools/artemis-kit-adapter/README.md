@@ -478,7 +478,66 @@ The bytes are Kit's wherever both accept the input. These are the inputs where t
 
 ### Evidence
 
-The [off-chain message tests](offchain.contract.cjs) write both layouts out by hand and compare, cut and change the bytes at every position of the preamble, and check the size limits at their boundaries. Seeding 72 single faults into the source made the tests fail 72 times. The upstream comparison encodes 3,000 generated messages with both libraries, damages each once and requires that whatever Artemis reads, Kit reads the same; it signs and verifies envelopes in both directions, with Kit's signers inside Artemis and Artemis's signers inside Kit. The tests pass on Node 22 and 26 and with `TextDecoder` and `crypto` removed. They have not yet been run on a phone, and no wallet has signed one of these messages in these tests: the message signers are in-process.
+The [off-chain message tests](offchain.contract.cjs) write both layouts out by hand and compare, cut and change the bytes at every position of the preamble, and check the size limits at their boundaries. Seeding 72 single faults into the source made the tests fail 72 times. The upstream comparison encodes 3,000 generated messages with both libraries, damages each once and requires that whatever Artemis reads, Kit reads the same, apart from a NUL or byte order mark that the damage made and Kit drops; it signs and verifies envelopes in both directions, with Kit's signers inside Artemis and Artemis's signers inside Kit. The tests pass on Node 22 and 26, with `TextDecoder` and `crypto` removed, and on Hermes on a Seeker. No wallet has signed one of these messages in these tests: the message signers are in-process.
+
+## Reading landed transactions
+
+The `/introspection` entry point turns what `getTransaction` returns into the instructions the transaction ran: the ones in its message and the ones programs invoked along the way. It reads the `base64`, `base58` and `json` encodings and plain wire bytes, for legacy, version 0 and version 1 transactions, and gives Kit's instruction and trace shapes in Kit's order. It is also available from `@selenus/artemis-kit-adapter/introspection`.
+
+```ts
+import { readArtemisTransaction, nestArtemisInstructions, parseArtemisInstructions } from '@selenus/artemis-core/introspection';
+import { artemisSystemProgram, artemisTokenProgram } from '@selenus/artemis-core/solana-programs';
+
+const response = await rpc.getTransaction(signature, { encoding: 'base64', maxSupportedTransactionVersion: 1 }).send();
+const reading = readArtemisTransaction(response);
+
+reading.accounts;       // every account by index, with its role: static, then loaded writable, then loaded readonly
+reading.instructions;   // outer instructions in order, each followed by the instructions it invoked
+
+// Who called whom, from the stack heights the node recorded.
+for (const call of nestArtemisInstructions(reading.instructions)) show(call.instruction, call.calls);
+
+// What each instruction was, invoked ones included.
+for (const { instruction, program, parsed } of parseArtemisInstructions(reading.instructions, [artemisSystemProgram(), artemisTokenProgram()])) {
+    if (parsed?.name === 'transferSol') credit(parsed.accounts.destination.address, parsed.data.amount, instruction.trace);
+}
+```
+
+- `readArtemisTransaction(source, options?)` takes the response, or a `Uint8Array` of wire bytes with `meta`, `loadedAddresses` or `addressesByLookupTableAddress` beside it. The reading holds `version`, `feePayer`, `lifetimeToken`, `accounts`, `staticAccounts`, `addressTableLookups`, `instructions`, `signatures` when the source carries them and, for version 1, `config`. Everything returned is frozen and holds copies of the bytes.
+- Each instruction is Kit's `TracedInstruction`: `programAddress`, `accounts` and `data` when not empty, and a `trace` that is `{ kind: 'outer', index }` or `{ kind: 'inner', outerIndex, innerIndex, stackHeight? }`. `walkArtemisInstructions` takes the arguments of Kit's `walkInstructions`, Kit's compiled message included.
+- A version 0 message's loaded accounts must be exactly the ones its lookups ask for. They come from the response's `meta.loadedAddresses`, or from the contents of the tables when a node's answer is not at hand, such as for a transaction that has not been sent.
+- `nestArtemisInstructions` returns `{ instruction, depth, calls }` for each outer instruction. A node that recorded no stack heights gives a tree one level deep. Heights that cannot form a tree are refused.
+- `parseArtemisInstructions` takes any clients from [`/programs`, `/codama` or `/solana-programs`](#program-clients-without-generated-code). An instruction a client cannot read carries the `problem` and the rest are still named; one for a program without a client carries only the instruction.
+- Refusals are `ArtemisIntrospectionError` with a `reason`: `json-parsed`, `unrecognized`, `malformed`, `unsupported-version`, `lookups-unresolved` or `index-out-of-range`. The `jsonParsed` encoding is refused, as in Kit: its instructions are already interpreted by the node and carry no indexes.
+
+### Differences from Kit
+
+Instructions, traces, accounts and roles equal Kit's for every transaction both read. These are the cases where they part, each asserted in the [upstream comparison](upstream.contract.mjs):
+
+- Kit splits the work into decoding a response, building account metas and walking, with a compiled message object between them. Artemis reads the transaction once and returns no compiled message object; `walkArtemisInstructions` takes Kit's when an application already holds one.
+- Kit accepts a version 0 message without the accounts it loads, or with a different number of them, and gives later accounts the wrong index. Artemis refuses with `lookups-unresolved` and says how many the message asks for.
+- Kit appends inner instructions recorded for an instruction the message does not have. Artemis refuses them.
+- Kit computes roles from a header that cannot describe the accounts. Artemis refuses the header.
+- Wire bytes are checked as [the packet inspectors](#legacy-and-v0-packet-inspection) check them: every length, index and count, with nothing left over.
+
+### Evidence
+
+The [introspection tests](introspection.contract.cjs) write legacy and version 0 transactions out by hand, read each through every encoding, cut the bytes at every position, and compile 400 generated messages and read them back. Seeding 93 single faults into the source made the tests fail 93 times. The upstream comparison builds 600 transactions with Kit, legacy, version 0 with lookup tables and version 1, gives each generated inner instructions, and requires the same walked instructions and account metas from every encoding. In the nightly run it also reads recent devnet transactions through both libraries; on December 15, 2026 those were legacy and version 0 transactions with invoked instructions, and separate reads that day covered version 1 transactions and call trees four levels deep. The tests pass on Node 22 and 26 and on Hermes on a Seeker.
+
+### Introspection benchmark against Kit
+
+Each cell gives Artemis / Kit 8.6.0 in microseconds, from a response object to walked instructions. `bench-introspection.cjs` requires equal instructions from both sides before timing nine alternating rounds. The swap is six instructions over twenty-two accounts, three of them invoking four more each.
+
+| Work | Node 22.16.0 | Node 26.15.0 |
+| --- | ---: | ---: |
+| Legacy transfer from base64, 215 bytes | 6.03 / 78.3 | 4.11 / 47.9 |
+| Legacy transfer from json | 2.02 / 3.83 | 1.47 / 3.13 |
+| V0 swap with 12 invoked instructions from base64, 1,018 bytes | 23.4 / 424 | 21.8 / 280 |
+| The same swap from json | 12.3 / 76.1 | 12.9 / 56.0 |
+| V1 swap with 12 invoked instructions from base64, 1,026 bytes | 32.3 / 281 | 28.2 / 195 |
+| Call tree of the V0 swap, Artemis only | 1.72 | 1.15 |
+
+Medians of nine samples on one Intel Core i9-13900K, a single run on each Node version. Kit decodes the transaction, then the compiled message, then builds metas and walks; most of its time from base64 is in those decoders. From json neither side decodes a transaction, and the difference is smaller. [Raw samples](bench-kit-results.json).
 
 ## Solana RPC API without Kit
 
@@ -989,7 +1048,7 @@ Each file is prepared the way a React Native release build prepares it: one bund
 
 ### Tests
 
-22 test files run on the phone and all 142 tests in them pass, including the Kit transaction fixtures, the planner, the confirmation tracker, the subscription session, the program clients and `keys-engine`, whose digest over keys, signatures, curve answers, derived addresses and signed transfers equals the one computed on Node. The cancellation tests run there against the real `abort-controller` package, which is React Native's `AbortController`. Test files that need Node itself (its crypto as the reference, its `vm`, the packaging checks) stay on the desk.
+25 test files run on the phone and all 167 tests in them pass, including the Kit transaction fixtures, the planner, the confirmation tracker, the subscription session, the program clients and `keys-engine`, whose digest over keys, signatures, curve answers, derived addresses and signed transfers equals the one computed on Node. The cancellation tests run there against the real `abort-controller` package, which is React Native's `AbortController`. Test files that need Node itself (its crypto as the reference, its `vm`, the packaging checks) stay on the desk.
 
 The phone found three faults that no desktop run had, all fixed before these numbers were taken: `utf8` layout fields threw because Hermes has no `TextDecoder`; cancellation relied on `signal.reason` and `throwIfAborted`, which React Native's signal does not have; and the Fetch RPC host refused every response because React Native's `fetch` has no response stream. They are described under [strict UTF-8](#strict-utf-8) and [Fetch without response streams](#fetch-without-response-streams-react-native).
 
@@ -1101,6 +1160,19 @@ Both libraries received the same fixed response from an in-memory RPC. These med
 | Estimate and fill 12 transfers, V0 | 358.6 | 10,061.0 | 28.1 |
 | Estimate 12 transfers, V1 | 336.3 | 8,843.1 | 26.3 |
 | Estimate and fill 12 transfers, V1 | 340.7 | 8,855.0 | 26.0 |
+
+### Reading landed transactions on Hermes
+
+From a response object to walked instructions, both libraries producing the same instructions first. Nine warmed samples a row with the order of the libraries alternating, on December 15, 2026. [Raw samples](hermes/results/seeker-bench-introspection.json)
+
+| Work on the Seeker | Artemis (µs) | Kit 8.6.0 (µs) | Kit / Artemis |
+| --- | ---: | ---: | ---: |
+| Legacy transfer from base64 | 119.2 | 2,207.9 | 18.5 |
+| Legacy transfer from json | 65.9 | 83.3 | 1.3 |
+| V0 swap with 12 invoked instructions from base64 | 719.8 | 14,552.8 | 20.2 |
+| The same swap from json | 487.3 | 1,850.5 | 3.8 |
+| V1 swap with 12 invoked instructions from base64 | 788.4 | 8,368.7 | 10.6 |
+| Call tree of the V0 swap, Artemis only | 11.7 | | |
 
 ### Limits of these numbers
 

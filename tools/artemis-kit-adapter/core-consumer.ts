@@ -440,3 +440,36 @@ void verifyArtemisOffchainEnvelope(offchainEmpty).then;
 // @ts-expect-error a format is 0, 1 or 2
 const offchainBad: ArtemisOffchainMessageV0 = { ...offchainMessage, content: { format: 3, text: "x" } };
 void offchainBad;
+
+import { readArtemisTransaction, nestArtemisInstructions, parseArtemisInstructions, ArtemisIntrospectionError,
+    type ArtemisInstructionCall, type ArtemisTracedInstruction } from "@selenus/artemis-core/introspection";
+// A getTransaction response in base64 or json, or wire bytes with what the node reported beside them.
+const landed = readArtemisTransaction({ transaction: ["AQ==", "base64"], meta: { innerInstructions: [], loadedAddresses: { writable: [], readonly: [] } }, version: 0 });
+const landedFromBytes = readArtemisTransaction(new Uint8Array(200), { addressesByLookupTableAddress: { table: ["address"] } });
+const landedPayer: string = landed.feePayer;
+const landedRole: 0 | 1 | 2 | 3 = landed.accounts[0].role;
+const landedSignature: string | null | undefined = landed.signatures?.[0];
+const landedFee: bigint | undefined = landed.config?.priorityFeeLamports;
+const landedCalls: readonly ArtemisInstructionCall[] = nestArtemisInstructions(landed.instructions);
+const landedInner: ArtemisTracedInstruction | undefined = landedCalls[0]?.calls[0]?.instruction;
+for (const each of landed.instructions) {
+    if (each.trace.kind === "inner") { const outer: number = each.trace.outerIndex; const height: number | undefined = each.trace.stackHeight; void [outer, height]; }
+    else { const index: number = each.trace.index; void index; }
+}
+// Program clients name what was sent to them; the name narrows the arguments.
+for (const named of parseArtemisInstructions(landedFromBytes.instructions, [artemisSystemProgram(), artemisTokenProgram()])) {
+    if (named.parsed?.name === "transferSol") { const lamports: bigint = named.parsed.data.amount; void lamports; }
+    if (named.parsed?.name === "transferChecked") { const decimals: number = named.parsed.data.decimals; void decimals; }
+    const trace = named.instruction.trace.kind;
+    void [trace, named.program, named.problem];
+}
+try { readArtemisTransaction({ transaction: { message: {} } }); } catch (error) {
+    if (error instanceof ArtemisIntrospectionError && error.reason === "lookups-unresolved") { const table: string | undefined = error.lookupTableAddress; void table; }
+}
+void [landedPayer, landedRole, landedSignature, landedFee, landedInner];
+// @ts-expect-error a reading is not awaited
+void landed.then;
+// @ts-expect-error a trace has an index only when it is an outer instruction
+void landed.instructions[0].trace.index;
+// @ts-expect-error program clients are given as a list
+parseArtemisInstructions(landed.instructions, artemisSystemProgram());

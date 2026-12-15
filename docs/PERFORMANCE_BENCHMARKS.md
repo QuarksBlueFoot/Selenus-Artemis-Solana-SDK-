@@ -65,6 +65,7 @@ These are desktop Node results for the staged JavaScript packages. They do not f
 | Account read, no socket | 100 token accounts fetched and decoded; 100 balances, projected against whole accounts | 373 / 2,178 µs; 198 / 845 µs | Node 26.15.0 |
 | Program client | Build System `transferSol`; read a Token `transferChecked` back; identify and read 27 Token instructions; decode a token account | 1.51 / 2.67 µs; 0.55 / 1.80 µs; 14.0 / 268 µs; 1.10 / 14.1 µs | Node 26.15.0 |
 | Transaction planning | 200 token transfers in order; 1,000 in any order; 1,000 in any order in V1 messages; 100,000 bytes through a packer | 0.086 / 53.1 ms; 1.12 / 15,858 ms; 2.14 / 1,346 ms; 0.168 / 14.0 ms | Node 26.15.0 |
+| Reading a landed transaction | `getTransaction` response to walked instructions: legacy transfer from base64; V0 swap with 12 invoked instructions from base64; the same from json; V1 swap from base64 | 4.11 / 47.9 µs; 21.8 / 280 µs; 12.9 / 56.0 µs; 28.2 / 195 µs | Node 26.15.0 |
 | JSON parse | Four RPC responses, 124 to 46,415 bytes | 3.5 to 7.5 times faster | Node 22.16.0 and 26.15.0 |
 | JSON encode | Same responses | 1.06 to 2.2 times faster; the two narrowest margins are a tie | Node 22.16.0 and 26.15.0 |
 | Base58 | 32, 64, 1232 and 4096 bytes, both directions | 3.9 to 38 times faster | Node 22.16.0 and 26.15.0 |
@@ -82,7 +83,7 @@ Conditions and limits:
 - The RPC API rows time a call from the method to the caller's values over a host that answers prepared text. Kit's side is `createSolanaRpcFromTransport` over a transport using Kit's own bigint writer and parser. Request coalescing is off on the Artemis side, as it is absent on Kit's here. No network time is included, and on a real request it usually exceeds these figures. Node 22.16.0 figures and Kit's API on the Artemis transport are in the [adapter guide](../tools/artemis-kit-adapter/README.md#rpc-api-benchmark-against-kit).
 - The program client row compares clients compiled from data with the generated `@solana-program/token` 0.18.0 package on Kit 8.6.0, results asserted equal first. The identification figure is one pass over 27 instructions; the generated function compares the data with each discriminator in turn. Compiling the Token client from its definition, paid once, took 147 µs. Node 22.16.0 figures, Token-2022 and source sizes are in the [adapter guide](../tools/artemis-kit-adapter/README.md#program-client-benchmark-against-generated-clients).
 - The transaction planning row gives both planners the same instruction plan and message factory, and the two transaction plans are asserted deeply equal before timing. Kit compiles a message each time it asks whether an instruction fits, and offers an unordered instruction to every open transaction; Artemis keeps a running size. Medians of nine samples, with one plan per sample on Kit's slowest rows and other programs running on the machine. Node 22.16.0 figures are in the [adapter guide](../tools/artemis-kit-adapter/README.md#plan-benchmark-against-kit).
-- Raw samples and source hashes: [bench-kit-results.json](../tools/artemis-kit-adapter/bench-kit-results.json). Harnesses: `bench-transaction.cjs`, `bench-layout.cjs`, `bench-keys.cjs`, `bench-rpc-api.cjs`, `bench-programs.cjs`, `bench-plans.cjs`, `bench-rpc-json.cjs`, `bench-text.cjs` and `bench-realtime.cjs` under [tools/artemis-kit-adapter](../tools/artemis-kit-adapter/). Reproduce with `ARTEMIS_BENCHMARK=1 bash tools/artemis-kit-adapter/verify.sh`.
+- Raw samples and source hashes: [bench-kit-results.json](../tools/artemis-kit-adapter/bench-kit-results.json). Harnesses: `bench-transaction.cjs`, `bench-layout.cjs`, `bench-keys.cjs`, `bench-rpc-api.cjs`, `bench-programs.cjs`, `bench-plans.cjs`, `bench-introspection.cjs`, `bench-rpc-json.cjs`, `bench-text.cjs` and `bench-realtime.cjs` under [tools/artemis-kit-adapter](../tools/artemis-kit-adapter/). Reproduce with `ARTEMIS_BENCHMARK=1 bash tools/artemis-kit-adapter/verify.sh`.
 
 Acceptable wording from these results: "faster than Kit 8.6.0 in these desktop Node benchmarks". Not acceptable: any statement from these rows about phones, React Native, battery, or Kit in general.
 
@@ -106,6 +107,8 @@ The same JavaScript benchmarks, run on December 14, 2026 on a Solana Mobile Seek
 | | `getProgramAccounts`, 1,000 parsed token accounts | 74.5 ms | 2.45 s | 32.8 |
 | | `getSignaturesForAddress`, 1,000 signatures | 29.2 ms | 608 ms | 20.8 |
 | Transaction plans | 200 token transfers in order | 0.93 ms | 1.80 s | 1,941 |
+| Reading a landed transaction | V0 swap with 12 invoked instructions, from base64 | 720 µs | 14.6 ms | 20.2 |
+| | The same swap from json | 487 µs | 1.85 ms | 3.8 |
 | Keys (no Kit column) | Sign 200 bytes | 1.95 ms | | |
 | | Verify 200 bytes | 5.98 ms | | |
 
