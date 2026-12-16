@@ -85,16 +85,34 @@ test("keys, signatures, curve answers and derived addresses are the same on ever
 test("a timer can cancel a wide search before its first full window", async () => {
     const source = stream(91);
     const signal = { aborted: false };
-    let generated = 0;
+    let generated = 0, visited = 0;
     setTimeout(() => { signal.aborted = true; }, 0);
     await assert.rejects(keys.grindArtemisKeyPair({
         concurrency: 256, maxAttempts: 256, abortSignal: signal,
         random(bytes) { generated++; bytes.set(source.bytes(32)); },
         matches() {
+            visited++;
             const until = Date.now() + 5;
             while (Date.now() < until) { /* simulate a slow predicate */ }
             return false;
         }
     }), { name: "AbortError" });
-    assert.ok(generated > 0 && generated < 256);
+    assert.equal(generated, 1);
+    assert.ok(visited > 0 && visited < 256);
+});
+
+test("a search steps along the curve to the same keys on every engine", async () => {
+    const source = stream(0x5eed2027), message = Uint8Array.of(4, 5, 6), found = [];
+    for (const stop of [1, 2, 3, 4, 701, 1024, 1030]) {
+        let visited = 0;
+        const pair = await keys.grindArtemisKeyPair({
+            maxAttempts: stop, random(bytes) { bytes.set(source.bytes(32)); }, matches: () => ++visited === stop
+        });
+        const signature = pair.sign(message);
+        assert.equal(keys.verifyArtemisSignature(pair.address, signature, message), true);
+        assert.throws(() => pair.secretKey());
+        found.push(pair.address, hex(signature));
+        pair.destroy();
+    }
+    assert.equal(hex(keys.artemisSha256(Uint8Array.from(found.join(","), character => character.charCodeAt(0)))), "33ddfb6ea818d52fc959d202d7b86b22a046c605d0c45ca639aeecfd62d99b4c");
 });

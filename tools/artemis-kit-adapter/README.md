@@ -384,7 +384,7 @@ A string seed is UTF-8, as in Kit, with one difference: a lone surrogate is refu
 
 Field arithmetic uses fifteen 17-bit limbs held in doubles and scalar arithmetic thirteen 21-bit limbs, so signing and derivation involve no bigint. The fixed-base multiplication reads its table through masks, never by a secret index, and takes the same steps for every scalar. That is care, not a guarantee: JavaScript engines make no constant-time promise, and this code has had no independent audit. Keep user funds behind a wallet, Seed Vault or a hardware signer; use these keys for servers, tests, session keys and verification.
 
-Not covered: key grinding, writing key files, WebCrypto `CryptoKey` interop, and Kit's error codes.
+Not covered: writing key files, WebCrypto `CryptoKey` interop, and Kit's error codes.
 
 Evidence: `keys.contract.cjs` compares hashes with Node's at every length across the block boundaries, runs the RFC 8032 vectors, compares 1,200 generated keys and signatures with Node's Ed25519, checks the curve test against a bigint reference on generated and special encodings, compares 1,500 derivations with an independent one, and loads the source with its internals visible to test field products at their stated bound (limbs of ±2^20) and scalar reduction at every boundary of the group order against bigint. The pinned script compares keys, signatures, derived addresses and signature text with Kit 8.6.0. A seeded-fault check outside the repository changed the source in 60 places; the tests failed for 59 of them. The one that passed compares 31 of the 32 bytes of R; it changes no reachable outcome, because R is hashed into the challenge and a changed R gives a different point.
 
@@ -394,11 +394,26 @@ Pass `{ matches: /^Ab/, maxAttempts: 5000, abortSignal }` to `grindArtemisKeyPai
 The default budget is one million candidates across all requested keys. Exhaustion rejects the search and destroys partial results.
 Keys default to non-extractable. Use the platform random source or supply a cryptographically secure 32-byte filler on hosts without one.
 
-The search shares one field inversion across a window of independent Ed25519 candidates. `concurrency` caps the window size (1 to 256, default 16).
+A key that is not extractable is found by stepping along the curve. Such a key needs no seed, only a secret scalar and a nonce prefix, so the search hashes one seed into a starting scalar `a` and point `P` and then visits `P + 8jB` and `P - 8jB` for `j` from 1 to 256, whose scalars are `a + 8j` and `a - 8j`. In affine coordinates the two sums share their products and swap their denominators, and the negative of each point has the same `y` and the other sign of `x`, so one step yields four candidates for fifteen field multiplications and a share of one inversion. Kit generates a key pair for every candidate. A match is rebuilt from its scalar by a full base multiplication and compared with the candidate before it is returned, and it ends its walk: every key returned starts from a seed of its own, so no two results are a known distance apart and no two share a nonce prefix. The random source is asked for one seed per 1,024 candidates and one per key found.
+
+The cost is that such a key has no seed. It signs like any other, and it can never be exported, written to a key file or imported into a wallet; `secretKey()` refuses, as it does for every key that is not extractable. Pass `extractable: true` for a key that must leave the process. Every candidate is then an ordinary seed, at a hash and a base multiplication each, with one field inversion shared across a window, and the search is slower than Kit's.
+
+`concurrency` caps the candidates computed between two looks at the clock (1 to 256; the default is 256, or 16 for an extractable key).
 The first window tries at most two points. Each window measures generation, normalization and matching together. The next window can double in size if it fits the estimated six-millisecond budget. The search yields between windows when the next one would reach the budget, or after 32 windows. Startup, a single window or a slow callback can take longer.
 
-Run `hermes/device.sh bench grind-latency` to time a queued timer and a 256-candidate search with deterministic seeds. On Seeker, the median first timer at the default cap fell from 23.34 to 3.22 ms while total time rose from 373.52 to 395.07 ms. At a cap of 256 the timer fell from 369.17 to 3.82 ms and total time rose from 369.16 to 395.92 ms. These are five warm runs in the Android shell. They exclude app rendering and secure randomness.
-Run `node bench-grind.cjs <directory-with-kit-installed>` to compare 4,096 candidates at a fixed match index.
+Run `hermes/device.sh bench grind-latency` to time a queued timer and a 256-candidate search with deterministic seeds. The recorded Seeker figures predate the walk: with a key pair generated for every candidate, as a search for an extractable key still does, the median first timer at a cap of 16 fell from 23.34 to 3.22 ms while total time rose from 373.52 to 395.07 ms, and at a cap of 256 the timer fell from 369.17 to 3.82 ms and total time rose from 369.16 to 395.92 ms. These are five warm runs in the Android shell. They exclude app rendering and secure randomness. The walk has not been timed on a phone.
+Run `node bench-grind.cjs <directory-with-kit-installed> [candidates]` to compare searches that stop at the same candidate index, 4,096 unless a count is given. On one Windows desktop (Intel Core i9-13900K), medians of nine rotating rounds on one thread:
+
+| 4,096 candidates | Artemis | Kit 8.6.0 | Kit / Artemis |
+| --- | ---: | ---: | ---: |
+| Key that is not extractable, Node 22.16.0 | 4.85 ms | 83.8 ms | 17.3 |
+| The same, Node 26.15.0 | 5.05 ms | 47.8 ms | 9.5 |
+| First search in the process, Node 22.16.0 | 33.5 ms | 103 ms | 3.1 |
+| The same, Node 26.15.0 | 21.8 ms | 57.8 ms | 2.7 |
+| Extractable key, Node 22.16.0 | 201 ms | 85.4 ms | 0.42 |
+| The same, Node 26.15.0 | 191 ms | 45.1 ms | 0.24 |
+
+Kit is faster for an extractable key, by 2.4 times on Node 22 and 4.2 times on Node 26: there each candidate is a key pair from the platform's native Ed25519 against one from JavaScript. A single run on one machine; samples are in `bench-grind-results.json`.
 Use trusted patterns. Only simple literal patterns are checked for invalid Base58 characters. Regex state stays local to the search.
 
 ## Signers and transaction signing
@@ -1842,7 +1857,7 @@ Run `node --expose-gc tools/artemis-kit-adapter/bench-backlog.cjs` to measure th
 Import `createArtemisKeySearchPool` from the Node-only `/key-pool` subpath. Reuse the pool across searches and close it in a finally block. For a single short search, `grindArtemisKeyPair` avoids worker startup.
 
 ```js
-const pool = createArtemisKeySearchPool({ workers: 4, batchSize: 128 });
+const pool = createArtemisKeySearchPool({ workers: 4 });
 try {
     const key = await pool.search({ matches: /^Ab/, maxAttempts: 20000 });
     try {
@@ -1855,8 +1870,8 @@ try {
 }
 ```
 
-Each worker draws independent seeds with Node's system randomness and computes public addresses with the portable Artemis engine. The caller sees addresses in batch completion order. Only the matching seed crosses the worker boundary. The caller derives the address again before returning the key. Other workers may finish an outstanding batch before dropping its seeds.
+Each worker draws seeds with Node's system randomness and computes addresses with the portable Artemis engine. The caller sees addresses in batch completion order. For a key that is not extractable a worker walks 1,024 candidates from each seed, and when the caller accepts an address the worker hands over the seed that walk began from; the caller's thread walks it again to the same address and builds the key there. For an extractable key only the matching seed crosses the worker boundary, and the caller derives the address again before returning the key. Other workers may finish an outstanding batch before dropping its seeds.
 
-The pool accepts one search at a time. Pass a synchronous boolean predicate or trusted RegExp, optional `abortSignal`, `extractable` (default false) and `maxAttempts` (default one million across all workers). The worker count defaults to available parallelism capped at eight, with 128 candidates per batch. Higher counts use more memory and CPU. The portable root import never starts workers.
+The pool accepts one search at a time. Pass a synchronous boolean predicate or trusted RegExp, optional `abortSignal`, `extractable` (default false) and `maxAttempts` (default one million across all workers). The worker count defaults to available parallelism capped at eight. A batch is 1,024 candidates, or 128 for an extractable key, unless `batchSize` (1 to 1,024) is given. Higher counts use more memory and CPU. The portable root import never starts workers.
 
-On one Windows desktop with eight warm workers, nine rotating rounds of 4,096 candidates took a median 35.1 ms vs Kit 8.6.0 at 81.6 ms on Node 22 and 31.1 ms vs 43.4 ms on Node 26. The first search including pool creation took 785 and 812 ms respectively. Another run during a build ranged from 465 to 3,749 ms for startup. These are throughput figures for repeated searches using different CPU resources. See `bench-grind-results.json` for the host samples and the single-thread results.
+The pool is for long searches. On the same desktop with eight warm workers, a search of one million candidates for a key that is not extractable took about 0.19 s against about 1.1 s on one thread, on Node 22 and Node 26 alike, in three runs of each. At 4,096 candidates the pool's median was 3.72 ms against 4.85 ms on one thread on Node 22, and 3.75 against 5.05 ms on Node 26; the first search including pool creation took 62.8 and 34.7 ms. See `bench-grind-results.json` for the samples.

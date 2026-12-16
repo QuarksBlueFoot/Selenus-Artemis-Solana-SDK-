@@ -3730,3 +3730,39 @@ test('amounts are Kit\'s fixed points: the same values, refusals, text and bytes
     assert.deepEqual(a.sumArtemisAmounts(list), most);
     t.diagnostic(JSON.stringify(tally));
 });
+
+import { grindArtemisKeyPair as grindKey, grindArtemisKeyPairs as grindKeys } from '@selenus/artemis-kit-adapter/keys';
+import { grindArtemisKeyPairSigner as grindSigner } from '@selenus/artemis-kit-adapter/signers';
+
+test('a key found by stepping along the curve signs what Kit verifies, and both searches honour one pattern', async () => {
+    const message = new TextEncoder().encode('searched');
+    const kitKey = bytes => crypto.subtle.importKey('raw', bytes, 'Ed25519', true, ['verify']);
+    // Stop at chosen candidates so every kind of step is covered: plus, minus and the negative of each.
+    for (const stop of [1, 2, 3, 4, 1024, 1025, 3000]) {
+        let visited = 0;
+        const pair = await grindKey({ maxAttempts: stop, matches: () => ++visited === stop });
+        const publicKey = await kitKey(pair.publicKey);
+        assert.equal(await kitNs.getAddressFromPublicKey(publicKey), pair.address);
+        assert.equal(await kitNs.verifySignature(publicKey, pair.sign(message), message), true);
+        assert.equal(await kitNs.verifySignature(publicKey, pair.sign(message), new TextEncoder().encode('searches')), false);
+        assert.throws(() => pair.secretKey());
+        pair.destroy();
+    }
+    // The same pattern, each library's own search.
+    const pattern = /^[A-H]/;
+    const [ours, theirs] = await Promise.all([grindKeys({ matches: pattern, amount: 3 }), kitNs.grindKeyPairs({ matches: pattern, amount: 3 })]);
+    assert.equal(ours.length, 3);
+    assert.equal(theirs.length, 3);
+    for (const pair of ours) assert.match(pair.address, pattern);
+    for (const pair of theirs) assert.match(await kitNs.getAddressFromPublicKey(pair.publicKey), pattern);
+    assert.equal(new Set(ours.map(pair => pair.address)).size, 3);
+    // An extractable key is an ordinary seed: Kit builds the same key pair from what it exports.
+    const exported = await grindKey({ matches: /^[1-9A-Z]/, extractable: true });
+    const kitPair = await kitNs.createKeyPairFromBytes(exported.secretKey());
+    assert.equal(await kitNs.getAddressFromPublicKey(kitPair.publicKey), exported.address);
+    // A walked signer signs a message Kit's verifier accepts under the signer's address.
+    const signer = await grindSigner({ matches: /./ });
+    const [signatures] = await signer.signMessages([{ content: message, signatures: {} }]);
+    assert.equal(await kitNs.verifySignature(await kitKey(kitNs.getAddressEncoder().encode(signer.address)), signatures[signer.address], message), true);
+    for (const pair of [...ours, exported, signer.keyPair]) pair.destroy();
+});

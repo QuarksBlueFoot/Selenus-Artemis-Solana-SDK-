@@ -760,6 +760,11 @@ function createArtemisKeyPair(secret, options) {
         scalar.fill(0); prefix.fill(0); seed.fill(0);
         throw new RangeError("The public key does not belong to the secret key");
     }
+    return keyPairFrom(seed, scalar, prefix, publicKey, extractable);
+}
+
+/** The key pair object over an expanded key. It takes ownership of every array given. */
+function keyPairFrom(seed, scalar, prefix, publicKey, extractable) {
     const address = encodeArtemisAddress(publicKey);
     let live = true;
     const alive = () => { if (!live) throw new Error("This key pair was destroyed"); };
@@ -851,9 +856,165 @@ function grindWindow(rows, size) {
     }
 }
 
+// ---- Searching along the curve --------------------------------------------
+//
+// A key that will never be exported needs no seed, only a secret scalar and a
+// nonce prefix. So a search for one hashes a single seed into a starting
+// scalar a and point P, and then visits P + 8jB and P - 8jB for j from 1 to
+// SPAN, whose scalars are a + 8j and a - 8j. In affine coordinates the two
+// sums share their products and swap their denominators, and the negative of
+// each point has the same y with the other sign of x, so one table step
+// yields four candidates for fifteen field products and a share of one
+// inversion, in place of a hash and a full base multiplication each.
+//
+// Every key returned comes from its own seed: a match retires the rest of its
+// walk, so no two results are a known distance apart or share a nonce prefix.
+const SPAN = 256, WALK = SPAN * 4;
+let walkTable = null, walkScratch = null;
+
+/** Affine x, y and d*x*y of 8jB for j from 1 to SPAN, built once with one inversion. */
+function walkSteps() {
+    if (walkTable !== null) return walkTable;
+    const step = point(), q = point(), plus = fe(), minus = fe(), t2d = fe();
+    fcopy(step.X, BX); fcopy(step.Y, BY); fone(step.Z); fmul(step.T, BX, BY);
+    for (let i = 0; i < 3; i++) pdouble(step, step);
+    fadd(plus, step.Y, step.X); fsub(minus, step.Y, step.X); fmul(t2d, step.T, D2);
+    fcopy(q.X, step.X); fcopy(q.Y, step.Y); fcopy(q.Z, step.Z); fcopy(q.T, step.T);
+    const table = [], before = [], running = fe(), inverse = fe();
+    fone(running);
+    for (let j = 0; j < SPAN; j++) {
+        table.push({ x: q.X.slice(), y: q.Y.slice(), d: q.Z.slice() });
+        before.push(running.slice());
+        fmul(running, running, q.Z);
+        padd(q, q, plus, minus, t2d, step.Z, false);
+    }
+    finv(running, running);
+    for (let j = SPAN - 1; j >= 0; j--) {
+        const entry = table[j];
+        fmul(inverse, running, before[j]);
+        fmul(running, running, entry.d);
+        fmul(entry.x, entry.x, inverse); fmul(entry.y, entry.y, inverse);
+        fmul(entry.d, entry.x, entry.y); fmul(entry.d, entry.d, D);
+    }
+    return walkTable = table;
+}
+
+const wA = fe(), wB = fe(), wC = fe(), wE = fe(), wT = fe(), wI = fe(), wJ = fe(), wRun = fe();
+/**
+ * Write the compressed points P + Q and P - Q for `count` table steps from
+ * `from`, 64 bytes a step, for P = (x, y) with m = x*y.
+ */
+function walkWindow(out, x, y, m, from, count) {
+    const table = walkSteps();
+    const rows = walkScratch ??= Array.from({ length: SPAN }, () => ({
+        xp: fe(), yp: fe(), xm: fe(), ym: fe(), u: fe(), v: fe(), w: fe(), before: fe()
+    }));
+    fone(wRun);
+    for (let k = 0; k < count; k++) {
+        const q = table[from + k], row = rows[k];
+        fmul(wA, x, q.x); fmul(wB, y, q.y); fmul(wC, x, q.y); fmul(wE, y, q.x); fmul(wT, m, q.d);
+        fadd(row.xp, wC, wE); fsub(row.xm, wC, wE);
+        fadd(row.yp, wB, wA); fsub(row.ym, wB, wA);
+        fcopy(row.u, wT); row.u[0] += 1;
+        for (let i = 0; i < 15; i++) row.v[i] = -wT[i];
+        row.v[0] += 1;
+        fmul(row.w, row.u, row.v);
+        fcopy(row.before, wRun);
+        fmul(wRun, wRun, row.w);
+    }
+    // The curve's addition law is complete, so no denominator is zero.
+    finv(wRun, wRun);
+    for (let k = count - 1; k >= 0; k--) {
+        const row = rows[k], at = k * 64;
+        fmul(wI, wRun, row.before);
+        fmul(wRun, wRun, row.w);
+        fmul(wJ, wI, row.u);
+        fmul(wI, wI, row.v);
+        fmul(wA, row.xp, wI); fmul(wB, row.yp, wJ);
+        fmul(wC, row.xm, wJ); fmul(wE, row.ym, wI);
+        fpack(out, at, wB);
+        out[at + 31] ^= fodd(wA) << 7;
+        fpack(out, at + 32, wE);
+        out[at + 63] ^= fodd(wC) << 7;
+    }
+}
+
+/** One search's walk. Candidate c of a walk is step c >> 2: plus, minus, then their negatives. */
+function createWalk(random, options) {
+    const scalar = new Float64Array(13), prefix = new Uint8Array(32), x = fe(), y = fe(), m = fe();
+    const points = new Uint8Array(SPAN * 64), candidate = new Uint8Array(32);
+    let next = WALK, first = 0, base = 0;
+    const retire = () => { next = WALK; scalar.fill(0); prefix.fill(0); x.fill(0); y.fill(0); m.fill(0); };
+    return {
+        /** Compute up to `size` further candidates and return how many there are. */
+        fill(size) {
+            if (next === WALK) {
+                const seed = new Uint8Array(32);
+                try {
+                    fillSeed(seed, random, options);
+                    digest512(hash, seed);
+                    hash[0] &= 248;
+                    hash[31] = (hash[31] & 127) | 64;
+                    prefix.set(hash.subarray(32));
+                    sload(hash, 0, 32, 13);
+                    sreduce(13);
+                    for (let i = 0; i < 13; i++) scalar[i] = wide[i];
+                    sstore(nonce, 0, wide);
+                    scalarBase(work, nonce);
+                    finv(cZ, work.Z);
+                    fmul(x, work.X, cZ); fmul(y, work.Y, cZ); fmul(m, x, y);
+                    next = 0;
+                } finally {
+                    seed.fill(0);
+                    scrub();
+                }
+            }
+            const count = Math.min(size, WALK - next);
+            first = next;
+            base = first >> 2;
+            walkWindow(points, x, y, m, base, ((first + count - 1) >> 2) - base + 1);
+            next += count;
+            return count;
+        },
+        /** The public key of candidate i of the last fill. The array is reused. */
+        read(i) {
+            const c = first + i, at = ((c >> 2) - base) * 64 + (c & 1) * 32;
+            for (let k = 0; k < 32; k++) candidate[k] = points[at + k];
+            candidate[31] ^= (c & 2) << 6;
+            return candidate;
+        },
+        /** The key pair of candidate i, checked against a fresh base multiplication. Ends the walk. */
+        claim(i) {
+            const c = first + i, sign = c & 2 ? -1 : 1, shift = (c & 1 ? -8 : 8) * ((c >> 2) + 1);
+            const expected = this.read(i).slice(), found = new Float64Array(13), publicKey = new Uint8Array(32);
+            try {
+                wide.fill(0);
+                for (let k = 0; k < 13; k++) wide[k] = sign * scalar[k];
+                wide[0] += sign * shift;
+                sreduce(13);
+                for (let k = 0; k < 13; k++) found[k] = wide[k];
+                sstore(nonce, 0, wide);
+                scalarBase(work, nonce);
+                pcompress(publicKey, 0, work);
+                let differ = 0;
+                for (let k = 0; k < 32; k++) differ |= publicKey[k] ^ expected[k];
+                if (differ !== 0) {
+                    found.fill(0);
+                    throw new Error("Inconsistent search result");
+                }
+                return keyPairFrom(new Uint8Array(32), found, prefix.slice(), publicKey, false);
+            } finally {
+                scrub();
+                retire();
+            }
+        },
+        clear() { retire(); points.fill(0); candidate.fill(0); }
+    };
+}
+
 async function grindArtemisKeyPairs(options) {
-    const { matches, amount = 1, concurrency = 16, maxAttempts = 1000000, abortSignal,
-        extractable = false, random } = options;
+    const { matches, amount = 1, maxAttempts = 1000000, abortSignal, extractable = false, random } = options;
+    const concurrency = options.concurrency ?? (extractable ? 16 : 256);
     if (!Number.isSafeInteger(amount) || amount < 0 || !Number.isSafeInteger(maxAttempts) || maxAttempts < amount ||
         !Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 256) {
         throw new RangeError("Invalid amount, concurrency or attempt limit");
@@ -867,7 +1028,9 @@ async function grindArtemisKeyPairs(options) {
     };
     check();
     if (!amount) return [];
-    const rows = Array.from({ length: Math.min(concurrency, maxAttempts) }, () => ({
+    const most = Math.min(concurrency, maxAttempts);
+    const walk = extractable ? null : createWalk(random, options);
+    const rows = walk ? [] : Array.from({ length: most }, () => ({
         seed: new Uint8Array(32), p: point(), before: fe(), bytes: new Uint8Array(32)
     }));
     const found = [], seen = new Set();
@@ -875,13 +1038,17 @@ async function grindArtemisKeyPairs(options) {
     const targetMs = 6;
     const clock = globalThis.performance;
     const now = typeof clock?.now === "function" ? () => clock.now() : Date.now;
-    let width = Math.min(2, rows.length), remaining = maxAttempts, start = now(), windows = 0;
+    let width = Math.min(2, most), remaining = maxAttempts, start = now(), windows = 0;
     try {
         while (remaining) {
-            const size = Math.min(remaining, width);
+            let size = Math.min(remaining, width);
             const began = now();
             try {
-                for (let i = 0; i < size; i++) {
+                if (walk) {
+                    check();
+                    size = walk.fill(size);
+                }
+                for (let i = 0; i < rows.length && i < size; i++) {
                     check();
                     const seed = new Uint8Array(32);
                     try {
@@ -891,29 +1058,30 @@ async function grindArtemisKeyPairs(options) {
                         seed.fill(0);
                     }
                 }
-                grindWindow(rows, size);
+                if (!walk) grindWindow(rows, size);
                 for (let i = 0; i < size; i++) {
                     check();
-                    const { seed, bytes } = rows[i];
-                    const address = encodeArtemisAddress(bytes);
+                    const address = encodeArtemisAddress(walk ? walk.read(i) : rows[i].bytes);
                     if (regex) regex.lastIndex = 0;
                     const accept = regex ? regex.test(address) : matches(address);
                     check();
                     if (typeof accept !== "boolean") throw new TypeError("Address predicate must return a boolean");
                     if (!accept || seen.has(address)) continue;
                     seen.add(address);
-                    const pair = createArtemisKeyPair(seed, { extractable });
+                    const pair = walk ? walk.claim(i) : createArtemisKeyPair(rows[i].seed, { extractable });
                     found.push(pair);
                     if (pair.address !== address) throw new Error("Inconsistent search result");
                     if (found.length === amount) return found;
+                    // The next key starts from a seed of its own.
+                    if (walk) { size = i + 1; break; }
                 }
             } finally {
-                for (let i = 0; i < size; i++) rows[i].seed.fill(0);
+                for (const row of rows) row.seed.fill(0);
             }
             remaining -= size;
             const end = now(), cost = Math.max(0, end - began);
             const estimate = cost ? Math.max(1, Math.floor(size * targetMs / cost)) : size * 2;
-            width = Math.min(rows.length, size * 2, estimate);
+            width = Math.min(most, size * 2, estimate);
             if (remaining && (++windows === 32 || end - start + cost * width / size >= targetMs)) {
                 await new Promise(resolve => {
                     if (typeof setImmediate === "function" && globalThis.process?.versions?.node) setImmediate(resolve);
@@ -927,6 +1095,8 @@ async function grindArtemisKeyPairs(options) {
     } catch (error) {
         for (const pair of found) pair.destroy();
         throw error;
+    } finally {
+        walk?.clear();
     }
 }
 

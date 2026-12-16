@@ -59,7 +59,7 @@ Run `node tools/artemis-kit-adapter/browser-check.cjs <absolute-browser-path>` w
 Import `createArtemisKeySearchPool` from the Node-only `/key-pool` subpath. Reuse the pool across searches and close it in a finally block. For a single short search, `grindArtemisKeyPair` avoids worker startup.
 
 ```js
-const pool = createArtemisKeySearchPool({ workers: 4, batchSize: 128 });
+const pool = createArtemisKeySearchPool({ workers: 4 });
 try {
     const key = await pool.search({ matches: /^Ab/, maxAttempts: 20000 });
     try {
@@ -72,6 +72,6 @@ try {
 }
 ```
 
-Each worker draws independent seeds with Node's system randomness and computes public addresses with the portable Artemis engine. The caller sees addresses in batch completion order. Only the matching seed crosses the worker boundary. The caller derives the address again before returning the key. Other workers may finish an outstanding batch before dropping its seeds.
+Each worker draws seeds with Node's system randomness and computes addresses with the portable Artemis engine. The caller sees addresses in batch completion order. A key that is not extractable is found by stepping along the curve from one seed per 1,024 candidates: when the caller accepts an address the worker hands over the seed that walk began from, and the caller's thread walks it again to the same address and builds the key there. Such a key signs and can never be exported. For an extractable key only the matching seed crosses the worker boundary, and the caller derives the address again before returning the key. Other workers may finish an outstanding batch before dropping its seeds.
 
-The pool accepts one search at a time. Pass a synchronous boolean predicate or trusted RegExp, optional `abortSignal`, `extractable` (default false) and `maxAttempts` (default one million across all workers). The worker count defaults to available parallelism capped at eight, with 128 candidates per batch. Higher counts use more memory and CPU. The portable root import never starts workers.
+The pool accepts one search at a time. Pass a synchronous boolean predicate or trusted RegExp, optional `abortSignal`, `extractable` (default false) and `maxAttempts` (default one million across all workers). The worker count defaults to available parallelism capped at eight. A batch is 1,024 candidates, or 128 for an extractable key, unless `batchSize` (1 to 1,024) is given. Higher counts use more memory and CPU. The portable root import never starts workers.

@@ -4,24 +4,30 @@ const { randomFillSync } = require("node:crypto");
 const { grindArtemisKeyPair } = require("./keys-core.js");
 
 // Only one batch can be outstanding. A new batch retires every prior candidate.
-let seeds;
+// `starts` holds the index of the first candidate of each walk in the batch.
+let seeds, starts;
 const complete = Symbol("window complete");
-async function handle({ count, pick, id }) {
+async function handle({ count, pick, id, extractable }) {
     if (pick !== undefined) {
-        const seed = seeds.slice(pick * 32, pick * 32 + 32);
+        let slot = pick;
+        if (starts) for (slot = starts.length - 1; starts[slot] > pick; slot--);
+        const seed = seeds.slice(slot * 32, slot * 32 + 32);
         seeds.fill(0);
         parentPort.postMessage({ seed, id }, [seed.buffer]);
         return;
     }
     if (seeds) seeds.fill(0);
     if (!count) return;
-    seeds = randomFillSync(new Uint8Array(count * 32));
+    // A walk covers 1,024 candidates from one seed; an exportable key needs a seed a candidate.
+    starts = extractable ? undefined : [];
+    seeds = randomFillSync(new Uint8Array((starts ? Math.ceil(count / 1024) : count) * 32));
     const addresses = [];
     let offset = 0;
     try {
         await grindArtemisKeyPair({
-            concurrency: 32, maxAttempts: count,
+            concurrency: starts ? 256 : 32, maxAttempts: count, extractable,
             random(out) {
+                starts?.push(addresses.length);
                 out.set(seeds.subarray(offset, offset + 32));
                 offset += 32;
             },

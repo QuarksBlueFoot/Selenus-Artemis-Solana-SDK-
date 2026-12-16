@@ -1,11 +1,11 @@
 "use strict";
 const { Worker } = require("node:worker_threads");
 const { availableParallelism } = require("node:os");
-const { createArtemisKeyPair } = require("./keys-core.js");
+const { createArtemisKeyPair, grindArtemisKeyPair } = require("./keys-core.js");
 
-function createArtemisKeySearchPool({ workers = Math.min(8, availableParallelism()), batchSize = 128 } = {}) {
+function createArtemisKeySearchPool({ workers = Math.min(8, availableParallelism()), batchSize } = {}) {
     if (!Number.isInteger(workers) || workers < 1 || workers > 64 ||
-        !Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1024) {
+        (batchSize !== undefined && (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1024))) {
         throw new RangeError("Invalid worker count or batch size");
     }
     const lanes = [];
@@ -34,20 +34,38 @@ function createArtemisKeySearchPool({ workers = Math.min(8, availableParallelism
     }
 
     function dispatch(job, lane) {
-        const count = Math.min(job.left, batchSize);
+        // A batch of walked candidates is one walk; a batch of seeds is held until it is answered.
+        const count = Math.min(job.left, batchSize ?? (job.extractable ? 128 : 1024));
         if (!count) return;
         job.left -= count;
         job.pending++;
         lane.worker.ref();
-        lane.worker.postMessage({ count, id: job.id });
+        lane.worker.postMessage({ count, id: job.id, extractable: job.extractable });
     }
 
     function receive(lane, { id, addresses, seed }) {
         const job = active;
         try {
             if (!job || id !== job.id) return;
-            if (seed) {
-                const pair = createArtemisKeyPair(seed, { extractable: job.extractable });
+            if (seed && !job.extractable) {
+                // The worker names the seed its walk began from. Walking it again here
+                // reaches the same address and builds the key on this thread.
+                const start = seed.slice();
+                let begun = false;
+                grindArtemisKeyPair({
+                    maxAttempts: 1024,
+                    random(bytes) {
+                        if (begun) throw new Error("Inconsistent worker result");
+                        begun = true;
+                        bytes.set(start);
+                    },
+                    matches: address => address === job.address
+                }).then(pair => {
+                    if (active === job) finish(job, null, pair);
+                    else pair.destroy();
+                }, () => finish(job, new Error("Inconsistent worker result"))).finally(() => start.fill(0));
+            } else if (seed) {
+                const pair = createArtemisKeyPair(seed, { extractable: true });
                 if (pair.address !== job.address) {
                     pair.destroy();
                     throw new Error("Inconsistent worker result");
@@ -89,7 +107,7 @@ function createArtemisKeySearchPool({ workers = Math.min(8, availableParallelism
             (regex.ignoreCase ? /[0]/ : /[0OIl]/).test(regex.source)) throw new RangeError("Invalid Base58 pattern");
         return new Promise((resolve, reject) => {
             const job = {
-                id: ++sequence, left: maxAttempts, pending: 0, extractable, signal, resolve, reject,
+                id: ++sequence, left: maxAttempts, pending: 0, extractable: extractable === true, signal, resolve, reject,
                 test: regex ? address => { regex.lastIndex = 0; return regex.test(address); } : matches,
                 abort: () => finish(job, signal.reason ?? Object.assign(new Error("Search aborted"), { name: "AbortError" }))
             };

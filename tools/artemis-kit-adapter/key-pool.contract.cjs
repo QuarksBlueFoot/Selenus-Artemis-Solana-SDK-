@@ -76,3 +76,31 @@ test("packed CommonJS and ESM entry points launch their sibling worker", async t
         }
     }
 });
+
+test("a key that stays inside is walked in a worker and rebuilt here from the walk's seed", async t => {
+    const message = Uint8Array.of(4, 4, 4);
+    for (const batchSize of [undefined, 1, 7, 1024]) {
+        const pool = createArtemisKeySearchPool({ workers: 2, batchSize });
+        t.after(() => pool.close());
+        for (const limit of [1, 2, 3, 4, 30, 1500]) {
+            const visited = new Set();
+            let winner;
+            const pair = await pool.search({ maxAttempts: limit, matches(address) {
+                visited.add(address);
+                winner = address;
+                return visited.size === limit;
+            }});
+            assert.equal(pair.address, winner);
+            assert.equal(pair.extractable, false);
+            assert.throws(() => pair.secretKey(), /not extractable/);
+            const key = crypto.createPublicKey({ format: "der", type: "spki", key: Buffer.concat([
+                Buffer.from("302a300506032b6570032100", "hex"), pair.publicKey
+            ]) });
+            assert.equal(crypto.verify(null, message, key, pair.sign(message)), true);
+            pair.destroy();
+        }
+        await pool.close();
+    }
+    assert.throws(() => createArtemisKeySearchPool({ batchSize: 1025 }), RangeError);
+    assert.throws(() => createArtemisKeySearchPool({ batchSize: 0 }), RangeError);
+});

@@ -7,9 +7,10 @@ const fixture = createRequire(resolve(process.argv[2], "package.json"));
 const kit = fixture("@solana/kit");
 
 // Stop on the same candidate index so prefix luck cannot skew the comparison.
-async function measure(engine, count) {
+async function measure(engine, count, extractable = false) {
     let visited = 0, last;
-    const options = { concurrency: 32, maxAttempts: count, matches(address) {
+    // Kit takes `concurrency` as its batch; Artemis is left to its own default.
+    const options = { extractable, maxAttempts: count, ...(engine === kit.grindKeyPair ? { concurrency: 32 } : {}), matches(address) {
         last = address;
         return ++visited === count;
     }};
@@ -27,20 +28,22 @@ async function measure(engine, count) {
 }
 
 async function main() {
-    const count = 4096;
+    const count = Number(process.argv[3] ?? 4096);
     const workers = Math.min(8, require("node:os").availableParallelism());
     const { createArtemisKeySearchPool } = require("./key-pool.cjs");
+    const exportable = options => grindArtemisKeyPair({ ...options, extractable: true });
+    const kitExportable = options => kit.grindKeyPair({ ...options, extractable: true });
     const firstMs = { artemis: await measure(grindArtemisKeyPair, count), kit: await measure(kit.grindKeyPair, count) };
     const start = performance.now();
     const pool = createArtemisKeySearchPool({ workers });
     try {
         await measure(pool.search, count);
         firstMs.pool = performance.now() - start;
-        const engines = { artemis: grindArtemisKeyPair, pool: pool.search, kit: kit.grindKeyPair };
-        const samples = { artemis: [], pool: [], kit: [] };
+        const engines = { artemis: grindArtemisKeyPair, pool: pool.search, kit: kit.grindKeyPair, artemisExportable: exportable, kitExportable };
+        const samples = { artemis: [], pool: [], kit: [], artemisExportable: [], kitExportable: [] };
         const order = Object.keys(engines);
         for (let i = 0; i < 9; i++) {
-            for (const name of order) samples[name].push(await measure(engines[name], count));
+            for (const name of order) samples[name].push(await measure(engines[name], count, name.endsWith("Exportable")));
             order.push(order.shift());
         }
         const medianMs = Object.fromEntries(Object.entries(samples).map(([name, times]) =>

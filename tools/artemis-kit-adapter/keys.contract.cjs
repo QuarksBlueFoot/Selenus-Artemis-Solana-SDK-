@@ -514,6 +514,9 @@ test("key search respects limits, duplicates, regex state and cancellation", asy
         assert.throws(() => pair.secretKey());
         pair.destroy();
     }
+    // No keys asked for: none searched for, whatever the source.
+    assert.deepEqual(await keys.grindArtemisKeyPairs({ matches: /./, amount: 0, maxAttempts: 0, random() { throw new Error("unused"); } }), []);
+    await assert.rejects(keys.grindArtemisKeyPairs({ matches: /./, amount: 2, maxAttempts: 1 }), RangeError);
     await assert.rejects(keys.grindArtemisKeyPair({ matches: /^0/ }), /Base58/);
     await assert.rejects(keys.grindArtemisKeyPair({ matches, concurrency: 0 }), RangeError);
     await assert.rejects(keys.grindArtemisKeyPair({ matches, random() {} }), /entropy/);
@@ -528,4 +531,121 @@ test("key search respects limits, duplicates, regex state and cancellation", asy
     await assert.rejects(keys.grindArtemisKeyPair({
         matches: () => false, abortSignal: controller.signal, maxAttempts: 10000
     }), /cancel search/);
+});
+
+// The curve in bigint, for the search that steps along it.
+const inverse = a => power(a, P - 2n);
+const BASE = (() => {
+    const y = mod(4n * inverse(5n));
+    return [15112221349535400772501151409588531511454012693041857206046113283949847762202n, y];
+})();
+function referenceAdd([x1, y1], [x2, y2]) {
+    const t = mod(D * x1 * x2 % P * y1 % P * y2);
+    return [mod((x1 * y2 + x2 * y1) * inverse(1n + t)), mod((y1 * y2 + x1 * x2) * inverse(1n - t))];
+}
+function referencePoint(bytes) {
+    const y = little(bytes) & ((1n << 255n) - 1n), sign = BigInt(bytes[31] >> 7);
+    const ratio = mod((y * y - 1n) * inverse(D * y * y + 1n));
+    let x = power(ratio, (P + 3n) / 8n);
+    if (mod(x * x - ratio) !== 0n) x = mod(x * power(2n, (P - 1n) / 4n));
+    assert.equal(mod(x * x - ratio), 0n);
+    return [(x & 1n) === sign ? x : mod(-x), y];
+}
+function referenceBytes([x, y]) {
+    const out = new Uint8Array(32);
+    for (let i = 0, v = y | (x & 1n) << 255n; i < 32; i++, v >>= 8n) out[i] = Number(v & 255n);
+    return out;
+}
+const verifies = (address, signature, message) => crypto.verify(null, message, crypto.createPublicKey({
+    format: "der", type: "spki", key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), decodeArtemisAddress(address)])
+}), signature);
+
+test("a search for a key that stays inside steps from one seed along the curve", async () => {
+    const stream = random(808);
+    let eight = BASE;
+    for (let i = 0; i < 3; i++) eight = referenceAdd(eight, eight);
+    for (const concurrency of [1, 3, 16, undefined]) {
+        const seeds = [], addresses = [], count = 1024 + 9;
+        await assert.rejects(keys.grindArtemisKeyPair({
+            concurrency, maxAttempts: count,
+            random(bytes) { bytes.set(stream.bytes(32)); seeds.push(bytes.slice()); },
+            matches(address) { addresses.push(address); return false; }
+        }), /limit/);
+        // 1,024 candidates a seed: four for each of 256 steps.
+        assert.equal(seeds.length, 2);
+        assert.equal(addresses.length, count);
+        assert.equal(new Set(addresses).size, count);
+        for (const [walk, seed] of seeds.entries()) {
+            const start = referencePoint(nodeKey(seed).pub), negative = ([x, y]) => [mod(-x), y];
+            for (let step = eight, j = 0; j * 4 < (walk ? 9 : 1024); j++, step = referenceAdd(step, eight)) {
+                const plus = referenceAdd(start, step), minus = referenceAdd(start, negative(step));
+                const expected = [plus, minus, negative(plus), negative(minus)].map(point => encodeArtemisAddress(referenceBytes(point)));
+                assert.deepEqual(addresses.slice(walk * 1024 + j * 4, walk * 1024 + j * 4 + 4), expected.slice(0, count - walk * 1024 - j * 4));
+            }
+        }
+    }
+});
+
+test("every kind of walked candidate becomes a key that signs for its address", async () => {
+    const message = Uint8Array.of(9, 8, 7);
+    const core = internals();
+    const clean = () => [core.hash, core.nonce, core.nonceLimbs, core.digits, core.chosen, core.W512, core.block512, core.state512, core.wide, core.folded]
+        .every(buffer => buffer.every(value => value === 0));
+    for (const engine of [keys, core]) {
+        let filler = 0;
+        for (const stop of [1, 2, 3, 4, 5, 6, 7, 8, 513, 1021, 1022, 1023, 1024, 1025, 1026, 1027, 1028, 2050]) {
+            const picked = [];
+            for (const concurrency of [undefined, 5]) {
+                let visited = 0, drawn = 0, last;
+                const pair = await engine.grindArtemisKeyPair({
+                    concurrency, maxAttempts: stop,
+                    random(bytes) { drawn++; bytes.fill(filler + drawn); },
+                    matches(address) { last = address; return ++visited === stop; }
+                });
+                assert.equal(drawn, Math.ceil(stop / 1024));
+                // Neither the search nor a signature leaves a secret in shared scratch.
+                assert.equal(engine === keys || clean(), true);
+                assert.equal(pair.address, last);
+                assert.equal(pair.extractable, false);
+                assert.throws(() => pair.secretKey(), /not extractable/);
+                assert.deepEqual(pair.publicKey, decodeArtemisAddress(last));
+                const signature = pair.sign(message);
+                assert.equal(engine === keys || clean(), true);
+                assert.equal(verifies(last, signature, message), true);
+                assert.equal(engine.verifyArtemisSignature(last, signature, message), true);
+                assert.equal(verifies(last, signature, Uint8Array.of(9, 8, 6)), false);
+                picked.push(last);
+                pair.destroy();
+                assert.throws(() => pair.sign(message), /destroyed/);
+            }
+            // The width of a window changes the pace and nothing else.
+            assert.equal(picked[0], picked[1]);
+            filler += 2;
+        }
+    }
+});
+
+test("each walked key comes from a seed of its own", async () => {
+    const seeds = [];
+    const pairs = await keys.grindArtemisKeyPairs({
+        amount: 3, matches: /./, random(bytes) { bytes.fill(seeds.length + 40); seeds.push(bytes.slice()); }
+    });
+    assert.equal(seeds.length, 3);
+    assert.equal(new Set(pairs.map(pair => pair.address)).size, 3);
+    const message = Uint8Array.of(5);
+    for (const [i, pair] of pairs.entries()) {
+        // The first candidate of a walk is the seed's own point plus eight times the base point.
+        let eight = BASE;
+        for (let k = 0; k < 3; k++) eight = referenceAdd(eight, eight);
+        assert.equal(pair.address, encodeArtemisAddress(referenceBytes(referenceAdd(referencePoint(nodeKey(seeds[i]).pub), eight))));
+        assert.notEqual(pair.address, encodeArtemisAddress(nodeKey(seeds[i]).pub));
+        assert.equal(verifies(pair.address, pair.sign(message), message), true);
+    }
+    // Two keys of one search never sign with the same nonce.
+    assert.notDeepEqual(pairs[0].sign(message).slice(0, 32), pairs[1].sign(message).slice(0, 32));
+    for (const pair of pairs) pair.destroy();
+    // A source that repeats a seed repeats the address, which is refused once.
+    const repeat = await keys.grindArtemisKeyPairs({ amount: 2, matches: /./, maxAttempts: 4, random: bytes => bytes.fill(7) });
+    assert.notEqual(repeat[0].address, repeat[1].address);
+    for (const pair of repeat) pair.destroy();
 });

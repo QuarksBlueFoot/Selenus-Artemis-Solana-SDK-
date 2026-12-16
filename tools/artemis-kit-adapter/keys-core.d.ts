@@ -56,11 +56,24 @@ export function decodeArtemisSignature(signature: string): Uint8Array;
 export interface ArtemisGrindOptions extends ArtemisKeyGenerationOptions {
     readonly matches: RegExp | ((address: string) => boolean);
     readonly abortSignal?: AbortSignal;
-    /** Maximum points normalized together, 1 to 256. Defaults to 16. */
+    /**
+     * Most candidates computed between two looks at the clock, 1 to 256.
+     * Defaults to 256, or to 16 for an extractable key.
+     */
     readonly concurrency?: number;
     /** Total candidate budget across all results. Defaults to 1,000,000. */
     readonly maxAttempts?: number;
 }
 export type ArtemisGrindManyOptions = ArtemisGrindOptions & { readonly amount?: number };
+/**
+ * Search for a key pair whose address matches.
+ *
+ * A key that is not extractable is found by stepping along the curve: one
+ * seed from the random source starts a walk of 1,024 candidates, and the key
+ * returned holds a secret scalar no seed hashes to, so it can sign and can
+ * never be written out. Each key returned comes from a seed of its own. With
+ * `extractable: true` every candidate is an ordinary seed, at a hash and a
+ * base multiplication each, and the key exports as any other does.
+ */
 export function grindArtemisKeyPair(options: ArtemisGrindOptions): Promise<ArtemisKeyPair>;
 export function grindArtemisKeyPairs(options: ArtemisGrindManyOptions): Promise<ArtemisKeyPair[]>;
