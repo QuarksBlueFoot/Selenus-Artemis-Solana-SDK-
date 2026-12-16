@@ -871,10 +871,15 @@ async function grindArtemisKeyPairs(options) {
         seed: new Uint8Array(32), p: point(), before: fe(), bytes: new Uint8Array(32)
     }));
     const found = [], seen = new Set();
-    let remaining = maxAttempts, start = Date.now(), windows = 0;
+    // Probe with two points before letting a large window monopolize a slow host.
+    const targetMs = 6;
+    const clock = globalThis.performance;
+    const now = typeof clock?.now === "function" ? () => clock.now() : Date.now;
+    let width = Math.min(2, rows.length), remaining = maxAttempts, start = now(), windows = 0;
     try {
         while (remaining) {
-            const size = Math.min(remaining, rows.length);
+            const size = Math.min(remaining, width);
+            const began = now();
             try {
                 for (let i = 0; i < size; i++) {
                     check();
@@ -903,15 +908,18 @@ async function grindArtemisKeyPairs(options) {
                     if (found.length === amount) return found;
                 }
             } finally {
-                for (const row of rows) row.seed.fill(0);
+                for (let i = 0; i < size; i++) rows[i].seed.fill(0);
             }
             remaining -= size;
-            if (remaining && (++windows === 32 || Date.now() - start >= 4)) {
+            const end = now(), cost = Math.max(0, end - began);
+            const estimate = cost ? Math.max(1, Math.floor(size * targetMs / cost)) : size * 2;
+            width = Math.min(rows.length, size * 2, estimate);
+            if (remaining && (++windows === 32 || end - start + cost * width / size >= targetMs)) {
                 await new Promise(resolve => {
                     if (typeof setImmediate === "function" && globalThis.process?.versions?.node) setImmediate(resolve);
                     else setTimeout(resolve, 0);
                 });
-                start = Date.now();
+                start = now();
                 windows = 0;
             }
         }

@@ -56,7 +56,7 @@ export function decodeArtemisSignature(signature: string): Uint8Array;
 export interface ArtemisGrindOptions extends ArtemisKeyGenerationOptions {
     readonly matches: RegExp | ((address: string) => boolean);
     readonly abortSignal?: AbortSignal;
-    /** Number of points normalized together, 1 to 256. Defaults to 16. */
+    /** Maximum points normalized together, 1 to 256. Defaults to 16. */
     readonly concurrency?: number;
     /** Total candidate budget across all results. Defaults to 1,000,000. */
     readonly maxAttempts?: number;

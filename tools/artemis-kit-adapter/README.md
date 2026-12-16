@@ -394,8 +394,10 @@ Pass `{ matches: /^Ab/, maxAttempts: 5000, abortSignal }` to `grindArtemisKeyPai
 The default budget is one million candidates across all requested keys. Exhaustion rejects the search and destroys partial results.
 Keys default to non-extractable. Use the platform random source or supply a cryptographically secure 32-byte filler on hosts without one.
 
-The search shares one field inversion across a window of independent Ed25519 candidates. `concurrency` controls the window size (1 to 256, default 16).
-It yields to the event loop between windows after about 4 ms or 32 windows. A window or a slow predicate can take longer.
+The search shares one field inversion across a window of independent Ed25519 candidates. `concurrency` caps the window size (1 to 256, default 16).
+The first window tries at most two points. Each window measures generation, normalization and matching together. The next window can double in size if it fits the estimated six-millisecond budget. The search yields between windows when the next one would reach the budget, or after 32 windows. Startup, a single window or a slow callback can take longer.
+
+Run `hermes/device.sh bench grind-latency` to time a queued timer and a 256-candidate search with deterministic seeds. On Seeker, the median first timer at the default cap fell from 23.34 to 3.22 ms while total time rose from 373.52 to 395.07 ms. At a cap of 256 the timer fell from 369.17 to 3.82 ms and total time rose from 369.16 to 395.92 ms. These are five warm runs in the Android shell. They exclude app rendering and secure randomness.
 Run `node bench-grind.cjs <directory-with-kit-installed>` to compare 4,096 candidates at a fixed match index.
 Use trusted patterns. Only simple literal patterns are checked for invalid Base58 characters. Regex state stays local to the search.
 

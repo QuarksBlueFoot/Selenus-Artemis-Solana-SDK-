@@ -81,3 +81,20 @@ test("keys, signatures, curve answers and derived addresses are the same on ever
     }
     assert.equal(hex(digest), "457090420d135720e560f027b1c25bed147f32a42c8d662033f834f440acea41");
 });
+
+test("a timer can cancel a wide search before its first full window", async () => {
+    const source = stream(91);
+    const signal = { aborted: false };
+    let generated = 0;
+    setTimeout(() => { signal.aborted = true; }, 0);
+    await assert.rejects(keys.grindArtemisKeyPair({
+        concurrency: 256, maxAttempts: 256, abortSignal: signal,
+        random(bytes) { generated++; bytes.set(source.bytes(32)); },
+        matches() {
+            const until = Date.now() + 5;
+            while (Date.now() < until) { /* simulate a slow predicate */ }
+            return false;
+        }
+    }), { name: "AbortError" });
+    assert.ok(generated > 0 && generated < 256);
+});

@@ -1,0 +1,167 @@
+{
+  "device": "Seeker MT6878 Android 16",
+  "units": "ms",
+  "baseline": "d7bc441",
+  "before": {
+    "runtime": "Hermes 250829098.0.17 bytecode 98",
+    "candidates": 256,
+    "samples": [
+      {
+        "concurrency": 1,
+        "firstTimer": 3.5141539999999623,
+        "elapsed": 446.166154
+      },
+      {
+        "concurrency": 16,
+        "firstTimer": 23.296539000000053,
+        "elapsed": 373.47138499999994
+      },
+      {
+        "concurrency": 256,
+        "firstTimer": 369.21107699999993,
+        "elapsed": 369.1993850000001
+      },
+      {
+        "concurrency": 256,
+        "firstTimer": 369.0596929999999,
+        "elapsed": 369.047462
+      },
+      {
+        "concurrency": 16,
+        "firstTimer": 23.339923,
+        "elapsed": 373.627923
+      },
+      {
+        "concurrency": 1,
+        "firstTimer": 3.509461000000101,
+        "elapsed": 445.19753800000035
+      },
+      {
+        "concurrency": 1,
+        "firstTimer": 3.49961600000006,
+        "elapsed": 445.18915400000014
+      },
+      {
+        "concurrency": 16,
+        "firstTimer": 23.29315399999996,
+        "elapsed": 373.4993849999996
+      },
+      {
+        "concurrency": 256,
+        "firstTimer": 369.19192299999986,
+        "elapsed": 369.1790759999999
+      },
+      {
+        "concurrency": 256,
+        "firstTimer": 369.16615400000046,
+        "elapsed": 369.1554610000003
+      },
+      {
+        "concurrency": 16,
+        "firstTimer": 23.48584699999992,
+        "elapsed": 373.7039999999997
+      },
+      {
+        "concurrency": 1,
+        "firstTimer": 3.5037699999993492,
+        "elapsed": 447.7418459999999
+      },
+      {
+        "concurrency": 1,
+        "firstTimer": 5.208615999999893,
+        "elapsed": 448.4704619999993
+      },
+      {
+        "concurrency": 16,
+        "firstTimer": 23.360077000000274,
+        "elapsed": 373.5176160000001
+      },
+      {
+        "concurrency": 256,
+        "firstTimer": 368.8633069999996,
+        "elapsed": 368.8516150000005
+      }
+    ]
+  },
+  "adaptive": {
+    "runtime": "Hermes 250829098.0.17 bytecode 98",
+    "candidates": 256,
+    "samples": [
+      {
+        "concurrency": 1,
+        "firstTimer": 5.220307999999989,
+        "elapsed": 446.683924
+      },
+      {
+        "concurrency": 16,
+        "firstTimer": 3.23169299999995,
+        "elapsed": 395.0651539999999
+      },
+      {
+        "concurrency": 256,
+        "firstTimer": 3.9316919999998845,
+        "elapsed": 395.92392299999983
+      },
+      {
+        "concurrency": 256,
+        "firstTimer": 3.6996929999997974,
+        "elapsed": 395.9366929999999
+      },
+      {
+        "concurrency": 16,
+        "firstTimer": 3.2326920000000428,
+        "elapsed": 395.14800000000014
+      },
+      {
+        "concurrency": 1,
+        "firstTimer": 5.249538999999913,
+        "elapsed": 445.23446200000035
+      },
+      {
+        "concurrency": 1,
+        "firstTimer": 5.233538999999837,
+        "elapsed": 444.9643079999996
+      },
+      {
+        "concurrency": 16,
+        "firstTimer": 3.2143850000002203,
+        "elapsed": 395.1073080000001
+      },
+      {
+        "concurrency": 256,
+        "firstTimer": 3.8166159999996125,
+        "elapsed": 395.71138500000006
+      },
+      {
+        "concurrency": 256,
+        "firstTimer": 5.958770000000186,
+        "elapsed": 397.55053899999984
+      },
+      {
+        "concurrency": 16,
+        "firstTimer": 3.22061500000018,
+        "elapsed": 394.79330799999934
+      },
+      {
+        "concurrency": 1,
+        "firstTimer": 5.228614999999991,
+        "elapsed": 444.5587690000002
+      },
+      {
+        "concurrency": 1,
+        "firstTimer": 5.204616000000897,
+        "elapsed": 444.3377700000001
+      },
+      {
+        "concurrency": 16,
+        "firstTimer": 3.214154000000235,
+        "elapsed": 394.72192300000006
+      },
+      {
+        "concurrency": 256,
+        "firstTimer": 3.626462000000174,
+        "elapsed": 395.17653900000005
+      }
+    ]
+  }
+}
