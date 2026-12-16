@@ -640,3 +640,33 @@ artemisSolAmounts.assert(kitSol("1"));
 void [amountForKit, amountFromKit, amountKitLamports, amountLamportsForKit, amountAddedByKit, amountAddedByArtemis, amountTokenForKit, amountTokenText];
 // @ts-expect-error SOL and a six-decimal token are not added
 addArtemisAmounts(artemisSol("1"), artemisTokenAmounts(6).parse("1"));
+
+import { createArtemisActionStore, createArtemisStreamStore, createArtemisSlotTrackedStore, createArtemisDataPublisher, demultiplexArtemisDataPublisher, iterateArtemisDataPublisher,
+    iterateArtemisStore, selectArtemisStore, type ArtemisStreamStore, type ArtemisSlotted } from "@selenus/artemis-kit-adapter/reactive";
+import { bridgeStoreToAsyncIterable as kitBridgeStore, createAsyncIterableFromDataPublisher as kitIterablePublisher, createReactiveActionStore as kitActionStore,
+    createReactiveStoreFromDataPublisherFactory as kitStreamStore, demultiplexDataPublisher as kitDemultiplex, type DataPublisher as KitDataPublisher,
+    type ReactiveStreamStore as KitReactiveStreamStore, type ReactiveActionStore as KitReactiveActionStore } from "@solana/kit";
+// A publisher and a store from either library serve the other's helpers.
+const reactivePublisher = createArtemisDataPublisher();
+const reactiveForKit: KitDataPublisher = reactivePublisher;
+const reactiveKitSplit = kitDemultiplex(reactivePublisher, "message", message => { const { id, value } = message as { id: number; value: string }; return ["subscription:" + id, value]; });
+const reactiveSplit = demultiplexArtemisDataPublisher(reactiveKitSplit, "subscription:1", (value: string) => ["upper", value.toUpperCase()]);
+const reactiveSignal = new AbortController().signal;
+const reactiveKitIterable: AsyncIterable<string> = kitIterablePublisher<string>({ abortSignal: reactiveSignal, dataChannelName: "upper", dataPublisher: reactiveSplit, errorChannelName: "error" });
+const reactiveIterable: AsyncIterable<string> = iterateArtemisDataPublisher<string>({ abortSignal: reactiveSignal, dataChannelName: "upper", dataPublisher: reactiveKitSplit, errorChannelName: "error", maxBacklog: 64 });
+const reactiveStream: ArtemisStreamStore<number> = createArtemisStreamStore<number>({ createDataPublisher: async () => reactiveForKit, dataChannelName: "slot", errorChannelName: "error" });
+const reactiveAsKit: KitReactiveStreamStore<number> = reactiveStream;
+const reactiveBridged: AsyncIterable<number> = kitBridgeStore<number>(reactiveStream, reactiveSignal);
+const reactiveKitStream = kitStreamStore<number>({ createDataPublisher: async () => reactivePublisher, dataChannelName: "slot", errorChannelName: "error" });
+const reactiveFromKit: AsyncIterable<number> = iterateArtemisStore(reactiveKitStream, reactiveSignal, slot => slot > 0);
+const reactiveAction = createArtemisActionStore(async (signal: AbortSignal, address: string) => ({ context: { slot: 1n }, value: address.length }));
+const reactiveActionAsKit: KitReactiveActionStore<[string], ArtemisSlotted<number>> = reactiveAction;
+// One read and one subscription from Kit's stores, tracked by slot here.
+const reactiveTracked = createArtemisSlotTrackedStore({
+    initialValueSource: () => kitActionStore(async () => ({ context: { slot: 5n }, value: 10 })),
+    initialValueMapper: (lamports: number) => BigInt(lamports),
+    streamSource: () => kitStreamStore<ArtemisSlotted<{ lamports: bigint }>>({ createDataPublisher: async () => reactivePublisher, dataChannelName: "account", errorChannelName: "error" }),
+    streamValueMapper: (account: { lamports: bigint }) => account.lamports
+});
+const reactiveLamports: bigint | undefined = selectArtemisStore(reactiveTracked, state => state.data?.value).getState();
+void [reactiveKitIterable, reactiveIterable, reactiveAsKit, reactiveBridged, reactiveFromKit, reactiveActionAsKit, reactiveLamports];

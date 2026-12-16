@@ -67,6 +67,7 @@ These are desktop Node results for the staged JavaScript packages. They do not f
 | Transaction planning | 200 token transfers in order; 1,000 in any order; 1,000 in any order in V1 messages; 100,000 bytes through a packer | 0.086 / 53.1 ms; 1.12 / 15,858 ms; 2.14 / 1,346 ms; 0.168 / 14.0 ms | Node 26.15.0 |
 | Reading a landed transaction | `getTransaction` response to walked instructions: legacy transfer from base64; V0 swap with 12 invoked instructions from base64; the same from json; V1 swap from base64 | 4.11 / 47.9 µs; 21.8 / 280 µs; 12.9 / 56.0 µs; 28.2 / 195 µs | Node 26.15.0 |
 | Lookup tables | Decode a table of 256 addresses from its 8,248 bytes, against Kit's codecs; read 30 fetched tables from a parsed answer; read 3 | 93.6 / 1,194 µs; 1.61 / 8.10 µs; 0.35 / 0.57 µs | Node 26.15.0 |
+| Reactive stores | 1,000 values: publish to one subscriber; a stream store; an account tracked by slot; read with `for await` | 8.8 / 54.5 µs; 63.5 / 88.3 µs; 83.0 / 113 µs; 96.8 / 177 µs | Node 26.15.0 |
 | Amounts | 200 values: SOL from text; 99.5% of an amount; the total; a u64 amount from bytes | 17.5 / 40.9 µs; 7.31 / 20.8 µs; 1.28 / 9.89 µs; 8.15 / 67.4 µs | Node 26.15.0 |
 | JSON parse | Four RPC responses, 124 to 46,415 bytes | 3.5 to 7.5 times faster | Node 22.16.0 and 26.15.0 |
 | JSON encode | Same responses | 1.06 to 2.2 times faster; the two narrowest margins are a tie | Node 22.16.0 and 26.15.0 |
@@ -114,11 +115,14 @@ The same JavaScript benchmarks, run on December 14, 2026 on a Solana Mobile Seek
 | | The same swap from json | 487 µs | 1.85 ms | 3.8 |
 | Lookup tables | Decode a table of 256 addresses from its bytes | 3.61 ms | 77.5 ms | 21.5 |
 | | Read 30 fetched tables from a parsed answer | 57.5 µs | 77.0 µs | 1.34 |
+| Reactive stores, 1,000 values (December 16, 2026) | A stream store with one listener | 485 µs | did not start | |
+| | An account read once and watched, by slot | 1.22 ms | did not start | |
 | Amounts, 200 values | SOL from text | 298 µs | 3,129 µs | 10.5 |
 | | An amount in SOL at a price in SOL | 602 µs | 3,988 µs | 6.63 |
 | | A u64 amount from bytes | 149 µs | 278 µs | 1.86 |
 | Keys (no Kit column) | Sign 200 bytes | 1.95 ms | | |
 | | Verify 200 bytes | 5.98 ms | | |
+| | Search 256 candidate addresses for a key that is not extractable (December 16, 2026) | 13.1 ms | | |
 
 What these rows do and do not show:
 
@@ -127,6 +131,7 @@ What these rows do and do not show:
 - The layout rows are from a second run. In the first, Kit was faster on one kind of row: encoding a record that holds raw keys, 11.9 µs against 13.6 µs, and 10.7 µs against 13.9 µs into a caller's buffer. The layout engine checked a value in one walk and wrote it in a second, and read each field's property descriptor in both. A layout of one width is now checked and written in a single walk, and the same rows measure 7.95 µs against 11.9 µs and 7.74 µs against 10.6 µs.
 - Kit's Base58 codec goes through `BigInt`, which is slow on Hermes; that is most of its cost in the Base58, token account and RPC rows with many addresses.
 - Three of the six plan workloads were not measured, because Kit's side did not finish within 40 minutes with all six.
+- Kit's reactive stores did not start on this engine, which has no `EventTarget`; an application that installs polyfills for it, `CustomEvent`, `AbortSignal.any` and `Promise.withResolvers` would get a figure that depends on them.
 - There is no Kit column for keys: Kit signs through WebCrypto, which Hermes does not have, and its figure would be that of whichever polyfill an application installs.
 - All rows, the test results on the device and the method are in the [adapter guide](../tools/artemis-kit-adapter/README.md#measured-on-a-phone-hermes-on-a-solana-seeker). Raw samples: [hermes/results](../tools/artemis-kit-adapter/hermes/results/). Harness: [hermes](../tools/artemis-kit-adapter/hermes/README.md); reproduce with `bash tools/artemis-kit-adapter/hermes/device.sh bench <name> --kit`.
 

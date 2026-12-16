@@ -401,7 +401,7 @@ The cost is that such a key has no seed. It signs like any other, and it can nev
 `concurrency` caps the candidates computed between two looks at the clock (1 to 256; the default is 256, or 16 for an extractable key).
 The first window tries at most two points. Each window measures generation, normalization and matching together. The next window can double in size if it fits the estimated six-millisecond budget. The search yields between windows when the next one would reach the budget, or after 32 windows. Startup, a single window or a slow callback can take longer.
 
-Run `hermes/device.sh bench grind-latency` to time a queued timer and a 256-candidate search with deterministic seeds. The recorded Seeker figures predate the walk: with a key pair generated for every candidate, as a search for an extractable key still does, the median first timer at a cap of 16 fell from 23.34 to 3.22 ms while total time rose from 373.52 to 395.07 ms, and at a cap of 256 the timer fell from 369.17 to 3.82 ms and total time rose from 369.16 to 395.92 ms. These are five warm runs in the Android shell. They exclude app rendering and secure randomness. The walk has not been timed on a phone.
+Run `hermes/device.sh bench grind-latency` to time a queued timer and a 256-candidate search with deterministic seeds. The recorded Seeker figures predate the walk: with a key pair generated for every candidate, as a search for an extractable key still does, the median first timer at a cap of 16 fell from 23.34 to 3.22 ms while total time rose from 373.52 to 395.07 ms, and at a cap of 256 the timer fell from 369.17 to 3.82 ms and total time rose from 369.16 to 395.92 ms. These are five warm runs in the Android shell. They exclude app rendering and secure randomness. With the walk, on the same phone and harness on December 16, 2026, the same 256-candidate search took a median 13.09 ms at the default cap of 256 with the first timer at 2.12 ms, and 16.89 ms at a cap of 16 with the timer at 2.16 ms: about a thirtieth of the 395 ms above. Samples of all three are in `hermes/results/seeker-bench-grind-latency.json`.
 Run `node bench-grind.cjs <directory-with-kit-installed> [candidates]` to compare searches that stop at the same candidate index, 4,096 unless a count is given. On one Windows desktop (Intel Core i9-13900K), medians of nine rotating rounds on one thread:
 
 | 4,096 candidates | Artemis | Kit 8.6.0 | Kit / Artemis |
@@ -629,6 +629,65 @@ Each cell gives Artemis / Kit 8.6.0 in microseconds. `bench-lookup-tables.cjs` r
 | The same, reading every table's state | 2.67 / 11.4 | 2.34 / 8.10 |
 
 Medians of nine samples on one Intel Core i9-13900K, a single run on each Node version. Decoding is faster because addresses are written as Base58 without a big integer. Reading a parsed answer is faster for three reasons. A slot the node states is kept as a number when a number holds it exactly, checked by reading it back as text, and becomes a bigint only where it is handed out. The map for building is the same object as Kit's map until a table is found that is not wholly loadable. Each table's state is made when `tables` is first read, which the rows marked so do on every call; Kit returns no state, and copies its result once per table. An earlier version read thirty tables in 4.39 µs and three in 1.08 µs on Node 26, slower than Kit for three. Either way the read is small beside the request itself. [Raw samples](bench-kit-results.json).
+
+## Reactive stores
+
+The `/reactive` entry point holds the stores a user interface subscribes to and the publishers and iterables that feed them. It covers Kit's `@solana/subscribable` package and `createReactiveStoreWithInitialValueAndSlotTracking`. A store is `{ getState, subscribe }`, the contract React's `useSyncExternalStore` reads, and a store or publisher made by either library works with the other's helpers.
+
+```ts
+import { createArtemisActionStore, createArtemisStreamStore, createArtemisSlotTrackedStore, selectArtemisStore } from '@selenus/artemis-core/reactive';
+
+// One read and one subscription for the same account, kept in order by slot.
+const account = createArtemisSlotTrackedStore({
+    initialValueSource: () => createArtemisActionStore(signal => fetchAccount(address, signal)),   // { context: { slot }, value }
+    initialValueMapper: account => account.lamports,
+    streamSource: () => createArtemisStreamStore({ iterate: signal => accountNotifications(address, signal) }),
+    streamValueMapper: notification => notification.lamports
+});
+account.connect();
+
+// A component that shows the balance renders when the balance changes, not on every notification.
+const lamports = selectArtemisStore(account, state => state.data?.value);
+const unsubscribe = lamports.subscribe(() => render(lamports.getState()));
+```
+
+| Kit 8.6.0 | Artemis | Result |
+| --- | --- | --- |
+| `createReactiveActionStore` | `createArtemisActionStore` | The same states in the same order: idle, running, success, error, with the last result kept while a newer call runs and after it fails. A newer call or `reset` aborts the signal of the call before it |
+| `createReactiveStoreFromDataPublisherFactory` | `createArtemisStreamStore` | The same states: idle, loading, loaded, error. Also takes `{ iterate }`, a function from a signal to an async iterable, and a factory that returns its publisher without a promise |
+| `createReactiveStoreWithInitialValueAndSlotTracking` | `createArtemisSlotTrackedStore` | The same states and the same rule: an answer from an older slot than the one held is dropped. Slots may be bigints or numbers. A source is an object with `reactiveStore()`, as Kit's pending requests are, or a function returning a store |
+| `getDataPublisherFromEventEmitter` | `artemisDataPublisherFromEventTarget`, `createArtemisDataPublisher` | The first reads an event's `detail` without needing `CustomEvent`. The second is a publisher to publish into, with no `EventTarget` behind it |
+| `demultiplexDataPublisher` | `demultiplexArtemisDataPublisher` | The same routing, subscribed to its source only while it has subscribers |
+| `createAsyncIterableFromDataPublisher` | `iterateArtemisDataPublisher` | The same values, errors and endings for every reader. `maxBacklog` fails a reader that falls further behind than that, where Kit's queue grows without limit |
+| `bridgeStoreToAsyncIterable` | `iterateArtemisStore` | The same values: a slow reader gets the latest, not each one in between |
+| none | `selectArtemisStore` | Artemis only: one thing chosen from a store's state, as a store that notifies only when the chosen value changes |
+
+Where the two part:
+
+- A listener that throws. Kit calls listeners in a loop inside the code that sets the state, so the first one that throws keeps the rest from hearing the change, and in an action store the error is caught as if the action had failed: the action returned its value, the store says `error`, and `dispatchAsync` rejects with the listener's error. In Artemis every listener hears every change and the state is what the action or stream made it. What the listener threw goes to `onListenerError` when the store was given one, and is otherwise thrown from a timer, as a platform reports a listener that threw.
+- What the platform has to provide. Kit's helpers use `EventTarget`, `CustomEvent`, `AbortSignal.any` and `Promise.withResolvers`. Hermes as React Native 0.86.3 ships it has no `EventTarget`, and Kit's side of the benchmark did not start there. Artemis uses none of the four. The signal an action receives is the platform's own where there is an `AbortController`, so it can be passed to `fetch`, and an object with `aborted`, `reason`, `addEventListener`, `removeEventListener` and `throwIfAborted` where there is none. A caller's signal needs only `aborted`, `addEventListener` and `removeEventListener`; one that keeps no `reason`, as React Native's does not, gives an `AbortError`.
+- Subscriptions. The same function subscribed twice is two subscriptions here, each ended by its own function. Kit keeps listeners in a set, so the second subscription is the first, and ending either ends both.
+- An iterable that ends. A stream store reading `{ iterate }` goes to `error` with reason `closed-without-error` when its iterable finishes, since the value on screen is no longer being kept current.
+
+Not covered: Kit's `createAsyncGeneratorWithInitialValueAndSlotTracking`, and the `reactiveStore()` methods Kit puts on its pending requests and subscriptions; a store is made here by passing a function.
+
+Evidence: `reactive.contract.cjs` has 14 tests of every state sequence, cancellation by a newer call, by reset and by a signal, listeners that throw or subscribe and unsubscribe during a notification, backlogs, and a host with no `AbortController`. The pinned script drives both libraries through the same scripted sequences and requires the same states in the same order from each: an action store, a stream store, a publisher read by two readers through an error and through an abort, a demultiplexed publisher, and a slot-tracked store read as an async iterable. It then runs each library's helpers over the other's stores and publishers and requires the same again. A seeded-fault check outside the repository changed the source in 533 places, one at a time, and the tests failed for 422. The other 111 are of four kinds, and a sample of each was read: a guard repeated by the code it protects, the order of a list of cleanup functions that is always run in full, `null` in place of `undefined` where only one of them is ever assigned, and an argument check whose changed form still throws a `TypeError`.
+
+### Reactive stores benchmark against Kit
+
+`bench-reactive.cjs` pushes 1,000 values through each helper on both sides and requires the same result from both before timing nine alternating rounds. Kit's publisher is the one its helpers build, over an `EventTarget`. Microseconds per 1,000 values, Artemis / Kit 8.6.0, on an Intel Core i9-13900K:
+
+| Work | Node 22.16.0 | Node 26.15.0 |
+| --- | ---: | ---: |
+| Publish to one subscriber | 14.0 / 93.6 | 8.8 / 54.5 |
+| Publish to eight subscribers | 47.8 / 146 | 48.6 / 142 |
+| Route among ten subscriptions | 153 / 370 | 149 / 289 |
+| A stream store with one listener | 37.5 / 92.5 | 63.5 / 88.3 |
+| An account read once and watched, by slot | 81.2 / 125 | 83.0 / 113 |
+| Read a publisher with `for await` | 143 / 240 | 96.8 / 177 |
+| A hundred actions, one after another | 640 / 940 | 127 / 263 |
+
+A single run of each. An earlier version froze every state object and was slower than Kit in the slot-tracked row, 201 against 141 µs on Node 26; states are now plain objects whose types are read-only, as Kit's are. [Raw samples](bench-kit-results.json).
 
 ## Amounts
 
@@ -1202,7 +1261,7 @@ Each file is prepared the way a React Native release build prepares it: one bund
 
 ### Tests
 
-27 test files run on the phone and all 186 tests in them pass, including the Kit transaction fixtures, the planner, the confirmation tracker, the subscription session, the program clients and `keys-engine`, whose digest over keys, signatures, curve answers, derived addresses and signed transfers equals the one computed on Node. The cancellation tests run there against the real `abort-controller` package, which is React Native's `AbortController`. Test files that need Node itself (its crypto as the reference, its `vm`, the packaging checks) stay on the desk.
+28 test files run on the phone and all 202 tests in them pass (December 16, 2026), including the Kit transaction fixtures, the planner, the confirmation tracker, the subscription session, the program clients and `keys-engine`, whose digest over keys, signatures, curve answers, derived addresses and signed transfers equals the one computed on Node. The cancellation tests run there against the real `abort-controller` package, which is React Native's `AbortController`. Test files that need Node itself (its crypto as the reference, its `vm`, the packaging checks) stay on the desk.
 
 The phone found three faults that no desktop run had, all fixed before these numbers were taken: `utf8` layout fields threw because Hermes has no `TextDecoder`; cancellation relied on `signal.reason` and `throwIfAborted`, which React Native's signal does not have; and the Fetch RPC host refused every response because React Native's `fetch` has no response stream. They are described under [strict UTF-8](#strict-utf-8) and [Fetch without response streams](#fetch-without-response-streams-react-native).
 
@@ -1342,6 +1401,22 @@ Nine warmed samples a row with the order of the libraries alternating, both prod
 | The same, reading every table's state | 68.3 | 77.0 | 1.13 |
 
 An earlier version took 28.8 and 114.8 microseconds for three and thirty tables and was slower than Kit, which returns the node's lists and reads nothing else. Timing single operations on this phone showed where the time went: testing a slot's text with a regular expression took about 0.8 µs and making a bigint from it 0.4 µs, against 0.2 µs to read it as a number, and a set of thirty addresses took 8.7 µs. A slot is now read as a number and checked by reading it back, no set is made, and a table's state is made when it is asked for. Reading three tables with every table's state is level with Kit, which returns no state. These are differences of microseconds in a call that waits on a network request.
+
+### Reactive stores on Hermes
+
+The same benchmark on the Seeker on December 16, 2026, nine warmed samples a row. There is no Kit column: its side stopped at `Property 'EventTarget' doesn't exist`. [Raw samples](hermes/results/seeker-bench-reactive.json)
+
+| Work on the Seeker, 1,000 values | Artemis (µs) |
+| --- | ---: |
+| Publish to one subscriber | 151 |
+| Publish to eight subscribers | 502 |
+| Route among ten subscriptions | 487 |
+| A stream store with one listener | 485 |
+| An account read once and watched, by slot | 1,218 |
+| Read a publisher with `for await` | 17,389 |
+| A hundred actions, one after another | 877 |
+
+Reading with `for await` costs a promise per value, about 17 µs each on this engine; a store's listener is called directly.
 
 ### Amounts on Hermes
 

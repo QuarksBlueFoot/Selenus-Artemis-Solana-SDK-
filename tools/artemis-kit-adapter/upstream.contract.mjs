@@ -3766,3 +3766,156 @@ test('a key found by stepping along the curve signs what Kit verifies, and both 
     assert.equal(await kitNs.verifySignature(await kitKey(kitNs.getAddressEncoder().encode(signer.address)), signatures[signer.address], message), true);
     for (const pair of [...ours, exported, signer.keyPair]) pair.destroy();
 });
+
+import * as reactiveNs from '@selenus/artemis-kit-adapter/reactive';
+
+test('stores, publishers and iterables pass through the states Kit\'s pass through, and part where a listener throws', async () => {
+    const r = reactiveNs, tick = () => new Promise(resolve => setTimeout(resolve, 0));
+    const describe = value => value instanceof Error ? value.name + '(' + (value.name === 'AbortError' ? '' : value.message) + ')' : typeof value === 'bigint' ? value + 'n' : JSON.stringify(value, (key, item) => typeof item === 'bigint' ? item + 'n' : item);
+    const watch = store => { const trace = []; store.subscribe(() => { const { status, data, error } = store.getState(); trace.push(status + ' ' + describe(data) + ' ' + describe(error)); }); return trace; };
+    // One publisher of each kind, driven the same way.
+    const kitPublisher = () => { const target = new EventTarget(); return { publisher: kitNs.getDataPublisherFromEventEmitter(target), publish: (channel, detail) => target.dispatchEvent(new CustomEvent(channel, { detail })) }; };
+    const ourPublisher = () => { const publisher = r.createArtemisDataPublisher(); return { publisher, publish: publisher.publish }; };
+
+    // An action: results, failures, a newer call, a reset, a caller's signal.
+    async function action(make) {
+        const calls = [], settled = [];
+        const store = make((signal, ...args) => new Promise((resolve, reject) => calls.push({ resolve, reject, signal, args })));
+        const trace = watch(store), failure = new Error('refused');
+        const follow = promise => promise.then(value => settled.push('value ' + describe(value)), error => settled.push('error ' + describe(error)));
+        follow(store.dispatchAsync('a', 1)); calls[0].resolve('one'); await tick();
+        follow(store.dispatchAsync('b')); calls[1].reject(failure); await tick();
+        follow(store.dispatchAsync('c')); follow(store.dispatchAsync('d')); calls[2].resolve('late'); calls[3].resolve('four'); await tick();
+        follow(store.dispatchAsync('e')); store.reset(); calls[4].resolve('after reset'); await tick();
+        const controller = new AbortController(), reason = new Error('left');
+        follow(store.withSignal(controller.signal).dispatchAsync('f')); controller.abort(reason); await tick();
+        follow(store.withSignal(controller.signal).dispatchAsync('g')); await tick();
+        store.dispatch('h'); calls[6].reject(failure); await tick();
+        return { trace, settled, calls: calls.map(call => call.args.join() + ' ' + call.signal.aborted) };
+    }
+    assert.deepEqual(await action(r.createArtemisActionStore), await action(kitNs.createReactiveActionStore));
+
+    // A stream: values, an error, reconnection, reset, a caller's signal, a factory that fails.
+    async function stream(make, makePublisher) {
+        const sources = [];
+        let refuse = null;
+        const store = make({ createDataPublisher: async () => { if (refuse) throw refuse; const source = makePublisher(); sources.push(source); return source.publisher; }, dataChannelName: 'data', errorChannelName: 'error' });
+        const trace = watch(store), failure = new Error('dropped');
+        store.connect(); await tick();
+        sources[0].publish('data', 1); sources[0].publish('data', 1); sources[0].publish('data', 2);
+        sources[0].publish('error', failure); sources[0].publish('data', 3); sources[0].publish('error', new Error('again'));
+        store.connect(); store.connect(); await tick();
+        sources[1].publish('data', 4); sources[2].publish('data', 5);
+        store.reset(); sources[2].publish('data', 6);
+        const controller = new AbortController();
+        store.withSignal(controller.signal).connect(); await tick();
+        sources[3].publish('data', 7); controller.abort(new Error('left')); sources[3].publish('data', 8);
+        store.withSignal(controller.signal).connect(); await tick();
+        refuse = failure;
+        store.connect(); await tick();
+        return trace;
+    }
+    assert.deepEqual(await stream(r.createArtemisStreamStore, ourPublisher), await stream(kitNs.createReactiveStoreFromDataPublisherFactory, kitPublisher));
+    // Either library's store reads the other's publisher.
+    assert.deepEqual(await stream(r.createArtemisStreamStore, kitPublisher), await stream(kitNs.createReactiveStoreFromDataPublisherFactory, ourPublisher));
+
+    // A publisher as an async iterable: two readers, a queue, an error after queued values, and an abort.
+    async function iterate(make, makePublisher) {
+        const out = [];
+        for (const ending of ['error', 'abort']) {
+            const source = makePublisher(), controller = new AbortController();
+            const iterable = make({ abortSignal: controller.signal, dataChannelName: 'data', dataPublisher: source.publisher, errorChannelName: 'error' });
+            const read = async name => { try { for await (const value of iterable) out.push(name + ' ' + value); out.push(name + ' done'); } catch (error) { out.push(name + ' ' + describe(error)); } };
+            const first = read(ending + ' first');
+            await tick();
+            source.publish('data', 1); source.publish('data', 2);
+            const second = read(ending + ' second');
+            await tick();
+            source.publish('data', 3);
+            if (ending === 'error') source.publish('error', new Error('closed')); else controller.abort();
+            source.publish('data', 4);
+            await Promise.all([first, second]);
+            await read(ending + ' after');
+        }
+        return out;
+    }
+    assert.deepEqual(await iterate(r.iterateArtemisDataPublisher, ourPublisher), await iterate(kitNs.createAsyncIterableFromDataPublisher, kitPublisher));
+    assert.deepEqual(await iterate(r.iterateArtemisDataPublisher, kitPublisher), await iterate(kitNs.createAsyncIterableFromDataPublisher, ourPublisher));
+
+    // One channel split into many, subscribed to its source only while it has subscribers.
+    function split(make, makePublisher) {
+        const source = makePublisher(), out = [];
+        let sourceSubscriptions = 0;
+        const counted = { on(...args) { sourceSubscriptions++; const end = source.publisher.on(...args); return () => { sourceSubscriptions--; end(); }; } };
+        const publisher = make(counted, 'message', message => message.drop ? undefined : ['id:' + message.id, message.value]);
+        out.push(sourceSubscriptions);
+        const controller = new AbortController();
+        const end = publisher.on('id:1', value => out.push('one ' + value));
+        publisher.on('id:2', value => out.push('two ' + value), { signal: controller.signal });
+        out.push(sourceSubscriptions);
+        for (const message of [{ id: 1, value: 'a' }, { id: 2, value: 'b' }, { id: 3, value: 'c' }, { id: 1, value: 'd', drop: true }]) source.publish('message', message);
+        end(); end(); out.push(sourceSubscriptions);
+        controller.abort(); out.push(sourceSubscriptions);
+        source.publish('message', { id: 2, value: 'e' });
+        publisher.on('id:2', value => out.push('again ' + value));
+        source.publish('message', { id: 2, value: 'f' });
+        return out;
+    }
+    assert.deepEqual(split(r.demultiplexArtemisDataPublisher, ourPublisher), split(kitNs.demultiplexDataPublisher, kitPublisher));
+    assert.deepEqual(split(r.demultiplexArtemisDataPublisher, kitPublisher), split(kitNs.demultiplexDataPublisher, ourPublisher));
+
+    // A store as an async iterable, and one request with one subscription tracked by slot.
+    async function tracked(lib) {
+        const source = lib.publisher(), calls = [];
+        const store = lib.tracked({
+            initialValueSource: { reactiveStore: () => lib.action(() => new Promise((resolve, reject) => calls.push({ resolve, reject }))) },
+            initialValueMapper: value => 'fetched ' + value,
+            streamSource: { reactiveStore: () => lib.stream({ createDataPublisher: async () => source.publisher, dataChannelName: 'n', errorChannelName: 'e' }) },
+            streamValueMapper: value => 'notified ' + value
+        });
+        const trace = watch(store), controller = new AbortController(), read = [];
+        const reading = (async () => { try { for await (const answer of lib.bridge(store, controller.signal, answer => answer.context.slot !== 13n)) read.push(describe(answer)); read.push('done'); } catch (error) { read.push(describe(error)); } })();
+        store.connect(); await tick();
+        source.publish('n', { context: { slot: 12n }, value: 'B' }); await tick();
+        calls[0].resolve({ context: { slot: 11n }, value: 'A' }); await tick();
+        source.publish('n', { context: { slot: 12n }, value: 'B2' }); source.publish('n', { context: { slot: 13n }, value: 'C' }); await tick();
+        source.publish('n', { context: { slot: 12n }, value: 'stale' }); source.publish('n', { context: { slot: 14n }, value: 'D' }); source.publish('n', { context: { slot: 15n }, value: 'E' }); await tick();
+        source.publish('e', new Error('dropped')); await tick();
+        await reading;
+        store.connect(); await tick();
+        calls[1].resolve({ context: { slot: 12n }, value: 'old' }); await tick();
+        source.publish('n', { context: { slot: 16n }, value: 'F' });
+        store.reset();
+        store.connect(); await tick();
+        calls[2].resolve({ context: { slot: 3n }, value: 'fresh' }); await tick();
+        calls[3] = null;
+        store.connect(); await tick();
+        calls[4].reject(new Error('refused')); await tick();
+        controller.abort();
+        return { trace, read };
+    }
+    const ours = { publisher: ourPublisher, action: r.createArtemisActionStore, stream: r.createArtemisStreamStore, tracked: r.createArtemisSlotTrackedStore, bridge: r.iterateArtemisStore };
+    const kits = { publisher: kitPublisher, action: kitNs.createReactiveActionStore, stream: kitNs.createReactiveStoreFromDataPublisherFactory, tracked: kitNs.createReactiveStoreWithInitialValueAndSlotTracking, bridge: kitNs.bridgeStoreToAsyncIterable };
+    const expected = await tracked(kits);
+    assert.deepEqual(await tracked(ours), expected);
+    assert.ok(expected.trace.length > 8 && expected.read.length > 3, JSON.stringify(expected));
+    // Each library's tracker over the other's stores, and each library's reader over the other's tracker.
+    assert.deepEqual(await tracked({ ...kits, tracked: r.createArtemisSlotTrackedStore }), expected);
+    assert.deepEqual(await tracked({ ...ours, tracked: kitNs.createReactiveStoreWithInitialValueAndSlotTracking }), expected);
+    assert.deepEqual(await tracked({ ...kits, bridge: r.iterateArtemisStore }), expected);
+    assert.deepEqual(await tracked({ ...ours, bridge: kitNs.bridgeStoreToAsyncIterable }), expected);
+
+    // Where they part: a listener that throws.
+    async function thrower(make, options) {
+        const store = make(async () => 'paid', options), heard = [];
+        store.subscribe(() => { if (store.getState().status === 'success') throw new Error('render failed'); });
+        store.subscribe(() => heard.push(store.getState().status));
+        const result = await store.dispatchAsync().then(value => 'value ' + value, error => 'error ' + error.message);
+        return { result, status: store.getState().status, heard };
+    }
+    // In Kit the action succeeded and its store says it failed, with the listener's error as the reason.
+    assert.deepEqual(await thrower(kitNs.createReactiveActionStore), { result: 'error render failed', status: 'error', heard: ['running', 'error'] });
+    const reported = [];
+    assert.deepEqual(await thrower(r.createArtemisActionStore, { onListenerError: error => reported.push(error.message) }), { result: 'value paid', status: 'success', heard: ['running', 'success'] });
+    assert.deepEqual(reported, ['render failed']);
+});

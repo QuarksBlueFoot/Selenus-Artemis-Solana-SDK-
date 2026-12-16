@@ -561,3 +561,32 @@ async function workerSearch(signal: AbortSignal) {
         await pool.close();
     }
 }
+
+import { createArtemisActionStore, createArtemisStreamStore, createArtemisSlotTrackedStore, createArtemisDataPublisher, artemisDataPublisherFromEventTarget, demultiplexArtemisDataPublisher,
+    iterateArtemisDataPublisher, iterateArtemisStore, selectArtemisStore, ArtemisReactiveError, type ArtemisActionState, type ArtemisStreamState, type ArtemisStore, type ArtemisSlotted } from "@selenus/artemis-core/reactive";
+// A request, a subscription, and one store that follows both by slot.
+const storeBalance = createArtemisActionStore(async (signal: AbortSignal, address: string): Promise<ArtemisSlotted<bigint>> => ({ context: { slot: 1 }, value: BigInt(address.length) }));
+const storeBalanceState: ArtemisActionState<ArtemisSlotted<bigint>> = storeBalance.getState();
+const storeBalancePromise: Promise<ArtemisSlotted<bigint>> = storeBalance.withSignal(new AbortController().signal).dispatchAsync("address");
+// @ts-expect-error the action takes an address
+storeBalance.dispatch(5);
+const storeSocket = createArtemisDataPublisher({ onListenerError: error => console.error(error) });
+const storeBySubscription = demultiplexArtemisDataPublisher(storeSocket, "message", (message: { subscription: number; result: unknown }) => ["subscription:" + message.subscription, message.result]);
+const storeEndSubscription: () => void = storeBySubscription.on("subscription:7", () => {});
+const storeNotifications = createArtemisStreamStore<ArtemisSlotted<{ lamports: bigint }>>({ createDataPublisher: () => storeBySubscription, dataChannelName: "subscription:7", errorChannelName: "error" });
+const storeNotificationState: ArtemisStreamState<ArtemisSlotted<{ lamports: bigint }>> = storeNotifications.getState();
+const storeFromIterable = createArtemisStreamStore<number>({ iterate: signal => iterateArtemisDataPublisher<number>({ abortSignal: signal, dataChannelName: "slot", dataPublisher: storeSocket, errorChannelName: "error" }) });
+const storeAccount = createArtemisSlotTrackedStore({
+    initialValueSource: () => createArtemisActionStore(async (): Promise<ArtemisSlotted<bigint>> => ({ context: { slot: 2n }, value: 5n })),
+    initialValueMapper: lamports => lamports,
+    streamSource: { reactiveStore: () => storeNotifications },
+    streamValueMapper: account => account.lamports
+});
+const storeLamports: ArtemisStore<bigint | undefined> = selectArtemisStore(storeAccount, state => state.data?.value);
+const storeUnsubscribe: () => void = storeLamports.subscribe(() => {});
+const storeValues: AsyncIterable<ArtemisSlotted<bigint>> = iterateArtemisStore(storeAccount, new AbortController().signal, answer => answer.value > 0n);
+const storeEvents = artemisDataPublisherFromEventTarget(new EventTarget());
+// @ts-expect-error a stream source opens a publisher or an iterable, not both
+createArtemisStreamStore<number>({ iterate: () => storeValues, dataChannelName: "slot" });
+const storeErrorReason: "closed-without-error" | "backlog" | "busy" = new ArtemisReactiveError().reason;
+void [storeBalanceState, storeBalancePromise, storeEndSubscription, storeNotificationState, storeFromIterable, storeUnsubscribe, storeEvents, storeErrorReason];
