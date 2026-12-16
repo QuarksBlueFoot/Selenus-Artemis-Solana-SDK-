@@ -1836,3 +1836,27 @@ Pool and session leases share one immutable iterator result per notification. Ea
 At 256 readers each run validates 262,144 deliveries. Batched reads took 26-32% less time than individual Core reads at this fan-out. These are single Windows x64 runs with visible timing variation. Kit uses `ws` and Artemis uses the runtime WebSocket, so the totals include different socket implementations. The measurements exclude provider latency and phone performance.
 
 Run `node --expose-gc tools/artemis-kit-adapter/bench-backlog.cjs` to measure the additional heap used by a full backlog. The benchmark creates 4,096 idle readers on one registration, collects garbage, queues 256 root notifications, collects again and takes the difference. On Node 26.15.0 the median of seven samples after a warmup fell from 8,613,856 bytes at `046b10c` to 42,312 bytes with shared cursors. Run the same script against the earlier module to reproduce the baseline. The samples vary with V8 garbage collection and exclude reader creation and socket buffers.
+
+### Repeated key searches in Node
+
+Import `createArtemisKeySearchPool` from the Node-only `/key-pool` subpath. Reuse the pool across searches and close it in a finally block. For a single short search, `grindArtemisKeyPair` avoids worker startup.
+
+```js
+const pool = createArtemisKeySearchPool({ workers: 4, batchSize: 128 });
+try {
+    const key = await pool.search({ matches: /^Ab/, maxAttempts: 20000 });
+    try {
+        console.log(key.address);
+    } finally {
+        key.destroy();
+    }
+} finally {
+    await pool.close();
+}
+```
+
+Each worker draws independent seeds with Node's system randomness and computes public addresses with the portable Artemis engine. The caller sees addresses in batch completion order. Only the matching seed crosses the worker boundary. The caller derives the address again before returning the key. Other workers may finish an outstanding batch before dropping its seeds.
+
+The pool accepts one search at a time. Pass a synchronous boolean predicate or trusted RegExp, optional `abortSignal`, `extractable` (default false) and `maxAttempts` (default one million across all workers). The worker count defaults to available parallelism capped at eight, with 128 candidates per batch. Higher counts use more memory and CPU. The portable root import never starts workers.
+
+On one Windows desktop with eight warm workers, nine rotating rounds of 4,096 candidates took a median 35.1 ms vs Kit 8.6.0 at 81.6 ms on Node 22 and 31.1 ms vs 43.4 ms on Node 26. The first search including pool creation took 785 and 812 ms respectively. Another run during a build ranged from 465 to 3,749 ms for startup. These are throughput figures for repeated searches using different CPU resources. See `bench-grind-results.json` for the host samples and the single-thread results.

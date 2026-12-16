@@ -122,6 +122,16 @@ function stagePackage(destination, independent) {
             write(file, names.map(name => 'export * from "./' + name + extension + '";').join("\n") + "\n");
         }
     }
+    // The Node worker entry stays outside the portable root module graph.
+    const poolTypes = fs.readFileSync(path.join(__dirname, "key-pool.d.cts"), "utf8");
+    for (const file of ["key-pool.cjs", "key-worker.cjs"]) {
+        write(file, fs.readFileSync(path.join(__dirname, file), "utf8").replace("./keys-core.js", "./keys.cjs"));
+    }
+    write("key-pool.mjs", 'export { createArtemisKeySearchPool } from "./key-pool.cjs";\n');
+    write("key-pool.d.cts", poolTypes);
+    write("key-pool.d.mts", poolTypes.replace("./keys.cjs", "./keys.mjs"));
+    pkg.exports["./key-pool"] = { node: exportFor("key-pool") };
+    pkg.files.push("key-pool.cjs", "key-pool.mjs", "key-pool.d.cts", "key-pool.d.mts", "key-worker.cjs");
     write("package.json", JSON.stringify(pkg, null, 2) + "\n");
     fs.copyFileSync(path.join(__dirname, independent ? "CORE_README.md" : "README.md"), path.join(destination, "README.md"));
     fs.copyFileSync(path.join(root, "LICENSE"), path.join(destination, "LICENSE"));

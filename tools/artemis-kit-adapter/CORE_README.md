@@ -9,7 +9,7 @@ This private development package is the upstream-neutral boundary. It has no dec
 | /text | Bounded canonical Base58, Base64, Base64url and hex with optional native acceleration for supported formats, and strict UTF-8 that gives the same result on every engine |
 | /binary | Compiled bounded binary layouts: integers through 256 bits and floats in either byte order, packed flags and addresses; selectable length prefixes, dependent lengths and remainder fields; custom absence markers and the fixed slots token accounts keep authorities in; tagged unions, TypeScript enums, tagged or nullable options, tuples, constants and padding; canonical collections, required sentinels, projected fields, one field encoded to the bytes it occupies, constants listed with their offsets, and a discriminator check that does not decode |
 | /address | Canonical 32-byte Base58 address/lifetime codec |
-| /keys | SHA-256, SHA-512, Ed25519 key pairs, signing and the validator's strict verification, program-derived addresses and Base58 signature text, all synchronous, with no WebCrypto and no bigint arithmetic |
+| /keys | SHA-256, SHA-512, Ed25519 key pairs, signing and the validator's strict verification, program-derived addresses and Base58 signature text, plus cooperative address searches without WebCrypto or bigint arithmetic |
 | /legacy | Prepared legacy/V0 wire compiler, lookup-table selection by wire cost and indexed packet inspection |
 | /transaction | Kit-shaped transaction objects: compile, measure, encode, decode, decompile and compress by wire cost, with results identical to Kit 8.6.0 and no Kit import, and a running size for a message that grows an instruction at a time |
 | /signers | Kit-shaped key pair and no-op signers, synchronous signing of compiled transactions, signing of a transaction message by the signers it carries, and verification of every signature against the message bytes |
@@ -53,3 +53,25 @@ Use `asArtemisCodec` for fixed or variable composition and `offsetArtemisCodec` 
 For a local repository checkout with Node, npm and TypeScript installed, run bash tools/artemis-kit-adapter/verify.sh --offline for the offline package and core declaration gate. Upstream Kit qualification remains a separate full gate.
 
 Run `node tools/artemis-kit-adapter/browser-check.cjs <absolute-browser-path>` with Chrome or Edge. This loads the staged ESM entry point from loopback, round-trips a binary record and verifies a signature with a disposable key. It uses a temporary browser profile.
+
+### Repeated key searches in Node
+
+Import `createArtemisKeySearchPool` from the Node-only `/key-pool` subpath. Reuse the pool across searches and close it in a finally block. For a single short search, `grindArtemisKeyPair` avoids worker startup.
+
+```js
+const pool = createArtemisKeySearchPool({ workers: 4, batchSize: 128 });
+try {
+    const key = await pool.search({ matches: /^Ab/, maxAttempts: 20000 });
+    try {
+        console.log(key.address);
+    } finally {
+        key.destroy();
+    }
+} finally {
+    await pool.close();
+}
+```
+
+Each worker draws independent seeds with Node's system randomness and computes public addresses with the portable Artemis engine. The caller sees addresses in batch completion order. Only the matching seed crosses the worker boundary. The caller derives the address again before returning the key. Other workers may finish an outstanding batch before dropping its seeds.
+
+The pool accepts one search at a time. Pass a synchronous boolean predicate or trusted RegExp, optional `abortSignal`, `extractable` (default false) and `maxAttempts` (default one million across all workers). The worker count defaults to available parallelism capped at eight, with 128 candidates per batch. Higher counts use more memory and CPU. The portable root import never starts workers.

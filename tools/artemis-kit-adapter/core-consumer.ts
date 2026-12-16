@@ -550,3 +550,14 @@ async function searchKeys(signal: AbortSignal) {
     const signers = await grindArtemisKeyPairSigners({ matches: address => address.endsWith("A") });
     for (const key of [pair, ...pairs, signer.keyPair, ...signers.map(s => s.keyPair)]) key.destroy();
 }
+
+import { createArtemisKeySearchPool } from "@selenus/artemis-core/key-pool";
+async function workerSearch(signal: AbortSignal) {
+    const pool = createArtemisKeySearchPool({ workers: 2 });
+    try {
+        const key: ArtemisKeyPair = await pool.search({ matches: /^Ab/, abortSignal: signal });
+        key.destroy();
+    } finally {
+        await pool.close();
+    }
+}

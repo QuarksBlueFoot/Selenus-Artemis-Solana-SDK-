@@ -9,7 +9,7 @@ const kit = fixture("@solana/kit");
 // Stop on the same candidate index so prefix luck cannot skew the comparison.
 async function measure(engine, count) {
     let visited = 0, last;
-    const options = { concurrency: 32, matches(address) {
+    const options = { concurrency: 32, maxAttempts: count, matches(address) {
         last = address;
         return ++visited === count;
     }};
@@ -27,17 +27,27 @@ async function measure(engine, count) {
 }
 
 async function main() {
-    const engines = { artemis: grindArtemisKeyPair, kit: kit.grindKeyPair };
-    const samples = { artemis: [], kit: [] };
-    for (const engine of Object.values(engines)) await measure(engine, 512);
     const count = 4096;
-    for (let i = 0; i < 7; i++) {
+    const workers = Math.min(8, require("node:os").availableParallelism());
+    const { createArtemisKeySearchPool } = require("./key-pool.cjs");
+    const firstMs = { artemis: await measure(grindArtemisKeyPair, count), kit: await measure(kit.grindKeyPair, count) };
+    const start = performance.now();
+    const pool = createArtemisKeySearchPool({ workers });
+    try {
+        await measure(pool.search, count);
+        firstMs.pool = performance.now() - start;
+        const engines = { artemis: grindArtemisKeyPair, pool: pool.search, kit: kit.grindKeyPair };
+        const samples = { artemis: [], pool: [], kit: [] };
         const order = Object.keys(engines);
-        if (i % 2) order.reverse();
-        for (const name of order) samples[name].push(await measure(engines[name], count));
+        for (let i = 0; i < 9; i++) {
+            for (const name of order) samples[name].push(await measure(engines[name], count));
+            order.push(order.shift());
+        }
+        const medianMs = Object.fromEntries(Object.entries(samples).map(([name, times]) =>
+            [name, times.slice().sort((a, b) => a - b)[4]]));
+        console.log(JSON.stringify({ node: process.version, count, workers, firstMs, medianMs, samples }));
+    } finally {
+        await pool.close();
     }
-    const medianMs = Object.fromEntries(Object.entries(samples).map(([name, times]) =>
-        [name, times.slice().sort((a, b) => a - b)[3]]));
-    console.log(JSON.stringify({ node: process.version, count, medianMs, samples }));
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

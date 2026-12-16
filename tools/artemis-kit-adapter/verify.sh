@@ -35,6 +35,7 @@ node --test ${ARTEMIS_TEST_CONCURRENCY:+--test-concurrency="$ARTEMIS_TEST_CONCUR
   tools/artemis-kit-adapter/v1-inspect.contract.cjs \
   tools/artemis-kit-adapter/v1-capability.contract.cjs \
   tools/artemis-kit-adapter/address.contract.cjs \
+  tools/artemis-kit-adapter/key-pool.contract.cjs \
   tools/artemis-kit-adapter/keys.contract.cjs \
   tools/artemis-kit-adapter/keys-engine.contract.cjs \
   tools/artemis-kit-adapter/signers.contract.cjs \
