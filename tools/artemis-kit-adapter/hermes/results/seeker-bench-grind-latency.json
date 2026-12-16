@@ -163,5 +163,87 @@
         "elapsed": 395.17653900000005
       }
     ]
+  },
+  "walk": {
+    "note": "A key that is not extractable, found by stepping along the curve. The two blocks above generate a key pair for every candidate.",
+    "runtime": "Hermes 250829098.0.17 bytecode 98",
+    "candidates": 256,
+    "samples": [
+      {
+        "concurrency": 1,
+        "firstTimer": 6.028539000000002,
+        "elapsed": 94.265462
+      },
+      {
+        "concurrency": 16,
+        "firstTimer": 2.174537999999984,
+        "elapsed": 16.903692000000007
+      },
+      {
+        "concurrency": 256,
+        "firstTimer": 2.1227690000000052,
+        "elapsed": 13.097769
+      },
+      {
+        "concurrency": 256,
+        "firstTimer": 2.1406159999999943,
+        "elapsed": 13.089154000000008
+      },
+      {
+        "concurrency": 16,
+        "firstTimer": 2.137845999999996,
+        "elapsed": 16.829538000000014
+      },
+      {
+        "concurrency": 1,
+        "firstTimer": 6.011077,
+        "elapsed": 93.94861499999999
+      },
+      {
+        "concurrency": 1,
+        "firstTimer": 6.032383999999979,
+        "elapsed": 94.56676900000002
+      },
+      {
+        "concurrency": 16,
+        "firstTimer": 2.147615999999971,
+        "elapsed": 16.884307999999976
+      },
+      {
+        "concurrency": 256,
+        "firstTimer": 2.121537999999987,
+        "elapsed": 13.078153999999984
+      },
+      {
+        "concurrency": 256,
+        "firstTimer": 2.1464620000000423,
+        "elapsed": 13.222077000000013
+      },
+      {
+        "concurrency": 16,
+        "firstTimer": 2.1550770000000057,
+        "elapsed": 16.893538000000035
+      },
+      {
+        "concurrency": 1,
+        "firstTimer": 6.003462000000013,
+        "elapsed": 93.93569299999996
+      },
+      {
+        "concurrency": 1,
+        "firstTimer": 6.034768999999983,
+        "elapsed": 94.03600000000006
+      },
+      {
+        "concurrency": 16,
+        "firstTimer": 2.228538999999955,
+        "elapsed": 17.083999999999946
+      },
+      {
+        "concurrency": 256,
+        "firstTimer": 2.1222309999999425,
+        "elapsed": 13.08338399999991
+      }
+    ]
   }
 }

@@ -591,6 +591,14 @@ test("every kind of walked candidate becomes a key that signs for its address", 
     const core = internals();
     const clean = () => [core.hash, core.nonce, core.nonceLimbs, core.digits, core.chosen, core.W512, core.block512, core.state512, core.wide, core.folded]
         .every(buffer => buffer.every(value => value === 0));
+    // A search that finds nothing leaves no trace either, in shared scratch or in the array the source filled.
+    const held = [];
+    await assert.rejects(core.grindArtemisKeyPair({
+        maxAttempts: 9, matches: () => false, random(bytes) { bytes.fill(77); held.push(bytes); }
+    }), /limit/);
+    assert.equal(clean(), true);
+    assert.equal(held.length, 1);
+    assert.ok(held[0].every(byte => byte === 0));
     for (const engine of [keys, core]) {
         let filler = 0;
         for (const stop of [1, 2, 3, 4, 5, 6, 7, 8, 513, 1021, 1022, 1023, 1024, 1025, 1026, 1027, 1028, 2050]) {
