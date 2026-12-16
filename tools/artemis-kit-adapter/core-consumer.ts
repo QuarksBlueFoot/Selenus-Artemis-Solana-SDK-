@@ -629,3 +629,28 @@ createArtemisMlDsaKeyPair(typedSeed, { derivation: "bip-32" });
 // @ts-expect-error a signer status is one of four
 const typedWrong: ArtemisV2SignerStatus = "expired";
 void [typedFresh, typedAccepted, typedSame, typedSize, typedKey, typedReport, typedStatus, typedVersion, typedWrong];
+
+import {
+    createArtemisSubtleCrypto, installArtemisWebCrypto, isArtemisCryptoKey,
+    type ArtemisCryptoKey, type ArtemisCryptoKeyPair, type ArtemisJsonWebKey, type ArtemisSubtleCrypto, type ArtemisWebCryptoInstallation
+} from "@selenus/artemis-core/webcrypto";
+const subtleOwn: ArtemisSubtleCrypto = createArtemisSubtleCrypto({ random: bytes => { bytes.fill(1); } });
+const subtleInstalled: ArtemisWebCryptoInstallation = installArtemisWebCrypto({ target: {}, ed25519: "auto", digest: "artemis", random: bytes => { bytes.fill(1); } });
+const subtleServer: "artemis" | "host" | "undecided" = subtleInstalled.ed25519;
+async function subtleRound(): Promise<boolean> {
+    const pair: ArtemisCryptoKeyPair = await subtleOwn.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+    // The key has the shape the platform's declarations give a CryptoKey.
+    const platformKey: CryptoKey = pair.privateKey;
+    const jwk: ArtemisJsonWebKey = await subtleOwn.exportKey("jwk", pair.privateKey);
+    const again: ArtemisCryptoKey = await subtleOwn.importKey("jwk", jwk, "Ed25519", false, ["sign"]);
+    const pkcs8: ArrayBuffer = await subtleOwn.exportKey("pkcs8", pair.privateKey);
+    const signature: ArrayBuffer = await subtleOwn.sign("Ed25519", again, new DataView(new ArrayBuffer(4)));
+    const digest: ArrayBuffer = await subtleOwn.digest("SHA-512", new Uint16Array(2));
+    void [platformKey, pkcs8, digest, isArtemisCryptoKey(again)];
+    return subtleOwn.verify("Ed25519", pair.publicKey, signature, new ArrayBuffer(4));
+}
+void [subtleServer, subtleRound, subtleInstalled.ready(), subtleInstalled.uninstall];
+// @ts-expect-error raw key data is bytes, not text
+subtleOwn.importKey("raw", "key", "Ed25519", true, ["verify"]);
+// @ts-expect-error a usage is one SubtleCrypto names
+subtleOwn.generateKey("Ed25519", true, ["seal"]);

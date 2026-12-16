@@ -4010,3 +4010,169 @@ test('typed signers: an independent ML-DSA-44 makes the same keys and signatures
     const classicKey = await crypto.subtle.importKey('raw', view.getAccount(1), 'Ed25519', true, ['verify']);
     assert.equal(await kitNs.verifySignature(classicKey, view.getSignature(1), view.getMessageBytes()), true);
 });
+
+import * as kitKeys from '@solana/kit';
+import { install as installKitEd25519Polyfill } from '@solana/webcrypto-ed25519-polyfill';
+import { createArtemisSubtleCrypto, installArtemisWebCrypto, isArtemisCryptoKey } from '@selenus/artemis-kit-adapter/webcrypto';
+
+/** Everything Kit's key, address and signer functions compute from one seed, as text that can be compared. */
+async function kitKeyWork(seed) {
+    const k = kitKeys, message = Uint8Array.from({ length: 200 }, (_, i) => (i * 7) & 255);
+    const privateKey = await k.createPrivateKeyFromBytes(seed, true);
+    const publicKey = await k.getPublicKeyFromPrivateKey(privateKey, true);
+    const signerAddress = await k.getAddressFromPublicKey(publicKey);
+    const signature = await k.signBytes(privateKey, message);
+    const fromAddress = await k.getPublicKeyFromAddress(signerAddress);
+    const pair = await k.createKeyPairFromBytes(Uint8Array.of(...seed, ...k.getAddressEncoder().encode(signerAddress)));
+    const signer = await k.createKeyPairSignerFromPrivateKeyBytes(seed);
+    const derived = await k.getProgramDerivedAddress({ programAddress: 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
+        seeds: [k.getAddressEncoder().encode(signerAddress), k.getAddressEncoder().encode('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'), k.getAddressEncoder().encode('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v')] });
+    const generated = await k.generateKeyPair(), generatedSigner = await k.generateKeyPairSigner();
+    const transactionMessage = k.pipe(k.createTransactionMessage({ version: 0 }), m => k.setTransactionMessageFeePayerSigner(signer, m),
+        m => k.setTransactionMessageLifetimeUsingBlockhash({ blockhash: '4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi', lastValidBlockHeight: 1n }, m),
+        m => k.appendTransactionMessageInstruction({ programAddress: '11111111111111111111111111111111', accounts: [{ address: signer.address, role: 3, signer }], data: Uint8Array.of(2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0) }, m));
+    const signed = await k.signTransactionMessageWithSigners(transactionMessage);
+    return JSON.stringify({
+        signerAddress, signature: Array.from(signature), signer: signer.address, derived, pairAddress: await k.getAddressFromPublicKey(pair.publicKey),
+        verified: await k.verifySignature(publicKey, signature, message), fromAddress: await k.verifySignature(fromAddress, signature, message),
+        changed: await k.verifySignature(publicKey, signature, message.subarray(1)),
+        generated: await k.verifySignature(generated.publicKey, await k.signBytes(generated.privateKey, message), message),
+        generatedSigner: (await k.getAddressFromPublicKey(generatedSigner.keyPair.publicKey)) === generatedSigner.address,
+        wire: k.getBase64EncodedWireTransaction(signed)
+    });
+}
+
+test("Kit's own key, address and signer functions give the same results over the Artemis SubtleCrypto", async () => {
+    const seed = Uint8Array.from({ length: 32 }, (_, i) => (i * 11 + 3) & 255);
+    const overHost = await kitKeyWork(seed);
+    const whole = Object.getOwnPropertyDescriptor(globalThis, 'crypto'), host = globalThis.crypto;
+    // 1. Ed25519 and digest served here, on the host's own SubtleCrypto object.
+    let installed = installArtemisWebCrypto({ ed25519: 'artemis', digest: 'artemis' });
+    try {
+        assert.equal(await kitKeyWork(seed), overHost);
+        assert.equal(isArtemisCryptoKey(await kitKeys.createPrivateKeyFromBytes(seed)), true);
+    } finally { installed.uninstall(); }
+    assert.deepEqual(Reflect.ownKeys(host.subtle), []);
+    assert.equal(isArtemisCryptoKey(await kitKeys.createPrivateKeyFromBytes(seed)), false);
+    // 2. A runtime with random bytes and no SubtleCrypto, as Hermes is with a random-values package installed.
+    Object.defineProperty(globalThis, 'crypto', { value: { getRandomValues: array => host.getRandomValues(array) }, configurable: true, writable: true });
+    try {
+        await assert.rejects(kitKeys.generateKeyPair());
+        installed = installArtemisWebCrypto();
+        try {
+            assert.deepEqual(await installed.ready(), { ed25519: 'artemis', digest: 'artemis' });
+            assert.equal(await kitKeyWork(seed), overHost);
+        } finally { installed.uninstall(); }
+        assert.equal(globalThis.crypto.subtle, undefined);
+    } finally { Object.defineProperty(globalThis, 'crypto', whole); }
+    // 3. A runtime with no crypto object at all, given a source of random bytes.
+    Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true, writable: true });
+    try {
+        installed = installArtemisWebCrypto({ random: bytes => host.getRandomValues(bytes) });
+        try { assert.equal(await kitKeyWork(seed), overHost); } finally { installed.uninstall(); }
+        assert.equal(globalThis.crypto, undefined);
+    } finally { Object.defineProperty(globalThis, 'crypto', whole); }
+    // 4. Left to choose, a host that has Ed25519 keeps serving it.
+    installed = installArtemisWebCrypto();
+    try {
+        assert.equal(installed.ed25519, 'undecided');
+        assert.equal(await kitKeyWork(seed), overHost);
+        assert.deepEqual(await installed.ready(), { ed25519: 'host', digest: 'host' });
+        assert.equal(isArtemisCryptoKey(await kitKeys.createPrivateKeyFromBytes(seed)), false);
+    } finally { installed.uninstall(); }
+    assert.equal(await kitKeyWork(seed), overHost);
+});
+
+test("where the Artemis SubtleCrypto and Kit's Ed25519 polyfill differ, the host agrees with the first", async () => {
+    const host = globalThis.crypto.subtle, native = {};
+    for (const method of ['generateKey', 'importKey', 'exportKey', 'sign', 'verify']) native[method] = host[method].bind(host);
+    const own = createArtemisSubtleCrypto();
+    const seed = Uint8Array.from({ length: 32 }, (_, i) => (i * 5 + 1) & 255), message = Uint8Array.of(1, 2, 3);
+    const pkcs8 = Uint8Array.of(0x30, 0x2e, 2, 1, 0, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 4, 0x22, 4, 0x20, ...seed);
+    const hostKey = await native.importKey('pkcs8', pkcs8, 'Ed25519', true, ['sign']);
+    const publicKey = new Uint8Array(await native.exportKey('raw', await kitKeys.getPublicKeyFromPrivateKey(hostKey, true)));
+    const signature = new Uint8Array(await native.sign('Ed25519', hostKey, message));
+    const hex = bytes => Buffer.from(bytes).toString('hex');
+    // Kit's polyfill serves Ed25519 only where the host refuses it, so the host is made to refuse while it is installed.
+    const isEd = algorithm => String(typeof algorithm === 'string' ? algorithm : algorithm?.name).toLowerCase() === 'ed25519';
+    const refuse = (method, at) => function (...args) {
+        return isEd(args[at]) ? Promise.reject(new DOMException('Unrecognized algorithm name', 'NotSupportedError')) : native[method](...args);
+    };
+    host.generateKey = refuse('generateKey', 0);
+    host.importKey = refuse('importKey', 2);
+    try {
+        installKitEd25519Polyfill();
+        const polyfill = {};
+        for (const method of ['generateKey', 'importKey', 'exportKey', 'sign', 'verify']) polyfill[method] = host[method].bind(host);
+        // Cases 3, 4 and 5 of "Taming the many EdDSAs" (github.com/novifinancial/ed25519-speccheck), as message, key, signature.
+        // All three satisfy the equation multiplied by the cofactor; only the first satisfies the one validators check.
+        const published = [
+        ['9bd9f44f4dcc75bd531b56b2cd280b0bb38fc1cd6d1230e14861d861de092e79', 'cdb267ce40c5cd45306fa5d2f29731459387dbf9eb933b7bd5aed9a765b88d4d',
+            '9046a64750444938de19f227bb80485e92b83fdb4b6506c160484c016cc1852f87909e14428a7a1d62e9f22f3d3ad7802db02eb2e688b6c52fcd6648a98bd009'],
+        ['e47d62c63f830dc7a6851a0b1f33ae4bb2f507fb6cffec4011eaccd55b53f56c', 'cdb267ce40c5cd45306fa5d2f29731459387dbf9eb933b7bd5aed9a765b88d4d',
+            '160a1cb0dc9c0258cd0a7d23e94d8fa878bcb1925f2c64246b2dee1796bed5125ec6bc982a269b723e0668e540911a9a6a58921d6925e434ab10aa7940551a09'],
+        ['e47d62c63f830dc7a6851a0b1f33ae4bb2f507fb6cffec4011eaccd55b53f56c', 'cdb267ce40c5cd45306fa5d2f29731459387dbf9eb933b7bd5aed9a765b88d4d',
+            '21122a84e0b5fca4052f5b1235c80a537878b38f3142356b2c2384ebad4668b7e40bc836dac0f71076f9abe3a53f9c03c1ceeeddb658d0030494ace586687405']
+        ].map(row => row.map(text => Uint8Array.from(Buffer.from(text, 'hex'))));
+        const answers = {}, edges = {};
+        for (const [name, subtle] of [['host', native], ['artemis', own], ['polyfill', polyfill]]) {
+            edges[name] = '';
+            for (const [text, key, signed] of published) {
+                edges[name] += await subtle.verify('Ed25519', await subtle.importKey('raw', key, 'Ed25519', true, ['verify']), signed, text) ? 'V' : 'X';
+            }
+            const privateKey = await subtle.importKey('pkcs8', pkcs8, 'Ed25519', false, ['sign']);
+            const answer = answers[name] = {};
+            // Honest keys, messages and signatures: all three agree.
+            answer.signature = hex(await subtle.sign('Ed25519', privateKey, message));
+            answer.verified = await subtle.verify('Ed25519', await subtle.importKey('raw', publicKey, 'Ed25519', true, ['verify']), signature, message);
+            // A view that is not a Uint8Array and does not start where its buffer starts.
+            const buffer = Uint8Array.from({ length: 64 }, (_, i) => i).buffer;
+            answer.viewSignature = hex(await subtle.sign('Ed25519', privateKey, new Float64Array(buffer, 8, 3)));
+            answer.sameAsItsBytes = answer.viewSignature === hex(await subtle.sign('Ed25519', privateKey, new Uint8Array(buffer.slice(8, 32))));
+            // The caller clears the array it imported a key from, then the bytes it exported.
+            const given = publicKey.slice();
+            const imported = await subtle.importKey('raw', given, 'Ed25519', true, ['verify']);
+            given.fill(0);
+            answer.afterClearingImported = await subtle.verify('Ed25519', imported, signature, message);
+            const second = await subtle.importKey('raw', publicKey.slice(), 'Ed25519', true, ['verify']);
+            new Uint8Array(await subtle.exportKey('raw', second)).fill(0);
+            answer.afterClearingExported = await subtle.verify('Ed25519', second, signature, message);
+            // Data that is not bytes, a private key with nothing it may do, and the SubjectPublicKeyInfo form.
+            answer.signsText = await subtle.sign('Ed25519', privateKey, 'abc').then(() => 'signs', error => error.constructor.name);
+            answer.idlePrivateKey = await subtle.importKey('pkcs8', pkcs8, 'Ed25519', false, []).then(() => 'imports', error => error.name);
+            answer.spki = await subtle.exportKey('spki', second).then(bytes => hex(bytes).slice(0, 24), error => error.constructor.name);
+        }
+        assert.deepEqual(answers.artemis, answers.host);
+        assert.deepEqual(answers.host, { signature: hex(signature), verified: true, viewSignature: answers.host.viewSignature, sameAsItsBytes: true,
+            afterClearingImported: true, afterClearingExported: true, signsText: 'TypeError', idlePrivateKey: 'SyntaxError', spki: '302a300506032b6570032100' });
+        // Kit's polyfill at the pinned version: right on honest input, and different in each of the other rows.
+        assert.deepEqual({ signature: answers.polyfill.signature, verified: answers.polyfill.verified }, { signature: hex(signature), verified: true });
+        assert.deepEqual({ ...answers.polyfill, signature: '', verified: true, viewSignature: '' }, { signature: '', verified: true, viewSignature: '', sameAsItsBytes: false,
+            afterClearingImported: false, afterClearingExported: false, signsText: 'signs', idlePrivateKey: 'imports', spki: 'Error' });
+        assert.notEqual(answers.polyfill.viewSignature, answers.host.viewSignature);
+        // A validator refuses the second and third published signatures. So does this code; Kit's polyfill accepts them.
+        // Hosts are not of one mind here (Node 22 and Node 26 answer differently), so the host is not part of this comparison.
+        assert.deepEqual([edges.artemis, edges.polyfill], ['VXX', 'VVV']);
+    } finally {
+        for (const method of ['generateKey', 'importKey', 'exportKey', 'sign', 'verify']) delete host[method];
+    }
+    assert.deepEqual(Reflect.ownKeys(host), []);
+});
+
+test("with random bytes and no SubtleCrypto, Kit's polyfill cannot sign or derive an address, for want of a digest", async () => {
+    const whole = Object.getOwnPropertyDescriptor(globalThis, 'crypto'), host = globalThis.crypto;
+    const seed = Uint8Array.from({ length: 32 }, (_, i) => (i * 3 + 2) & 255);
+    Object.defineProperty(globalThis, 'crypto', { value: { getRandomValues: array => host.getRandomValues(array) }, configurable: true, writable: true });
+    try {
+        installKitEd25519Polyfill();
+        assert.deepEqual(Object.keys(globalThis.crypto.subtle).sort(), ['exportKey', 'generateKey', 'importKey', 'sign', 'verify']);
+        // A key can be imported, and nothing can be done with it.
+        const privateKey = await kitKeys.createPrivateKeyFromBytes(seed, true);
+        await assert.rejects(kitKeys.signBytes(privateKey, new Uint8Array(3)), /digest/);
+        await assert.rejects(kitKeys.getPublicKeyFromPrivateKey(privateKey, true), /digest/);
+        await assert.rejects(kitKeys.createKeyPairFromPrivateKeyBytes(seed), /digest/);
+        await assert.rejects(kitKeys.generateKeyPairSigner(), /digest/);
+        await assert.rejects(kitKeys.getProgramDerivedAddress({ programAddress: '11111111111111111111111111111111', seeds: ['a'] }), /digest/);
+    } finally { Object.defineProperty(globalThis, 'crypto', whole); }
+    // The same runtime with this module in the polyfill's place is the second case of the first test above.
+});

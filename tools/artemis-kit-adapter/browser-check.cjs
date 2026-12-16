@@ -35,7 +35,27 @@ try {
         check(!verifier.verify(signature, bytes));
         check(!core.verifyArtemisSignature(pubkey, signature, bytes));
     } finally { key.destroy(); }
-    document.body.textContent = "PASS " + navigator.userAgent;
+    // Keys and signatures pass between the Artemis SubtleCrypto and the browser's own, where the browser has Ed25519.
+    const subtle = core.createArtemisSubtleCrypto();
+    const pair = await subtle.generateKey("Ed25519", true, ["sign", "verify"]);
+    const signed = await subtle.sign("Ed25519", pair.privateKey, bytes);
+    check(Object.prototype.toString.call(pair.privateKey) === "[object CryptoKey]" && core.isArtemisCryptoKey(pair.privateKey));
+    check(await subtle.verify("Ed25519", pair.publicKey, signed, bytes));
+    let theirs = null;
+    try { theirs = await crypto.subtle.importKey("pkcs8", await subtle.exportKey("pkcs8", pair.privateKey), "Ed25519", true, ["sign"]); }
+    catch (error) { if (error.name !== "NotSupportedError") throw error; }
+    if (theirs) {
+        const same = (a, b) => { a = new Uint8Array(a); b = new Uint8Array(b); return a.length === b.length && a.every((byte, at) => byte === b[at]); };
+        check(same(await crypto.subtle.sign("Ed25519", theirs, bytes), signed));
+        const jwk = await crypto.subtle.exportKey("jwk", theirs);
+        const back = await subtle.importKey("jwk", jwk, "Ed25519", true, ["sign"]);
+        check(same(await subtle.sign("Ed25519", back, bytes), signed));
+        const shown = await crypto.subtle.importKey("spki", await subtle.exportKey("spki", pair.publicKey), "Ed25519", true, ["verify"]);
+        check(await crypto.subtle.verify("Ed25519", shown, signed, bytes));
+        check(same(await crypto.subtle.exportKey("raw", shown), await subtle.exportKey("raw", pair.publicKey)));
+        check(same(await crypto.subtle.digest("SHA-512", bytes), await subtle.digest("SHA-512", bytes)));
+    }
+    document.body.textContent = "PASS " + (theirs ? "with" : "without") + " the browser's Ed25519, " + navigator.userAgent;
 } catch (error) { document.body.textContent = "FAIL " + error.message; }
 </script>`;
 

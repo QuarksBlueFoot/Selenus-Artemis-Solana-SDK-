@@ -36,7 +36,9 @@
     "reactive-core.js": "0a4d72db3836fe06ca900e8493cda3f23daaf020",
     "bench-reactive.cjs": "5abd7d8042c1531be92a75c29f1a08f53646213e",
     "typed-signers-core.js": "cc6fb257cb51eb4b2d7858882f98f3960099943c",
-    "bench-typed-signers.cjs": "91e9e29dccf6a8e033619fe702191ef66746b402"
+    "bench-typed-signers.cjs": "91e9e29dccf6a8e033619fe702191ef66746b402",
+    "webcrypto-core.js": "c23fdcdbf23d158f353b43aa5fc2f75c6a4fa840",
+    "bench-webcrypto.cjs": "2ace4447803f88b3f8d513cac8bffa3d6e778f09"
   },
   "cpu": "13th Gen Intel(R) Core(TM) i9-13900K",
   "platform": "win32",
@@ -52,7 +54,8 @@
     "The RPC API runs were taken later on the same machine with nothing else running. A host answers prepared text, so no socket is involved; Kit's rows are createSolanaRpcFromTransport over a transport using Kit's own bigint writer and parser. binary-core.js gained encodeField and getConstants after the layout runs; the code those runs timed is unchanged.",
     "The program client runs were taken later on the same machine with nothing else running, against @solana-program/system 0.16.0, token 0.18.0 and token-2022 0.20.2 on Kit 8.6.0. The Token-2022 client on the Artemis side is read from the published IDL at run time. Sizes are characters of unminified source for the program layer only. Samples for the two build rows sit at two levels about a factor of two apart on both sides; a repeat of the Node 26 run pinned to one core gave medians of 1.06 / 1.73 and 1.02 / 1.83 microseconds for them.",
     "The plan runs were taken later on the same machine with other programs running, against the planner of Kit 8.6.0, and the two transaction plans were deeply equal before timing. They used kit-transaction-core.js at blob 2b9662e50bf169db9c66956a00c1e5abd737b07b, which adds the running size to the source the transaction runs timed; the code those runs timed is unchanged. Kit's slowest rows are one plan per sample.",
-    "Resource estimates use a fixed response without a network or validator. One run per Node version, nine samples each, with the order of the libraries alternating."
+    "Resource estimates use a fixed response without a network or validator. One run per Node version, nine samples each, with the order of the libraries alternating.",
+    "The SubtleCrypto runs were taken on December 16, 2026 on the same machine with nothing else running. Every row times a function of Kit 8.6.0; the columns differ only in what answers crypto.subtle: the host's own SubtleCrypto, @solana/webcrypto-ed25519-polyfill 8.6.0 (with @noble/ed25519 3.3.0) installed over a host made to refuse Ed25519, and Artemis installed to serve Ed25519 and the digests. All three produced the same address, signature, answers and signed transaction before timing. Eleven samples a row, with the order of the columns alternating. They used webcrypto-core.js at blob 874b682fa89906c5c4241695e5632287ea508894, which differs from the one recorded here by the wording of one comment."
   ],
   "runs": [
     {
@@ -2561,6 +2564,270 @@
                 "iterations": 384,
                 "median": 102.09192708333366,
                 "samples": [101.39218749999894, 100.338541666666, 106.65885416666754, 110.50807291666587, 104.11666666666501, 102.09192708333366, 101.10520833333207, 101.08854166666721, 107.90911458333123]
+              }
+            ]
+          }
+        ]
+      },
+      "webcrypto": {
+        "unit": "microseconds per call of a Kit function",
+        "rounds": 11,
+        "providers": [
+          "host",
+          "kit-polyfill",
+          "artemis"
+        ],
+        "results": [
+          {
+            "operation": "key pair from 32 private key bytes",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 607.279,
+                "iterations": 43,
+                "samples": [616.295, 627.109, 590.87, 607.279, 584.64, 652.547, 596.179, 617.044, 728.581, 600.647, 599.935]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 234.471,
+                "iterations": 107,
+                "samples": [253.649, 236.456, 225.144, 252.847, 217.015, 233.349, 234.471, 223.993, 248.32, 224.935, 239.668]
+              },
+              {
+                "name": "artemis",
+                "median": 122.382,
+                "iterations": 192,
+                "samples": [128.821, 128.794, 128.203, 128.206, 122.382, 123.607, 119.422, 121.893, 119.742, 118.792, 121.539]
+              }
+            ]
+          },
+          {
+            "operation": "key pair from a 64-byte secret key, checked, a different key each time",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 469.596,
+                "iterations": 54,
+                "samples": [472.35, 465.524, 469.596, 460.224, 538.696, 465.367, 470.715, 478.5, 465.4, 486.881, 446.606]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 2113.75,
+                "iterations": 30,
+                "samples": [2089.54, 2091.437, 2121.477, 2081.75, 2187.05, 2155.087, 2092.89, 2114.7, 2055.027, 2375.297, 2113.75]
+              },
+              {
+                "name": "artemis",
+                "median": 324.855,
+                "iterations": 78,
+                "samples": [338.738, 330.151, 329.808, 324.855, 311.555, 306.281, 325.84, 326.606, 322.649, 315.401, 320.96]
+              }
+            ]
+          },
+          {
+            "operation": "generate a key pair",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 52.886,
+                "iterations": 510,
+                "samples": [53.513, 53.474, 50.064, 60.898, 48.576, 51.152, 58.701, 53.485, 48.451, 52.886, 50.067]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 8.142,
+                "iterations": 2694,
+                "samples": [9.5, 7.988, 7.867, 9.375, 8.142, 8.605, 8.042, 8.088, 8.094, 8.647, 8.777]
+              },
+              {
+                "name": "artemis",
+                "median": 61.527,
+                "iterations": 415,
+                "samples": [72.86, 60.515, 61.357, 63.799, 61.3, 61.456, 68.621, 60.438, 62.112, 61.527, 61.542]
+              }
+            ]
+          },
+          {
+            "operation": "generate a key pair signer, which needs its address",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 72.129,
+                "iterations": 326,
+                "samples": [79.523, 75.617, 79.201, 80.913, 72.129, 71.936, 69.491, 70.457, 72.632, 71.375, 70.163]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 214.911,
+                "iterations": 122,
+                "samples": [214.816, 220.363, 206.434, 240.548, 202.818, 238.623, 213.803, 218.325, 204.559, 217.654, 214.911]
+              },
+              {
+                "name": "artemis",
+                "median": 70.9,
+                "iterations": 345,
+                "samples": [70.9, 70.225, 75.371, 68.716, 70.177, 71.521, 68.855, 69.977, 71.885, 72.689, 71.391]
+              }
+            ]
+          },
+          {
+            "operation": "sign 200 bytes",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 39.46,
+                "iterations": 608,
+                "samples": [39.617, 43.147, 41.194, 40.763, 38.565, 38.632, 39.34, 38.793, 39.46, 42.005, 38.524]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 360.764,
+                "iterations": 70,
+                "samples": [350.871, 437.83, 363.807, 393.181, 356.83, 372.421, 360.764, 371.889, 349.557, 360.031, 350.156]
+              },
+              {
+                "name": "artemis",
+                "median": 62.918,
+                "iterations": 398,
+                "samples": [63.195, 64.101, 62.605, 62.01, 62.593, 61.589, 65.003, 65.889, 62.918, 63.556, 62.077]
+              }
+            ]
+          },
+          {
+            "operation": "verify 200 bytes with a key object held",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 102.318,
+                "iterations": 238,
+                "samples": [97.246, 100.849, 98.927, 111.44, 102.308, 102.594, 106.824, 101.516, 104.265, 106.1, 102.318]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 1621.633,
+                "iterations": 30,
+                "samples": [1611.113, 1633.62, 1621.633, 1741.66, 1593.333, 1612.803, 1636.743, 1590.21, 1653.82, 1598.043, 1637.2]
+              },
+              {
+                "name": "artemis",
+                "median": 77.651,
+                "iterations": 327,
+                "samples": [76.867, 77.424, 78.947, 77.089, 78.606, 78.333, 78.387, 76.062, 78.087, 77.328, 77.651]
+              }
+            ]
+          },
+          {
+            "operation": "verify 200 bytes from an address, a different one each time",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 141.276,
+                "iterations": 175,
+                "samples": [135.587, 135.305, 139.543, 138.708, 145.059, 141.276, 135.926, 167.813, 148.248, 141.538, 142.609]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 1669.483,
+                "iterations": 30,
+                "samples": [1622.257, 1670.67, 1666.127, 1666.223, 1676.337, 1761.153, 1639.087, 1669.483, 1622.51, 1708.093, 1683.983]
+              },
+              {
+                "name": "artemis",
+                "median": 213.296,
+                "iterations": 118,
+                "samples": [220.881, 206.911, 218.708, 216.575, 211.116, 230.064, 215.017, 211.368, 207.79, 210.479, 213.296]
+              }
+            ]
+          },
+          {
+            "operation": "verify 200 bytes from one address, again and again",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 136.115,
+                "iterations": 185,
+                "samples": [136.115, 134.145, 137.865, 148.572, 140.328, 131.496, 135.714, 128.672, 134.56, 143.904, 139.295]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 1669.843,
+                "iterations": 30,
+                "samples": [1669.43, 1677.7, 1677.17, 1664.567, 1715.147, 1669.843, 1642.3, 1675.017, 1669.55, 1768.777, 1645.2]
+              },
+              {
+                "name": "artemis",
+                "median": 99.289,
+                "iterations": 251,
+                "samples": [101.01, 102.97, 98.899, 100.391, 99.289, 98.484, 103.458, 117.215, 98.896, 98.471, 97.205]
+              }
+            ]
+          },
+          {
+            "operation": "address of a public key",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 22.275,
+                "iterations": 1153,
+                "samples": [21.468, 22.309, 21.714, 24.894, 21.973, 21.805, 21.343, 22.275, 23.021, 30.899, 22.745]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 7.492,
+                "iterations": 3269,
+                "samples": [7.585, 7.492, 7.714, 8.406, 7.406, 7.487, 7.44, 7.465, 8.362, 7.533, 7.407]
+              },
+              {
+                "name": "artemis",
+                "median": 7.561,
+                "iterations": 2982,
+                "samples": [7.763, 7.489, 7.566, 7.607, 7.484, 7.557, 7.434, 7.547, 8.192, 7.74, 7.561]
+              }
+            ]
+          },
+          {
+            "operation": "find an associated token address",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 365.083,
+                "iterations": 65,
+                "samples": [354.951, 384.406, 390.009, 358.968, 371.911, 365.64, 353.745, 369.512, 365.083, 348.805, 355.838]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 367.662,
+                "iterations": 66,
+                "samples": [362.674, 387.35, 364.839, 371.086, 361.929, 414.315, 353.135, 364.95, 377.736, 369.448, 367.662]
+              },
+              {
+                "name": "artemis",
+                "median": 317.154,
+                "iterations": 79,
+                "samples": [317.154, 310.757, 315.173, 321.795, 317.409, 363.335, 302.597, 336.18, 316.938, 328.361, 303.103]
+              }
+            ]
+          },
+          {
+            "operation": "sign a transfer message with its signers",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 189.666,
+                "iterations": 116,
+                "samples": [186.436, 183.601, 208.889, 178.071, 189.666, 331.587, 291.069, 194.747, 188.914, 217.829, 182.903]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 550.272,
+                "iterations": 43,
+                "samples": [544.586, 554.091, 540.198, 540.553, 544.409, 551.591, 553.974, 570.453, 550.272, 734.974, 540.421]
+              },
+              {
+                "name": "artemis",
+                "median": 173.958,
+                "iterations": 139,
+                "samples": [179.829, 177.69, 164.994, 164.83, 173.958, 174.553, 181.39, 164.589, 170.841, 189.798, 167.061]
               }
             ]
           }
@@ -5157,6 +5424,270 @@
                 "iterations": 400,
                 "median": 98.17650000000185,
                 "samples": [98.17650000000185, 97.90425000000141, 106.2090000000012, 96.69775000000072, 101.97349999999915, 99.87049999999954, 95.96324999999979, 104.09299999999803, 95.04824999999983]
+              }
+            ]
+          }
+        ]
+      },
+      "webcrypto": {
+        "unit": "microseconds per call of a Kit function",
+        "rounds": 11,
+        "providers": [
+          "host",
+          "kit-polyfill",
+          "artemis"
+        ],
+        "results": [
+          {
+            "operation": "key pair from 32 private key bytes",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 66.116,
+                "iterations": 374,
+                "samples": [64.967, 66.329, 66.116, 68.193, 78.784, 64.184, 65.549, 62.657, 68.671, 64.329, 68.656]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 141.087,
+                "iterations": 162,
+                "samples": [136.064, 146.398, 141.087, 139.623, 145.561, 149.154, 138.324, 137.065, 141.678, 132.144, 149.833]
+              },
+              {
+                "name": "artemis",
+                "median": 118.2,
+                "iterations": 205,
+                "samples": [139.537, 132.882, 123.467, 118.2, 116.549, 115.403, 117.362, 120.405, 119.169, 115.755, 116.979]
+              }
+            ]
+          },
+          {
+            "operation": "key pair from a 64-byte secret key, checked, a different key each time",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 171.874,
+                "iterations": 141,
+                "samples": [169.875, 166.215, 175.028, 176.314, 171.874, 166.644, 179.09, 176.181, 199.632, 165.782, 162.516]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 1071.407,
+                "iterations": 30,
+                "samples": [1106.103, 1129.84, 1071.407, 1030.353, 1050.363, 1073.753, 1101.75, 1039.74, 1151.49, 1046.19, 1029.88]
+              },
+              {
+                "name": "artemis",
+                "median": 303.963,
+                "iterations": 82,
+                "samples": [351.0, 319.821, 298.045, 296.77, 302.562, 303.963, 305.579, 388.517, 302.413, 295.62, 308.491]
+              }
+            ]
+          },
+          {
+            "operation": "generate a key pair",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 40.282,
+                "iterations": 641,
+                "samples": [40.282, 42.087, 42.788, 42.921, 41.075, 42.514, 38.86, 39.854, 37.749, 40.149, 38.778]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 5.15,
+                "iterations": 4715,
+                "samples": [5.125, 5.442, 5.15, 5.461, 4.523, 5.386, 4.478, 5.274, 4.709, 4.461, 5.205]
+              },
+              {
+                "name": "artemis",
+                "median": 58.67,
+                "iterations": 362,
+                "samples": [65.604, 57.945, 57.87, 57.315, 59.395, 58.67, 57.613, 57.964, 61.094, 66.787, 59.39]
+              }
+            ]
+          },
+          {
+            "operation": "generate a key pair signer, which needs its address",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 49.434,
+                "iterations": 497,
+                "samples": [48.414, 51.02, 47.585, 49.434, 61.252, 48.592, 50.582, 49.084, 49.367, 49.781, 49.515]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 125.521,
+                "iterations": 207,
+                "samples": [125.521, 133.507, 122.551, 131.617, 130.414, 120.361, 125.158, 130.113, 120.536, 125.59, 121.61]
+              },
+              {
+                "name": "artemis",
+                "median": 64.585,
+                "iterations": 389,
+                "samples": [66.208, 64.249, 65.887, 64.585, 63.607, 63.145, 65.787, 65.434, 64.088, 63.815, 65.249]
+              }
+            ]
+          },
+          {
+            "operation": "sign 200 bytes",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 36.586,
+                "iterations": 674,
+                "samples": [36.259, 36.8, 35.571, 36.675, 35.918, 36.887, 37.157, 36.102, 38.788, 36.586, 36.548]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 221.21,
+                "iterations": 100,
+                "samples": [210.683, 223.045, 262.323, 214.351, 215.173, 223.876, 229.289, 215.237, 246.954, 212.818, 221.21]
+              },
+              {
+                "name": "artemis",
+                "median": 61.258,
+                "iterations": 405,
+                "samples": [60.985, 64.75, 61.349, 60.62, 61.849, 63.042, 60.962, 60.6, 62.668, 60.891, 61.258]
+              }
+            ]
+          },
+          {
+            "operation": "verify 200 bytes with a key object held",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 85.842,
+                "iterations": 289,
+                "samples": [87.003, 85.842, 85.561, 85.526, 84.858, 87.573, 85.272, 88.414, 85.389, 86.507, 87.213]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 786.525,
+                "iterations": 32,
+                "samples": [772.994, 787.9, 773.672, 810.563, 769.659, 782.231, 791.956, 804.575, 820.75, 775.619, 786.525]
+              },
+              {
+                "name": "artemis",
+                "median": 75.656,
+                "iterations": 331,
+                "samples": [74.632, 75.092, 82.064, 86.359, 75.113, 76.048, 75.018, 75.774, 75.656, 74.702, 83.128]
+              }
+            ]
+          },
+          {
+            "operation": "verify 200 bytes from an address, a different one each time",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 111.234,
+                "iterations": 207,
+                "samples": [115.545, 111.234, 107.087, 110.577, 110.504, 108.706, 109.817, 120.244, 130.696, 116.084, 115.072]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 817.203,
+                "iterations": 30,
+                "samples": [812.637, 822.953, 820.777, 816.083, 806.03, 808.387, 810.483, 821.29, 838.47, 840.01, 817.203]
+              },
+              {
+                "name": "artemis",
+                "median": 199.896,
+                "iterations": 124,
+                "samples": [205.439, 199.896, 224.19, 204.931, 208.085, 199.105, 198.473, 200.195, 198.517, 198.712, 198.934]
+              }
+            ]
+          },
+          {
+            "operation": "verify 200 bytes from one address, again and again",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 117.469,
+                "iterations": 216,
+                "samples": [117.469, 131.58, 105.852, 109.22, 102.425, 111.358, 109.854, 136.124, 135.337, 118.18, 132.042]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 849.12,
+                "iterations": 30,
+                "samples": [821.327, 940.36, 810.597, 864.21, 835.537, 830.59, 819.357, 863.407, 871.82, 850.79, 849.12]
+              },
+              {
+                "name": "artemis",
+                "median": 90.16,
+                "iterations": 274,
+                "samples": [88.761, 92.912, 87.528, 90.932, 92.011, 96.589, 87.872, 88.368, 88.164, 93.76, 90.16]
+              }
+            ]
+          },
+          {
+            "operation": "address of a public key",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 6.62,
+                "iterations": 3753,
+                "samples": [6.62, 6.768, 6.294, 7.276, 6.966, 8.156, 7.604, 6.221, 6.221, 6.319, 6.329]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 5.298,
+                "iterations": 4682,
+                "samples": [5.146, 6.12, 5.298, 5.488, 5.123, 5.891, 5.86, 6.114, 4.884, 5.01, 4.884]
+              },
+              {
+                "name": "artemis",
+                "median": 5.283,
+                "iterations": 4861,
+                "samples": [5.272, 5.17, 5.576, 5.617, 7.214, 5.326, 5.283, 5.766, 5.047, 5.054, 5.069]
+              }
+            ]
+          },
+          {
+            "operation": "find an associated token address",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 196.189,
+                "iterations": 110,
+                "samples": [204.69, 195.093, 195.6, 196.189, 191.569, 196.8, 184.693, 211.897, 189.515, 204.432, 202.116]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 201.381,
+                "iterations": 106,
+                "samples": [201.381, 228.504, 192.04, 187.327, 203.894, 187.139, 183.125, 242.375, 191.606, 215.991, 219.885]
+              },
+              {
+                "name": "artemis",
+                "median": 160.735,
+                "iterations": 155,
+                "samples": [160.735, 168.6, 155.759, 157.454, 167.619, 160.744, 162.155, 181.703, 157.8, 158.688, 156.069]
+              }
+            ]
+          },
+          {
+            "operation": "sign a transfer message with its signers",
+            "measurements": [
+              {
+                "name": "host",
+                "median": 118.342,
+                "iterations": 194,
+                "samples": [112.746, 121.79, 149.943, 123.28, 117.471, 118.342, 120.273, 129.215, 116.243, 116.013, 113.368]
+              },
+              {
+                "name": "kit-polyfill",
+                "median": 318.749,
+                "iterations": 82,
+                "samples": [305.587, 325.429, 336.01, 318.628, 318.749, 316.623, 321.832, 318.249, 328.04, 330.467, 309.496]
+              },
+              {
+                "name": "artemis",
+                "median": 130.498,
+                "iterations": 195,
+                "samples": [130.803, 129.995, 129.082, 125.77, 133.049, 132.691, 130.498, 127.155, 131.429, 139.553, 126.987]
               }
             ]
           }

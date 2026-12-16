@@ -683,3 +683,29 @@ const typedPayerOffCurve: boolean = typedKitOffCurve(typedPayerAddress);
 const typedTransaction = typedSign(typedCompile({ feePayer: typedAddressBytes(typedPayerAddress), recentBlockhash: new Uint8Array(32), instructions: [], typedSigners: [typedPayer] }).transactionBytes, [typedPayer]);
 const typedValid: boolean = typedVerify(typedTransaction).valid;
 void [typedPayerOffCurve, typedValid];
+
+import { getAddressFromPublicKey as webAddress, signBytes as webSignBytes, verifySignature as webVerifySignature } from "@solana/kit";
+import {
+    createArtemisSubtleCrypto as webSubtle, installArtemisWebCrypto as webInstall, isArtemisCryptoKey as webIsKey,
+    type ArtemisCryptoKey as WebKey, type ArtemisSubtleCrypto as WebSubtle, type ArtemisWebCryptoInstallation as WebInstallation
+} from "@selenus/artemis-kit-adapter/webcrypto";
+// A key from the Artemis SubtleCrypto is passed to Kit where Kit asks for a CryptoKey, without a cast.
+const webCrypto: WebSubtle = webSubtle({ random: bytes => { bytes.fill(1); }, fallback: globalThis.crypto.subtle });
+const webInstalled: WebInstallation = webInstall({ ed25519: "artemis", digest: "auto" });
+const webServers: Promise<{ ed25519: "artemis" | "host"; digest: "artemis" | "host" }> = webInstalled.ready();
+async function webWithKit(): Promise<boolean> {
+    const pair = await webCrypto.generateKey("Ed25519", false, ["sign", "verify"]);
+    const held: CryptoKey = pair.privateKey;
+    const own: WebKey = await webCrypto.importKey("raw", new Uint8Array(32), { name: "Ed25519" }, true, ["verify"]);
+    const raw: ArrayBuffer = await webCrypto.exportKey("raw", own);
+    const jwk: string | undefined = (await webCrypto.exportKey("jwk", own)).x;
+    const signature: SignatureBytes = await webSignBytes(held, new Uint8Array(1));
+    const address: Address = await webAddress(pair.publicKey);
+    void [raw, jwk, address, webIsKey(held), (await webCrypto.digest("SHA-256", new Uint8Array(1))).byteLength];
+    return webVerifySignature(pair.publicKey, signature, new Uint8Array(1));
+}
+void [webServers, webWithKit, webInstalled.uninstall];
+// @ts-expect-error Ed25519 is served by the host or here, not by a third party
+webInstall({ ed25519: "host" });
+// @ts-expect-error a JSON Web Key is exported as an object, not as bytes
+webCrypto.exportKey("jwk", {} as WebKey).then((bytes: ArrayBuffer) => bytes);

@@ -392,7 +392,7 @@ A string seed is UTF-8, as in Kit, with one difference: a lone surrogate is refu
 
 Field arithmetic uses fifteen 17-bit limbs held in doubles and scalar arithmetic thirteen 21-bit limbs, so signing and derivation involve no bigint. The fixed-base multiplication reads its table through masks, never by a secret index, and takes the same steps for every scalar. That is care, not a guarantee: JavaScript engines make no constant-time promise, and this code has had no independent audit. Keep user funds behind a wallet, Seed Vault or a hardware signer; use these keys for servers, tests, session keys and verification.
 
-Not covered: writing key files, WebCrypto `CryptoKey` interop, and Kit's error codes.
+Not covered: writing key files and Kit's error codes. Kit's own functions take `CryptoKey` objects; the /webcrypto entry point, below, makes them from this code.
 
 Evidence: `keys.contract.cjs` compares hashes with Node's at every length across the block boundaries, runs the RFC 8032 vectors, compares 1,200 generated keys and signatures with Node's Ed25519, checks the curve test against a bigint reference on generated and special encodings, compares 1,500 derivations with an independent one, compares a prepared verifier with the plain check and with signatures made by Node at both sizes of its table, on the twelve published edge cases, on S + L, on small-order keys and on a key that is not a point, and loads the source with its internals visible to test field products at their stated bound (limbs of ±2^20) and scalar reduction at every boundary of the group order against bigint, and to compare the walk's squares and inverses with bigint powers on values near zero, near the prime, around every power of two and with limbs at their bound, then again with the walk cut to three turns so that the squarings answer. The pinned script compares keys, signatures, derived addresses and signature text with Kit 8.6.0. A seeded-fault check outside the repository changed the source in 60 places; the tests failed for 59 of them. The one that passed compares 31 of the 32 bytes of R; it changes no reachable outcome, because R is hashed into the challenge and a changed R gives a different point. For the curve test, the open inverse, the tables and the prepared verifier, changing one operator or constant at a time made 923 faulty copies of the source, and the tests fail on 808. The 115 that pass were read: buffers one element longer than needed and loops that run over an element that is always zero, signed and unsigned shifts of values that are never negative, other valid choices of the walk's step rule and its limit, values the squarings answer identically when the walk hands over, work that is done and not needed (a coordinate computed and unused, a chain one step longer, an inverse nobody reads), and the comparison of R again.
 
@@ -478,7 +478,101 @@ bench-keys.cjs asserts that both sides produce the same keys, signatures, addres
 | Find an associated token address | 8.7 / 216 | 8.8 / 395 |
 | Compile and sign a transfer message | 63.2 / 130 | 62.9 / 194 |
 
-Kit signs and verifies through the platform's native Ed25519, and for a single signature or a single verification that is faster than this JavaScript: about 1.5 to 1.9 times for signing, and 1.2 to 1.5 times for one verification when both start from the address (1.7 to 2.0 times when Kit already holds an imported key). A key that is checked again and again is the other way round: a verifier from `createArtemisVerifier`, once its table is complete, verifies in 70 to 72 µs against the 91 to 102 µs of Kit's call with its key imported, and twenty signatures of one key take less time here than there even counting the 270 µs the table costs to build. A verifier used for a single check costs more than the plain call (225 and 232 µs), which is why the plain call does not build one. Artemis is also ahead where Kit's cost is the route to the primitive instead of the primitive: importing a key (several WebCrypto calls per key in Kit), deriving an address (one awaited digest and a bigint curve test per bump in Kit; one digest and a square-root-free curve test here, which took 30.6 µs before that test replaced a square root) and signing a transaction message (Kit compiles the message first, and compiling dominates). Key import shows how much this depends on the runtime: Kit's took 624 µs on Node 22 and 66.1 µs on Node 26. Where WebCrypto Ed25519 is missing, as on Hermes, Kit needs a polyfill and none of Kit's figures apply; that configuration was not measured. One machine, one run per Node version, taken on December 16, 2026 with nothing else running; [raw samples](bench-kit-results.json).
+Kit signs and verifies through the platform's native Ed25519, and for a single signature or a single verification that is faster than this JavaScript: about 1.5 to 1.9 times for signing, and 1.2 to 1.5 times for one verification when both start from the address (1.7 to 2.0 times when Kit already holds an imported key). A key that is checked again and again is the other way round: a verifier from `createArtemisVerifier`, once its table is complete, verifies in 70 to 72 µs against the 91 to 102 µs of Kit's call with its key imported, and twenty signatures of one key take less time here than there even counting the 270 µs the table costs to build. A verifier used for a single check costs more than the plain call (225 and 232 µs), which is why the plain call does not build one. Artemis is also ahead where Kit's cost is the route to the primitive instead of the primitive: importing a key (several WebCrypto calls per key in Kit), deriving an address (one awaited digest and a bigint curve test per bump in Kit; one digest and a square-root-free curve test here, which took 30.6 µs before that test replaced a square root) and signing a transaction message (Kit compiles the message first, and compiling dominates). Key import shows how much this depends on the runtime: Kit's took 624 µs on Node 22 and 66.1 µs on Node 26. Where WebCrypto Ed25519 is missing, as on Hermes, Kit needs a polyfill and none of Kit's figures apply; Kit over its polyfill and over Artemis is measured, on Node, under the next heading. One machine, one run per Node version, taken on December 16, 2026 with nothing else running; [raw samples](bench-kit-results.json).
+
+## Ed25519 in SubtleCrypto without a polyfill package
+
+Kit reaches Ed25519 and SHA-256 through `crypto.subtle`. Where a runtime's SubtleCrypto has no Ed25519, a Kit application installs `@solana/webcrypto-ed25519-polyfill`, which brings `@noble/ed25519` with it. The /webcrypto entry point does that job with the Ed25519 and the hashes of /keys and no dependency. Kit is neither changed nor wrapped: its own functions run as they are, over a `crypto.subtle` that answers.
+
+```js
+import { installArtemisWebCrypto } from "@selenus/artemis-kit-adapter/webcrypto";
+import { generateKeyPairSigner, getProgramDerivedAddress, signBytes } from "@solana/kit";
+
+const installed = installArtemisWebCrypto();    // once, before the first Kit call
+const signer = await generateKeyPairSigner();   // Kit's own function
+await installed.ready();                        // { ed25519: "host" or "artemis", digest: "host" or "artemis" }
+```
+
+| Export | What it gives |
+| --- | --- |
+| `installArtemisWebCrypto(options?)` | Makes `crypto.subtle` answer for Ed25519, SHA-256 and SHA-512 on `globalThis`, or on `options.target`. Returns `{ ed25519, digest, ready(), uninstall() }` |
+| `createArtemisSubtleCrypto(options?)` | The same six methods as an object, with nothing global changed. `options.fallback` is a SubtleCrypto that receives every call for another algorithm or with a key made elsewhere |
+| `isArtemisCryptoKey(value)` | Whether a key object was made here |
+
+The six methods are the ones Kit calls: `generateKey`, `importKey`, `exportKey`, `sign` and `verify` for Ed25519, and `digest` for SHA-256 and SHA-512. Keys are read and written as `raw` and `spki` (public), `pkcs8` (private) and `jwk` (either), in the bytes RFC 8410 and RFC 8037 give them. The work is done on the calling thread, not handed to another.
+
+What installing changes depends on what is there:
+
+- No `crypto` at all: `crypto`, `crypto.subtle` and `crypto.getRandomValues` are defined, the last drawing from `options.random`. A generated key needs random bytes and there is no weaker fallback: without a source, `generateKey` rejects.
+- `crypto` with `getRandomValues` and no `subtle`, which is Hermes once a random-values package is installed: `crypto.subtle` is added and the host's `getRandomValues` is left alone.
+- `crypto.subtle` present: the six methods are covered by properties of that object and each call is routed. A call for another algorithm, or with a key the host made, reaches the host with its arguments as given. With `ed25519: "auto"`, the default, the host is asked once whether it has Ed25519, by generating a key that cannot be extracted; if it has, it goes on serving Ed25519 and no key is ever made here. `ed25519: "artemis"` serves Ed25519 here without asking. `digest` works the same way: `"auto"` leaves the two hashes to a host that has `digest`, and `"artemis"` serves them here.
+
+`uninstall()` puts back every property as it was found, descriptor for descriptor. A SubtleCrypto that is frozen is refused with a `TypeError` and left as it was.
+
+A key object has `type`, `extractable`, `algorithm` and `usages`, the `CryptoKey` tag and nothing else, and TypeScript accepts it where Kit asks for a `CryptoKey`. Its material is in a map inside the module, keyed weakly by the object: nothing on the object leads to it, and it goes when the object does. Import copies the bytes it is given and export returns a new copy, so nothing a caller does to an array afterwards changes a key. A key that is not extractable refuses export in every format. That is a rule this code keeps and not a property of the memory. As with Kit's polyfill, code running in the same JavaScript context is inside the boundary; the cautions under Keys apply here unchanged, and a key that guards funds belongs in a wallet, Seed Vault or a hardware signer.
+
+Verification is the validator's strict rule, as in /keys. A public key's first check is done plainly; from its second, the key has a table of its multiples and a check is a sum of table entries. The count belongs to the public key and not to the key object, because code that starts from an address, as Kit's `getPublicKeyFromAddress` followed by `verifySignature` does, makes a new key object for every check. The sixteen public keys used last are remembered by their bytes, which are public; a table is 23 KB.
+
+### Differences from the host's SubtleCrypto
+
+`webcrypto-host.contract.cjs` puts 738 calls, valid and invalid, to Node's SubtleCrypto and to this one, and compares what each resolves with, or the name of what it rejects with. On Node 26.15.0, 710 are answered alike. The other 28:
+
+- 16 encodings that Node reads and this code refuses with `DataError`: a JSON Web Key whose `x` is padded, uses the `+/` alphabet or has stray bits in its last character; a public key whose bit string claims unused bits; a key followed by another byte; a private key marked as the version that may carry a public key.
+- 12 calls that sign or verify under `ECDSA` with an Ed25519 key. Node rejects with `TypeError` for want of a hash before it looks at the key. Here the key is looked at first and the answer is `InvalidAccessError`.
+
+Node 22 answers more of them differently from Node 26 and from the Web Cryptography specification, 43 on 22.16.0 and 48 on 22.24.0: it judges the fields of a JSON Web Key before the usages asked for, names one refusal `InvalidAccessException`, and from 22.22 refuses to export a key in a format that does not fit its kind as `NotSupportedError`, where the specification says `InvalidAccessError`. This code follows the specification.
+
+Hosts are not of one mind about which signatures verify. On the twelve published edge cases of ed25519-speccheck, Node 26.15.0 gives the validator's row, which is the row this code gives: only case 3 is accepted. Node 22.16.0 also accepts cases 0, 1, 2 and 11.
+
+### Differences from Kit's polyfill
+
+`upstream.contract.mjs` installs `@solana/webcrypto-ed25519-polyfill` 8.6.0 over a host made to refuse Ed25519, which is the only state in which that package serves it, and puts the same questions to the host, to the polyfill and to this code. All three agree on honest keys, messages and signatures. On the rest:
+
+| Case | Host and Artemis | Polyfill 8.6.0 |
+| --- | --- | --- |
+| Data given as a view that is not a `Uint8Array` and starts inside its buffer | Sign the bytes the view covers | Signs the whole buffer behind the view |
+| Data that is not bytes at all, such as a string | `TypeError` | Signs something |
+| The caller clears the array a key was imported from | The key is unchanged | The key changes with the array |
+| The caller clears the bytes an export returned | The key is unchanged | The key changes with them |
+| A private key imported with no usages | `SyntaxError` | A key that can do nothing |
+| `exportKey("spki", ...)` | The SubjectPublicKeyInfo | Throws |
+| Cases 4 and 5 of ed25519-speccheck, which satisfy only the equation multiplied by the cofactor | Refused by Artemis, as by a validator | Accepted |
+
+Kit's own functions always hand SubtleCrypto a `Uint8Array` or an `ArrayBuffer`, so the first row concerns code that calls `crypto.subtle` itself. The last row does not include the host, because hosts differ on it (above); the polyfill's source notes that `@noble/ed25519` evaluates the cofactored equation where the Solana runtime uses the cofactorless one.
+
+The polyfill supplies five methods and no `digest`, and its Ed25519 hashes through `crypto.subtle.digest`. On a runtime with random bytes and no SubtleCrypto, which is what Hermes offers, a key can be imported under the polyfill and nothing can be done with it: the pinned script shows Kit's `signBytes`, `getPublicKeyFromPrivateKey`, `createKeyPairFromPrivateKeyBytes`, `generateKeyPairSigner` and `getProgramDerivedAddress` all rejecting there for want of a digest. Under /webcrypto the same runtime gives the results the host's own SubtleCrypto gives, in the same script.
+
+### Evidence
+
+`webcrypto.contract.cjs` needs nothing from Node and runs on Hermes as it is. It takes the RFC 8032 keys through every format and expects the RFC's signatures; checks that a key object shows what a `CryptoKey` shows, has no property of its own, serialises to `{}` and is not imitated by an object with the same properties; clears and overwrites every array given to an import or returned by an export and checks the key again; expects 101 refusals by the name the specification gives each; passes data through every kind of view at an offset; refuses shared memory; compares verification with `verifyArtemisSignature` over a key held and over a key made again for every check, across more keys than are remembered at once, with changed signatures, S + L, a stranger's key, an encoding that is no point and a key of small order; and installs over bare targets and over recording hosts with and without Ed25519, with and without `digest`, frozen, and with methods of their own, checking what reaches the host and that `uninstall()` leaves each as it was found. `webcrypto-host.contract.cjs` passes keys between Node's SubtleCrypto and this one in every format over 40 seeds, compares both digests with `node:crypto` at every length up to 300, and makes the 738 comparisons above; it passes on Node 22.16.0, 22.24.0 and 26.15.0. The pinned script runs Kit 8.6.0's own key, address, signer and transaction-signing functions over the host and then over this code in four states (wrapped over the host, a runtime with random bytes only, a runtime with no `crypto`, and left to choose) and expects identical results, down to the signed transaction's bytes. `consumer.ts` passes a key from here to Kit's `signBytes`, `verifySignature` and `getAddressFromPublicKey` without a cast. `browser-check.cjs` passes keys and signatures between this code and the browser's own Ed25519; headless Chrome 159 and Edge 159 passed on December 16, 2026.
+
+A seeded-fault check outside the repository changed one operator, constant or statement of the source at a time, 515 times, on Node 26. The tests failed for 434 and did not finish for 4. Of the 77 that passed, 19 change the wording of an error message; 20 are in the Base64url code and cannot matter for a key of exactly 32 bytes, the only length it is given; 12 change or remove the clearing of a temporary copy of key bytes, which no caller can observe; 10 change when a remembered key gets its table, which changes time and no answer; and 16 leave every outcome as it was: a check whose failure the next statement reports with the same error, a comparison that runs past the last byte, a letter no algorithm name contains. All 77 were read. The first pass of the same check is why shared memory is refused: the tests did not notice that it was accepted, and the host refuses it. That pass also found a dozen places the tests did not reach, among them a JSON Web Key whose public half is wrong in its first byte, the first Ed25519 call to a host that has not yet been asked, and a second `uninstall()` after another install; each now has a test.
+
+It has not been run on Hermes on a device. The test file was bundled and compiled to Hermes bytecode the way the device tests are, and the same bundle passes on Node with `crypto`, `DOMException` and `SharedArrayBuffer` removed, which is the nearest desk check.
+
+### SubtleCrypto benchmark against Kit's polyfill
+
+bench-webcrypto.cjs times functions of Kit 8.6.0 and nothing else. The columns differ only in what answers `crypto.subtle`: the host's own SubtleCrypto, Kit's polyfill 8.6.0 (with `@noble/ed25519` 3.3.0) installed over a host made to refuse Ed25519, and Artemis installed with `ed25519: "artemis"` and `digest: "artemis"`. All three give the same address, signature, answers and signed transaction before anything is timed. One run per Node version on an Intel Core i9-13900K (Windows 11), microseconds per call, medians of 11 samples, host / Kit's polyfill / Artemis:
+
+| Kit function | Node 26.15.0 | Node 22.16.0 |
+| --- | ---: | ---: |
+| Key pair from 32 private key bytes (`createKeyPairFromPrivateKeyBytes`) | 66.1 / 141 / 118 | 607 / 234 / 122 |
+| Key pair from a 64-byte secret key, a different key each time (`createKeyPairFromBytes`) | 172 / 1,071 / 304 | 470 / 2,114 / 325 |
+| Generate a key pair (`generateKeyPair`) | 40.3 / 5.15 / 58.7 | 52.9 / 8.14 / 61.5 |
+| Generate a signer, which needs its address (`generateKeyPairSigner`) | 49.4 / 126 / 64.6 | 72.1 / 215 / 70.9 |
+| Sign 200 bytes (`signBytes`) | 36.6 / 221 / 61.3 | 39.5 / 361 / 62.9 |
+| Verify 200 bytes with a key in hand (`verifySignature`) | 85.8 / 787 / 75.7 | 102 / 1,622 / 77.7 |
+| Verify 200 bytes from an address, a different one each time | 111 / 817 / 200 | 141 / 1,669 / 213 |
+| Verify 200 bytes from one address, again and again | 117 / 849 / 90.2 | 136 / 1,670 / 99.3 |
+| Address of a public key (`getAddressFromPublicKey`) | 6.62 / 5.30 / 5.28 | 22.3 / 7.49 / 7.56 |
+| Find an associated token address (`getProgramDerivedAddress`) | 196 / 201 / 161 | 365 / 368 / 317 |
+| Sign a transfer message with its signers (`signTransactionMessageWithSigners`) | 118 / 319 / 130 | 190 / 550 / 174 |
+
+Against the package it replaces, Artemis is faster in every row but two. Loading a key from 32 bytes takes 1.2 to 1.9 times as long under the polyfill, signing 3.6 to 5.7 times, verifying with a key in hand 10 to 21 times, verifying from an address 4.1 to 7.8 times for an address not seen before and 9.4 to 17 times for one that is, loading a 64-byte secret key (which Kit checks by signing and verifying) 3.5 to 6.5 times, and signing a transfer with its signers 2.5 to 3.2 times. The address of a public key costs the same. The row the polyfill wins is `generateKeyPair`, by 7.6 to 11 times: it draws 32 random bytes and puts off deriving the public key, where this code derives it at once. The next row is the same call followed by the first use of the key, Kit's `generateKeyPairSigner`, and there the polyfill takes 2.0 to 3.0 times as long.
+
+Finding an associated token address improves only by the digest, because the rest of that time is Kit's own derivation, which this entry point does not replace; `findArtemisProgramAddress` in /keys does it in 8.7 µs.
+
+Against a host that has Ed25519, this is JavaScript beside native code, and "auto" leaves Ed25519 with such a host for that reason. The host signs in about 60% of the time, generates a key in 70 to 86% and verifies under an address it has not seen in 56 to 66%. Artemis is ahead of the host where the key is used again (a key in hand, or one address verified repeatedly), in the address of a public key and in finding an associated token address, and on Node 22 in importing a key, which that version does slowly. One machine, one run a version; not a device or a browser.
 
 ## Off-chain messages
 
@@ -1439,7 +1533,7 @@ Five samples per side, one plan per sample for Kit; the two plans were asserted 
 | Find an associated token address | 0.82 ms |
 | Compile and sign a transfer message | 1.99 ms |
 
-There is no Kit column. Kit signs through WebCrypto, Hermes has none, and which polyfill an application installs (a native module or a JavaScript one) decides Kit's figure. These are pure JavaScript Ed25519 on an interpreter: usable for a wallet action, and slower than a native signer would be. The rows are from December 14, 2026. Verification and the finding of a derived address have changed since (tables for verification, a curve test without a square root) and have not been measured on the device again, and a prepared verifier has not been measured there at all.
+There is no Kit column. Kit signs through WebCrypto, Hermes has none, and which polyfill an application installs (a native module or a JavaScript one) decides Kit's figure. These are pure JavaScript Ed25519 on an interpreter: usable for a wallet action, and slower than a native signer would be. The rows are from December 14, 2026. Verification and the finding of a derived address have changed since (tables for verification, a curve test without a square root) and have not been measured on the device again, and a prepared verifier has not been measured there at all. Nor has /webcrypto, which adds a key object and a promise to each of these calls and no arithmetic.
 
 ### Resource estimates on Hermes
 

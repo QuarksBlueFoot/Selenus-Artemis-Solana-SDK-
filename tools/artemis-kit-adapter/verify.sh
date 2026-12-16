@@ -41,6 +41,8 @@ node --test ${ARTEMIS_TEST_CONCURRENCY:+--test-concurrency="$ARTEMIS_TEST_CONCUR
   tools/artemis-kit-adapter/key-pool.contract.cjs \
   tools/artemis-kit-adapter/keys.contract.cjs \
   tools/artemis-kit-adapter/keys-engine.contract.cjs \
+  tools/artemis-kit-adapter/webcrypto.contract.cjs \
+  tools/artemis-kit-adapter/webcrypto-host.contract.cjs \
   tools/artemis-kit-adapter/signers.contract.cjs \
   tools/artemis-kit-adapter/legacy.contract.cjs \
   tools/artemis-kit-adapter/kit-transaction.contract.cjs \
@@ -77,6 +79,7 @@ printf '{"name":"artemis-local-consumer","version":"1.0.0","private":true}\n' > 
   node -e 'const v=require("@selenus/artemis-kit-adapter/v1");if(typeof v.compileArtemisV1!=="function"||typeof v.prepareArtemisV1!=="function"||typeof v.prepareArtemisV1WithBudget!=="function")process.exit(1)'
   node --input-type=module -e 'import { measureArtemisV1, prepareArtemisV1, prepareArtemisV1WithBudget } from "@selenus/artemis-kit-adapter/v1";if(typeof measureArtemisV1!=="function"||typeof prepareArtemisV1!=="function"||typeof prepareArtemisV1WithBudget!=="function")process.exit(1)'
   node -e 'const k=require("@selenus/artemis-kit-adapter/keys");if(k.createArtemisKeyPair(new Uint8Array(32)).address!=="4zvwRjXUKGfvwnParsHAS3HuSVzV5cA4McphgmoCtajS")process.exit(1)'
+  node -e 'const { createArtemisSubtleCrypto }=require("@selenus/artemis-kit-adapter/webcrypto");const s=createArtemisSubtleCrypto();(async()=>{const d=new Uint8Array(48);d.set([48,46,2,1,0,48,5,6,3,43,101,112,4,34,4,32]);const k=await s.importKey("pkcs8",d,"Ed25519",true,["sign"]);const j=await s.exportKey("jwk",k);if(j.x!=="O2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik"||(await s.sign("Ed25519",k,new Uint8Array(1))).byteLength!==64)process.exit(1)})()'
   node --input-type=module -e 'import { createArtemisKeyPairSigner, signArtemisKitTransactionMessage, verifyArtemisKitTransaction } from "@selenus/artemis-kit-adapter/signers";const payer=createArtemisKeyPairSigner(new Uint8Array(32));const signed=await signArtemisKitTransactionMessage({version:0,feePayer:payer,instructions:[]});if(!verifyArtemisKitTransaction(signed).valid)process.exit(1)'
   node -e 'const { createArtemisRpc }=require("@selenus/artemis-kit-adapter/rpc-api");const rpc=createArtemisRpc({request:async body=>JSON.stringify({jsonrpc:"2.0",id:JSON.parse(body).id,result:{context:{slot:5},value:18446744073709551615n.toString()}}).replace(/"(\d{20})"/,"$1")});rpc.getBalance("1".repeat(32)).send().then(r=>{if(r.value!==18446744073709551615n||r.context.slot!==5n)process.exit(1)})'
   node --input-type=module -e 'import { artemisAccountFilters } from "@selenus/artemis-kit-adapter/accounts";import { compileArtemisLayout } from "@selenus/artemis-kit-adapter/binary";const filters=artemisAccountFilters(compileArtemisLayout({kind:"struct",fields:[["owner","address"],["amount","u64"]]}),{amount:1n});if(filters.length!==2||filters[0].dataSize!==40n||filters[1].memcmp.offset!==32n||filters[1].memcmp.bytes!=="AQAAAAAAAAA=")process.exit(1)'
@@ -113,6 +116,7 @@ cp tools/artemis-kit-adapter/core-consumer.ts "$work/core-consumer/consumer.cts"
   node --input-type=module -e 'import { artemisSolAmounts, artemisSol, ArtemisAmountError } from "@selenus/artemis-core/amounts";if(artemisSolAmounts.decode(artemisSolAmounts.encode(artemisSol("2"))).raw!==2000000000n)process.exit(1);try{artemisSol("1.0000000001");process.exit(1)}catch(error){if(!(error instanceof ArtemisAmountError)||error.reason!=="precision-loss")process.exit(1)}'
   node --input-type=module -e 'import { createArtemisDataPublisher, createArtemisStreamStore, ArtemisReactiveError } from "@selenus/artemis-core/reactive";const p=createArtemisDataPublisher();const s=createArtemisStreamStore({createDataPublisher:()=>p,dataChannelName:"d",errorChannelName:"e"});s.connect();await null;await null;p.publish("d",7);if(s.getState().data!==7||typeof ArtemisReactiveError!=="function")process.exit(1)'
   node --input-type=module -e 'import { createArtemisMlDsaKeyPair, createArtemisMlDsaVerifier, findArtemisTypedSignerAddress, artemisShake256 } from "@selenus/artemis-core/typed-signers";const pair=createArtemisMlDsaKeyPair(new Uint8Array(32).fill(2));const message=artemisShake256(new Uint8Array(3),40);const verifier=createArtemisMlDsaVerifier(pair.publicKey);const [address,bump]=findArtemisTypedSignerAddress({scheme:1,publicKey:pair.publicKey});if(!verifier.verify(pair.sign(message,{deterministic:true}),message)||verifier.address!==address||pair.bump!==bump||pair.publicKey.length!==1312)process.exit(1)'
+  node --input-type=module -e 'import { installArtemisWebCrypto, isArtemisCryptoKey } from "@selenus/artemis-core/webcrypto";const target={};const installed=installArtemisWebCrypto({target,random:bytes=>bytes.fill(7)});const subtle=target.crypto.subtle;const pair=await subtle.generateKey("Ed25519",false,["sign","verify"]);const data=new Uint8Array(3);if(!isArtemisCryptoKey(pair.privateKey)||!(await subtle.verify("Ed25519",pair.publicKey,await subtle.sign("Ed25519",pair.privateKey,data),data))||(await subtle.digest("SHA-256",data)).byteLength!==32)process.exit(1);installed.uninstall();if("crypto" in target)process.exit(1)'
   node --input-type=module -e 'import { artemisOffchainMessage, compileArtemisOffchainMessage, partiallySignArtemisOffchainEnvelope, verifyArtemisOffchainEnvelope } from "@selenus/artemis-core/offchain";import { createArtemisKeyPair, createArtemisKeyPairSigner } from "@selenus/artemis-core";const [a,b]=[1,2].map(n=>createArtemisKeyPair(new Uint8Array(32).fill(n)));const message=artemisOffchainMessage("hello",{signatories:[a.address,b.address],applicationDomain:a.address});const half=await partiallySignArtemisOffchainEnvelope([createArtemisKeyPairSigner(b)],compileArtemisOffchainMessage(message));const report=verifyArtemisOffchainEnvelope(half);if(message.content.format!==0||report.valid||report.missing.join()!==a.address||report.invalid.length!==0)process.exit(1)'
   node --input-type=module -e 'import { createArtemisConfirmationTracker } from "@selenus/artemis-core/confirmation";import { createArtemisKeyPairSigner, signArtemisKitTransactionMessage, getArtemisKitTransactionSignature } from "@selenus/artemis-core";const payer=createArtemisKeyPairSigner(new Uint8Array(32).fill(1));const transaction=await signArtemisKitTransactionMessage({version:"legacy",feePayer:payer,lifetimeConstraint:{blockhash:"1".repeat(32),lastValidBlockHeight:4n},instructions:[]});let copies=0;const rpc={sendTransaction:()=>({send:async()=>{copies++;return"s"}}),getSignatureStatuses:s=>({send:async()=>({context:{slot:9n},value:s.map(()=>null)})}),getEpochInfo:()=>({send:async()=>({absoluteSlot:8n,blockHeight:5n})})};const outcome=await createArtemisConfirmationTracker(rpc,{pollIntervalMs:1,lifetimeCheckDelayMs:0}).sendAndWatch(transaction);if(outcome.status!=="expired"||outcome.blockHeight!==5n||outcome.signature!==getArtemisKitTransactionSignature(transaction)||copies!==1)process.exit(1)'
 )
@@ -134,12 +138,14 @@ fi
 # The program clients are the ones generated from the IDLs the bundled programs are read from.
 # whatwg-fetch and abort-controller are what React Native installs as fetch and AbortController.
 # @noble/post-quantum is the ML-DSA-44 the typed signers are compared with.
+# @solana/webcrypto-ed25519-polyfill is Kit's own stand-in for Ed25519 in SubtleCrypto, compared with /webcrypto.
 npm install --prefix "$work/adapter" --no-save --package-lock=false --ignore-scripts --no-audit --no-fund \
   @solana/kit@8.6.0 @solana/rpc-spec-types@8.6.0 typescript@5.9.3 @types/node@22.15.3 \
   @solana-program/system@0.16.0 @solana-program/token@0.18.0 @solana-program/compute-budget@0.20.0 \
   @solana-program/memo@0.16.0 @solana-program/address-lookup-table@0.16.0 @solana-program/stake@0.11.0 \
   @solana-program/record@0.6.0 @solana-program/token-2022@0.20.2 \
-  whatwg-fetch@3.6.20 abort-controller@3.0.0 @noble/post-quantum@0.8.0
+  whatwg-fetch@3.6.20 abort-controller@3.0.0 @noble/post-quantum@0.8.0 \
+  @solana/webcrypto-ed25519-polyfill@8.6.0
 # The IDLs are fetched at fixed commits and checked against recorded hashes; the
 # bundled programs must be exactly what the reader makes of them.
 node tools/artemis-kit-adapter/build-solana-programs.cjs --fetch "$work/idl"
@@ -168,6 +174,7 @@ if [[ "${ARTEMIS_BENCHMARK:-0}" == 1 ]]; then
   node --expose-gc tools/artemis-kit-adapter/bench-transaction.cjs --kit "$work/adapter"
   node --expose-gc tools/artemis-kit-adapter/bench-layout.cjs --kit "$work/adapter"
   node tools/artemis-kit-adapter/bench-keys.cjs --kit "$work/adapter"
+  node tools/artemis-kit-adapter/bench-webcrypto.cjs --kit "$work/adapter"
   node tools/artemis-kit-adapter/bench-rpc-api.cjs --kit "$work/adapter"
   node tools/artemis-kit-adapter/bench-programs.cjs --kit "$work/adapter" --idl "$work/idl"
   node tools/artemis-kit-adapter/bench-plans.cjs --kit "$work/adapter"
