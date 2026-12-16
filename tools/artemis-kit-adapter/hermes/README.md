@@ -12,7 +12,7 @@ It exists because desktop Node says little about a phone. Hermes has no optimizi
 
 `harness/` stands in for the parts of Node the test files use (`node:test`, `node:assert` and a few others). Tests that need Node itself stay on the desk: `signers` and `keys` (Node's crypto as the reference), `text-runtime` and `binary-collections` (Node's `vm`), and the packaging checks. `keys-engine` covers the key code on the device against a digest computed on Node.
 
-With `--kit`, a benchmark bundle includes Kit's React Native build and the `TextDecoder` polyfill a Kit application has to install on Hermes.
+With `--kit`, a benchmark bundle includes Kit's React Native build and the `TextDecoder` polyfill a Kit application has to install on Hermes. It also includes `@noble/post-quantum`, which the typed signers benchmark sets beside Artemis because Kit has no ML-DSA.
 
 ## Use
 

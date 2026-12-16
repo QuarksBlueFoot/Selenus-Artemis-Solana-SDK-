@@ -510,6 +510,75 @@ The bytes are Kit's wherever both accept the input. These are the inputs where t
 
 The [off-chain message tests](offchain.contract.cjs) write both layouts out by hand and compare, cut and change the bytes at every position of the preamble, and check the size limits at their boundaries. Seeding 72 single faults into the source made the tests fail 72 times. The upstream comparison encodes 3,000 generated messages with both libraries, damages each once and requires that whatever Artemis reads, Kit reads the same, apart from a NUL or byte order mark that the damage made and Kit drops; it signs and verifies envelopes in both directions, with Kit's signers inside Artemis and Artemis's signers inside Kit. The tests pass on Node 22 and 26, with `TextDecoder` and `crypto` removed, and on Hermes on a Seeker. No wallet has signed one of these messages in these tests: the message signers are in-process.
 
+## Typed signers and ML-DSA-44 (proposed)
+
+The `/typed-signers` entry point implements [SIMD-0759, Typed Transaction Signers](https://github.com/solana-foundation/solana-improvement-documents/pull/759), the proposal of December 8, 2026 for transactions that a post-quantum key can sign. **The proposal's status is Idea.** No cluster accepts these transactions, the layout may change or be withdrawn, and the proposal does not yet define the ID of a V2 transaction, so nothing here returns one. The code follows the proposal's text at revision `7058bab1f6cdce3dd1e33a7f7b1e9e3175daa7d5` and says so in `ARTEMIS_TYPED_SIGNER_PROPOSAL`. It is for building and testing wallets, signers and tools before the network changes, not for holding funds. It has not been audited, and a JavaScript engine makes no promise about timing.
+
+What the proposal defines:
+
+- A V2 transaction is a V1 message under version byte 130, then one entry for each signer. An entry starts with its scheme. An Ed25519 entry is the 64-byte signature, 65 bytes in all. An ML-DSA-44 entry is a bump, the 1,312-byte public key and the 2,420-byte signature, 3,734 bytes in all.
+- The address of a typed signer is the program address of `"typed-signer"`, the scheme, the SHA-256 of the public key and the bump under the System Program. It is never an Ed25519 key. The proposal adds new addresses; it does not move existing accounts.
+- A wallet takes its ML-DSA-44 key from a 32-byte seed as `ML-DSA.KeyGen_internal(sha256("solana-ml-dsa-44-key-derive-v1" || seed))`.
+- A V2 transaction may be 8,192 bytes. One ML-DSA-44 fee payer leaves 4,458 of them for the message, and two typed signers leave 724.
+
+```ts
+import { createArtemisMlDsaKeyPair, compileArtemisV2, signArtemisV2Transaction, verifyArtemisV2Transaction } from '@selenus/artemis-core/typed-signers';
+
+const wallet = createArtemisMlDsaKeyPair(seed);     // 32 bytes, derived the way the proposal derives a key
+wallet.address;                                     // the typed signer address; wallet.bump is its bump
+
+const compiled = compileArtemisV2({
+    feePayer, recentBlockhash, instructions,        // the input compileArtemisV1 takes
+    config: { computeUnitLimit: 450, loadedAccountsDataSizeLimit: 4096 },
+    typedSigners: [wallet]                          // every signer not listed signs with Ed25519
+});
+compiled.footprint.transactionBytes;                // the exact size, entries included
+
+const signed = signArtemisV2Transaction(compiled.transactionBytes, [wallet, cosigner]);
+verifyArtemisV2Transaction(signed);                 // { valid, signers: [{ address, scheme, status }] }
+```
+
+| Function | What it does |
+| --- | --- |
+| `createArtemisMlDsaKeyPair`, `generateArtemisMlDsaKeyPair` | A key pair from a seed, by the proposal's derivation or by FIPS 204's own (`derivation: "fips-204"`), or from a 2,560-byte private key, which is refused unless its parts agree with each other. It signs hedged with 32 random bytes by default and deterministically on request, with an optional context. The secret stays inside unless the pair was made extractable |
+| `createArtemisMlDsaVerifier`, `verifyArtemisMlDsaSignature` | Verification as FIPS 204 specifies. A verifier keeps the expanded key, which is about three quarters of the work of one verification |
+| `findArtemisTypedSignerAddress`, `createArtemisTypedSignerAddress` | The address for a scheme and key at the highest bump that is off the curve, or at a given bump |
+| `measureArtemisV2`, `compileArtemisV2` | The exact size of a V2 transaction, and its bytes with each typed signer's bump and key in place and the signatures zeroed |
+| `inspectArtemisV2Transaction` | Reads a V2 transaction forward, holds its message to every rule a V1 message is held to, and requires the entries to end exactly where the transaction does |
+| `signArtemisV2Transaction` | Writes signatures into a copy. A key pair is refused when it is not a signer, when its entry names another scheme, or when its entry carries another key or bump |
+| `createArtemisV2Verifier`, `verifyArtemisV2Transaction` | Verifies every signature from the bytes alone and reports each signer as `valid`, `invalid`, `missing` or `wrong-address`. A verifier keeps the prepared keys of the typed signers it has seen |
+| `artemisShake128`, `artemisShake256` | The hash functions underneath |
+
+How it is built. There is no `BigInt`, no WebCrypto and no dependency, so it runs on Hermes as it is. Coefficients are doubles: a product is reduced modulo 8,380,417 with one multiplication by the reciprocal and a rounding done by adding and subtracting 1.5 × 2^52, with no division and no branch, sums are not reduced between transform layers, and the layers are taken two at a time. Keccak keeps each 64-bit lane as two words holding its even and odd bits, so a rotation by any amount is two 32-bit rotations; six lanes are held inverted, and each turn of the loop does two rounds. A key pair keeps its matrix and its transformed secret, and transforms the two parts only signing needs when it first signs.
+
+Kit 8.6.0 has no post-quantum signatures and no V2 transaction, so the comparison is with [`@noble/post-quantum`](https://github.com/paulmillr/noble-post-quantum) 0.8.0, the library a Kit application would install for ML-DSA today, and with the ML-DSA that Node 26 has from OpenSSL.
+
+Evidence: `typed-signers.contract.cjs` has 19 tests and runs on Hermes as it is. It checks NIST's ACVP vectors for ML-DSA-44 (25 key generations, 6 signatures deterministic and hedged, and 6 verifications that accept or refuse a changed message, coefficient, hint or commitment), the SHAKE answers at every block boundary, the address against `createArtemisProgramAddress` with the proposal's seeds, and the V2 layout, limits, refusals and per-signer statuses. `typed-signers-host.contract.cjs` compares SHAKE with Node's at every input length up to two blocks, and on Node 26 exchanges keys and signatures with the platform in both directions over 48 rounds. The pinned script requires the same public key, private key and signature bytes as `@noble/post-quantum` over 16 rounds, deterministic and hedged with a context; requires Kit's `getProgramDerivedAddress` to give the same address and bump; and requires the V2 message to be the bytes Kit compiles for version 1 after the version byte.
+
+Seven messages were found by search whose signing meets a rule of the loop at its edge: a coefficient of `z` at its bound and one short of it, the low part of `w - c*s2` at its bound and one short of it, 81 hints and 80, and an attempt refused because `c*t0` is too large, met once in 70,000,000 signatures made to find it. For each, the signature is the one `@noble/post-quantum` gives and Node 26 accepts it. The vectors also hold the signature a signer without the `z` bound would give for the first of them, whose challenge and hints are right and which must be refused for one coefficient, and two private keys whose parts agree with each other but hold a coefficient outside its range. Changing one operator or constant at a time made 3,498 faulty copies of the source and the tests fail on 3,149. The 349 that pass were read: they are the clearing of scratch memory and destroyed keys, buffer sizes one larger than needed, guards that repeat an earlier check, the bookkeeping of the verifier's kept keys, the wording of errors, limits that are never reached (every bump landing on the curve, 16,384 attempts without a signature), and comparisons that differ only for inputs a later check refuses.
+
+### ML-DSA-44 benchmark
+
+`bench-typed-signers.cjs` requires the same key and signature bytes from every side before timing nine alternating rounds. Every side signs the same 64 messages on each pass, since the time a signature takes depends on the message. Microseconds per operation on an Intel Core i9-13900K:
+
+| Work | Node 22.16.0: Artemis / noble | Node 26.15.0: Artemis / noble / OpenSSL |
+| --- | ---: | ---: |
+| Key pair from a 32-byte seed | 96.8 / 104 | 93.5 / 117 / 60.5 |
+| Sign 256 bytes | 193 / 333 | 188 / 334 / 287 |
+| Verify from the public key's bytes | 90.5 / 108 | 90.9 / 108 / 65.5 |
+| Verify with the key prepared once | 22.3 / none | 21.6 / none / 58.1 |
+| SHAKE256 of 1,312 bytes | 5.55 / 5.87 | 5.54 / 5.94 / 2.42 |
+
+| V2 transactions, Artemis | Node 22.16.0 | Node 26.15.0 |
+| --- | ---: | ---: |
+| Typed signer address from a public key, Artemis / Kit 8.6.0 | 83.9 / 948 | 83.2 / 492 |
+| Compile a V2 transfer | 4.49 | 3.30 |
+| Sign it, one ML-DSA-44 and one Ed25519 signature | 272 | 264 |
+| Verify it from its bytes | 315 | 307 |
+| Verify it with a verifier that has seen the key | 227 | 224 |
+
+A single run of each. `@noble/post-quantum` signs from the private key's bytes and expands the matrix on every call, where a key pair here expands it once; that is part of the difference in the signing row. OpenSSL's signer is hedged and cannot be made deterministic, so its retries differ from pass to pass, and its key generation starts from its own seed. Its SHAKE, its key generation and its verification from a key's bytes are faster than this code; its signing, and its verification with a key object already made, are slower. Verifying the transfer is mostly its Ed25519 signature: an ML-DSA-44 signature under a prepared key verifies in less time than an Ed25519 one does here. Kit derives the address with one WebCrypto digest and one awaited curve check for each bump it tries. [Raw samples](bench-kit-results.json).
+
 ## Reading landed transactions
 
 The `/introspection` entry point turns what `getTransaction` returns into the instructions the transaction ran: the ones in its message and the ones programs invoked along the way. It reads the `base64`, `base58` and `json` encodings and plain wire bytes, for legacy, version 0 and version 1 transactions, and gives Kit's instruction and trace shapes in Kit's order. It is also available from `@selenus/artemis-kit-adapter/introspection`.
@@ -1261,7 +1330,7 @@ Each file is prepared the way a React Native release build prepares it: one bund
 
 ### Tests
 
-28 test files run on the phone and all 202 tests in them pass (December 16, 2026), including the Kit transaction fixtures, the planner, the confirmation tracker, the subscription session, the program clients and `keys-engine`, whose digest over keys, signatures, curve answers, derived addresses and signed transfers equals the one computed on Node. The cancellation tests run there against the real `abort-controller` package, which is React Native's `AbortController`. Test files that need Node itself (its crypto as the reference, its `vm`, the packaging checks) stay on the desk.
+29 test files run on the phone and all 221 tests in them pass (December 16, 2026), including the Kit transaction fixtures, the planner, the confirmation tracker, the subscription session, the program clients and `keys-engine`, whose digest over keys, signatures, curve answers, derived addresses and signed transfers equals the one computed on Node. The cancellation tests run there against the real `abort-controller` package, which is React Native's `AbortController`. Test files that need Node itself (its crypto as the reference, its `vm`, the packaging checks) stay on the desk.
 
 The phone found three faults that no desktop run had, all fixed before these numbers were taken: `utf8` layout fields threw because Hermes has no `TextDecoder`; cancellation relied on `signal.reason` and `throwIfAborted`, which React Native's signal does not have; and the Fetch RPC host refused every response because React Native's `fetch` has no response stream. They are described under [strict UTF-8](#strict-utf-8) and [Fetch without response streams](#fetch-without-response-streams-react-native).
 
@@ -1439,6 +1508,24 @@ Nine warmed samples a row with the order of the libraries alternating, both prod
 
 Reading SOL from text is where the engine matters most: Kit raises ten to a bigint power for every value, which Hermes does slowly, and Artemis makes one bigint from a double.
 
+### ML-DSA-44 on Hermes
+
+The same benchmark on the Seeker on December 16, 2026, nine warmed samples a row. The library beside Artemis is `@noble/post-quantum` 0.8.0 in the same bundle. Kit's row for the address did not run: it needs a WebCrypto digest, which Hermes does not have. [Raw samples](hermes/results/seeker-bench-typed-signers.json)
+
+| Work on the Seeker | Artemis (ms) | noble (ms) | noble / Artemis |
+| --- | ---: | ---: | ---: |
+| Key pair from a 32-byte seed | 6.90 | 8.91 | 1.29 |
+| Sign 256 bytes | 13.0 | 29.6 | 2.27 |
+| Verify from the public key's bytes | 6.92 | 9.44 | 1.36 |
+| Verify with the key prepared once | 1.32 | | |
+| SHAKE256 of 1,312 bytes | 0.58 | 0.61 | 1.05 |
+| Typed signer address from a public key | 2.37 | | |
+| Sign a V2 transfer, ML-DSA-44 and Ed25519 | 15.6 | | |
+| Verify it from its bytes | 13.5 | | |
+| Verify it with a verifier that has seen the key | 7.24 | | |
+
+On this engine most of the time is Keccak, where the two libraries are within a few percent of each other; a key pair and a first verification each expand the matrix through about eighty permutations. A key pair here keeps its matrix, so its signatures do not pay for it again, where the other library signs from the private key's bytes and expands the matrix for every signature; the rest of the difference is the work that is not Keccak. A prepared key removes the matrix from every verification after the first.
+
 ### Limits of these numbers
 
 One device. The transaction, Base58, layout and resource benchmarks ran twice. The battery reported 25 to 31 °C throughout, on USB power. The process is a shell process running the Hermes library, not an application: no React Native bridge, no UI thread, and possibly different cores than a foreground app gets. The figures compare two libraries on the same engine, device and process. They do not predict an application's frame times, and they say nothing about signing through a wallet, the network, or iOS. The raw samples are in [hermes/results/](hermes/results/).
@@ -1452,7 +1539,7 @@ node tools/artemis-kit-adapter/stage.cjs --core
 npm pack --dry-run ./build/artemis-core
 ```
 
-Both packages use identical implementations for the address, keys, legacy, transaction, signers, V1, RPC, RPC API, accounts, programs, Codama, Solana programs, plans, confirmation, JSON and realtime subpaths. The standalone RPC transport exposes a neutral createArtemisRpcTransport spelling and returns a structural generic interface matching the Kit transport shape, without importing its types. The existing adapter retains its optional Kit peer for signer types and backward-compatible RPC spelling. The core omits the Kit signer adapter for the native bridge. Its own keys and signers are the /keys and /signers entry points described above.
+Both packages use identical implementations for the address, keys, legacy, transaction, signers, typed signers, V1, RPC, RPC API, accounts, programs, Codama, Solana programs, plans, confirmation, JSON and realtime subpaths. The standalone RPC transport exposes a neutral createArtemisRpcTransport spelling and returns a structural generic interface matching the Kit transport shape, without importing its types. The existing adapter retains its optional Kit peer for signer types and backward-compatible RPC spelling. The core omits the Kit signer adapter for the native bridge. Its own keys and signers are the /keys and /signers entry points described above.
 
 The verification script stages both packages, checks their source equality, CJS/ESM exports and declaration boundaries, installs core into an empty offline consumer and type-checks it separately. The upstream type fixture remains isolated from this consumer. No publication or reduction to Kit's installed graph is implied: replacing Kit's implementation and requalifying its public exports is a separate step.
 

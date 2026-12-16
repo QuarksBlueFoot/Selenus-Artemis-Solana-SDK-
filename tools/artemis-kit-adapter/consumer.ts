@@ -670,3 +670,15 @@ const reactiveTracked = createArtemisSlotTrackedStore({
 });
 const reactiveLamports: bigint | undefined = selectArtemisStore(reactiveTracked, state => state.data?.value).getState();
 void [reactiveKitIterable, reactiveIterable, reactiveAsKit, reactiveBridged, reactiveFromKit, reactiveActionAsKit, reactiveLamports];
+
+// Typed signers beside Kit: the address is an Address like any other, and the message is the one Kit compiles for version 1.
+import { createArtemisMlDsaKeyPair as typedKeyPair, compileArtemisV2 as typedCompile, signArtemisV2Transaction as typedSign,
+    verifyArtemisV2Transaction as typedVerify, type ArtemisMlDsaKeyPair as TypedKeyPair } from "@selenus/artemis-kit-adapter/typed-signers";
+import { decodeArtemisAddress as typedAddressBytes } from "@selenus/artemis-kit-adapter/address";
+import { address as typedKitAddress, isOffCurveAddress as typedKitOffCurve, type Address as TypedKitAddress } from "@solana/kit";
+const typedPayer: TypedKeyPair = typedKeyPair(new Uint8Array(32).fill(9));
+const typedPayerAddress: TypedKitAddress = typedKitAddress(typedPayer.address);
+const typedPayerOffCurve: boolean = typedKitOffCurve(typedPayerAddress);
+const typedTransaction = typedSign(typedCompile({ feePayer: typedAddressBytes(typedPayerAddress), recentBlockhash: new Uint8Array(32), instructions: [], typedSigners: [typedPayer] }).transactionBytes, [typedPayer]);
+const typedValid: boolean = typedVerify(typedTransaction).valid;
+void [typedPayerOffCurve, typedValid];

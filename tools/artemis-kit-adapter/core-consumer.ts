@@ -590,3 +590,36 @@ const storeEvents = artemisDataPublisherFromEventTarget(new EventTarget());
 createArtemisStreamStore<number>({ iterate: () => storeValues, dataChannelName: "slot" });
 const storeErrorReason: "closed-without-error" | "backlog" | "busy" = new ArtemisReactiveError().reason;
 void [storeBalanceState, storeBalancePromise, storeEndSubscription, storeNotificationState, storeFromIterable, storeUnsubscribe, storeEvents, storeErrorReason];
+
+// Typed signers: an ML-DSA-44 key, the address it signs for, and a V2 transaction it pays for.
+import { ARTEMIS_SIGNATURE_SCHEMES, ARTEMIS_TYPED_SIGNER_PROPOSAL, PROPOSED_V2_LIMITS, artemisShake256, createArtemisMlDsaKeyPair, generateArtemisMlDsaKeyPair,
+    createArtemisMlDsaVerifier, verifyArtemisMlDsaSignature, findArtemisTypedSignerAddress, createArtemisTypedSignerAddress, measureArtemisV2, compileArtemisV2,
+    inspectArtemisV2Transaction, signArtemisV2Transaction, createArtemisV2Verifier, verifyArtemisV2Transaction,
+    type ArtemisMlDsaKeyPair, type ArtemisMlDsaVerifier, type ArtemisTypedSignerAddress, type ArtemisV2Compiled, type ArtemisV2Footprint,
+    type ArtemisV2Inspection, type ArtemisV2Verification, type ArtemisV2SignerStatus } from "@selenus/artemis-core/typed-signers";
+const typedSeed = new Uint8Array(32).fill(9);
+const typedPair: ArtemisMlDsaKeyPair = createArtemisMlDsaKeyPair(typedSeed, { extractable: true });
+const typedFresh: ArtemisMlDsaKeyPair = generateArtemisMlDsaKeyPair({ random: out => out.fill(3), derivation: "fips-204" });
+// The same seed is an Ed25519 key as well, at another address.
+const typedClassic = createArtemisKeyPair(typedSeed);
+const typedSignature: Uint8Array = typedPair.sign(artemisShake256(typedSeed, 64), { deterministic: true, context: new Uint8Array(0) });
+const typedVerifier: ArtemisMlDsaVerifier = createArtemisMlDsaVerifier(typedPair.publicKey);
+const typedAccepted: boolean = typedVerifier.verify(typedSignature, typedSeed) || verifyArtemisMlDsaSignature(typedPair.publicKey, typedSignature, typedSeed);
+const typedWhere: ArtemisTypedSignerAddress = findArtemisTypedSignerAddress({ scheme: ARTEMIS_SIGNATURE_SCHEMES.mlDsa44.id, publicKey: typedPair.publicKey });
+const typedSame: boolean = createArtemisTypedSignerAddress({ scheme: 1, publicKey: typedPair.publicKey, bump: typedWhere[1] }) === typedPair.address;
+const typedInput = { feePayer: decodeArtemisAddress(typedPair.address), recentBlockhash: new Uint8Array(32), instructions: [], typedSigners: [typedPair] };
+const typedSize: ArtemisV2Footprint = measureArtemisV2(typedInput);
+const typedCompiled: ArtemisV2Compiled = compileArtemisV2({ ...typedInput, limits: PROPOSED_V2_LIMITS });
+const typedSigned: Uint8Array = signArtemisV2Transaction(typedCompiled.transactionBytes, [typedPair, typedClassic], { deterministic: true });
+const typedView: ArtemisV2Inspection = inspectArtemisV2Transaction(typedSigned);
+const typedKey: Uint8Array | undefined = typedView.getSignerPublicKey(0);
+const typedReport: ArtemisV2Verification = verifyArtemisV2Transaction(typedSigned);
+const typedStatus: ArtemisV2SignerStatus = createArtemisV2Verifier({ keys: 64 })(typedSigned).signers[0].status;
+const typedVersion: 130 = ARTEMIS_TYPED_SIGNER_PROPOSAL.versionByte;
+// @ts-expect-error a key pair is made from bytes, not from an address
+createArtemisMlDsaKeyPair(typedPair.address);
+// @ts-expect-error there is no such derivation
+createArtemisMlDsaKeyPair(typedSeed, { derivation: "bip-32" });
+// @ts-expect-error a signer status is one of four
+const typedWrong: ArtemisV2SignerStatus = "expired";
+void [typedFresh, typedAccepted, typedSame, typedSize, typedKey, typedReport, typedStatus, typedVersion, typedWrong];

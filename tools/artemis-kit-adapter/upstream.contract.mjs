@@ -3919,3 +3919,86 @@ test('stores, publishers and iterables pass through the states Kit\'s pass throu
     assert.deepEqual(await thrower(r.createArtemisActionStore, { onListenerError: error => reported.push(error.message) }), { result: 'value paid', status: 'success', heard: ['running', 'success'] });
     assert.deepEqual(reported, ['render failed']);
 });
+
+import { ml_dsa44 as otherMlDsa44 } from '@noble/post-quantum/ml-dsa.js';
+import * as typedSigners from '@selenus/artemis-kit-adapter/typed-signers';
+import { artemisSha256 as typedSha256 } from '@selenus/artemis-kit-adapter/keys';
+
+test('typed signers: an independent ML-DSA-44 makes the same keys and signatures, and Kit derives the same address and compiles the same message', async () => {
+    let state = 0x759;
+    const byte = () => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) >>> 24;
+    const bytes = length => Uint8Array.from({ length }, byte);
+    const system = '11111111111111111111111111111111';
+    for (let round = 0; round < 16; round++) {
+        const xi = bytes(32), message = bytes(byte() * 3), entropy = bytes(32), context = bytes(byte());
+        const ours = typedSigners.createArtemisMlDsaKeyPair(xi, { derivation: 'fips-204', extractable: true });
+        const theirs = otherMlDsa44.keygen(xi);
+        assert.deepEqual(ours.publicKey, theirs.publicKey);
+        assert.deepEqual(ours.secretKey(), theirs.secretKey);
+        // The same signature byte for byte, with no randomness and with the same 32 random bytes and context.
+        const plain = ours.sign(message, { deterministic: true });
+        assert.deepEqual(plain, otherMlDsa44.sign(message, theirs.secretKey, { extraEntropy: false }));
+        const hedged = ours.sign(message, { random: out => out.set(entropy), context });
+        assert.deepEqual(hedged, otherMlDsa44.sign(message, theirs.secretKey, { extraEntropy: entropy, context }));
+        const verifier = typedSigners.createArtemisMlDsaVerifier(theirs.publicKey);
+        assert.equal(verifier.verify(otherMlDsa44.sign(message, theirs.secretKey), message), true);
+        assert.equal(otherMlDsa44.verify(hedged, message, theirs.publicKey, { context }), true);
+        // One changed bit is refused by both, wherever it falls: in the challenge, a coefficient or a hint.
+        const changed = plain.slice();
+        changed[(byte() << 8 | byte()) % 2420] ^= 1 << (byte() & 7);
+        assert.equal(verifier.verify(changed, message), false);
+        assert.equal(otherMlDsa44.verify(changed, message, theirs.publicKey), false);
+        // The address is the one Kit derives from the proposal's seeds under the System Program, with the same bump.
+        const derived = await kitNs.getProgramDerivedAddress({ programAddress: system, seeds: ['typed-signer', Uint8Array.of(1), typedSha256(ours.publicKey)] });
+        assert.deepEqual([ours.address, ours.bump], [...derived]);
+        assert.deepEqual([...typedSigners.findArtemisTypedSignerAddress({ scheme: 1, publicKey: theirs.publicKey })], [...derived]);
+        assert.equal(kitNs.isOffCurveAddress(ours.address), true);
+    }
+
+    // Messages found by search whose signing meets each bound of the loop exactly: a coefficient at its limit and
+    // one short of it, eighty hints and eighty-one. A comparison off by one on either side would part the two
+    // libraries here, and they give the same bytes. The last is an attempt refused because c * t0 is too large,
+    // which took seventy million signatures to meet.
+    const edgeSeed = Uint8Array.from({ length: 32 }, (_, i) => 0xe0 ^ (i * 7));
+    const edgeOurs = typedSigners.createArtemisMlDsaKeyPair(edgeSeed, { derivation: 'fips-204' }), edgeTheirs = otherMlDsa44.keygen(edgeSeed);
+    for (const [text, digest] of [
+        ['edge 70', 'd027cdf3acf34befa235bd280bd289829db0c345735d1228a47f2576935857dd'],
+        ['edge 449', '6c2d871a456e9397b88e8c0690ecff3dfd7a2db1e4483e8629351b3636f1a81d'],
+        ['edge 75', '70b93d2cf7cc2c222c11ef1129407baa1af9e0a4ad416c8af26b593f1f6f6664'],
+        ['edge 48', '64eb3dc5e8773468da6facd9f721823f1e7a7f333ce6bd35c2e3e5971d9fd673'],
+        ['edge 36', 'f192ae0035a5964add327cbf49ff70fdfc5788610c3f9a9e483a7fb932492481'],
+        ['edge 6', 'beb286134d6f7a1e2ec619693a659a40f1f9f1a08c6a5df02d00203809791b98'],
+        ['edge 4/3564770', '3dab360c8927af20dd1d8fadfb3d01ca875dfe33cbf2d66ed4b6e3b6f34db339']
+    ]) {
+        const body = Uint8Array.from(text, character => character.charCodeAt(0));
+        const signature = edgeOurs.sign(body, { deterministic: true });
+        assert.deepEqual(signature, otherMlDsa44.sign(body, edgeTheirs.secretKey, { extraEntropy: false }), text);
+        assert.equal(Array.from(typedSha256(signature), value => value.toString(16).padStart(2, '0')).join(''), digest, text);
+        assert.equal(otherMlDsa44.verify(signature, body, edgeTheirs.publicKey), true, text);
+    }
+
+    // A V2 transaction's message is the message Kit compiles for version 1, under the next version byte.
+    const payer = typedSigners.createArtemisMlDsaKeyPair(bytes(32)), classic = createArtemisKeyPair(bytes(32));
+    const account = encodeArtemisAddress(bytes(32)), program = encodeArtemisAddress(bytes(32)), blockhash = encodeArtemisAddress(bytes(32)), data = bytes(40);
+    const config = { priorityFeeLamports: 7n, computeUnitLimit: 9000, loadedAccountsDataSizeLimit: 4096 };
+    const kitMessage = { ...kitNs.pipe(kitNs.createTransactionMessage({ version: 1 }),
+        m => kitNs.setTransactionMessageFeePayer(payer.address, m),
+        m => kitNs.setTransactionMessageLifetimeUsingBlockhash({ blockhash, lastValidBlockHeight: 9n }, m),
+        m => kitNs.appendTransactionMessageInstruction({ programAddress: program, data, accounts: [
+            { address: payer.address, role: kitNs.AccountRole.WRITABLE_SIGNER }, { address: account, role: kitNs.AccountRole.WRITABLE },
+            { address: classic.address, role: kitNs.AccountRole.READONLY_SIGNER }] }, m)), config };
+    const expected = new Uint8Array(kitNs.compileTransaction(kitMessage).messageBytes);
+    const meta = (address, isSigner, isWritable) => ({ publicKey: decodeArtemisAddress(address), isSigner, isWritable });
+    const compiled = typedSigners.compileArtemisV2({ feePayer: decodeArtemisAddress(payer.address), recentBlockhash: decodeArtemisAddress(blockhash), config, typedSigners: [payer],
+        instructions: [{ programId: decodeArtemisAddress(program), data, accounts: [meta(payer.address, true, true), meta(account, false, true), meta(classic.address, true, false)] }] });
+    assert.equal(expected[0], 129);
+    assert.equal(compiled.messageBytes[0], 130);
+    assert.deepEqual(compiled.messageBytes.subarray(1), expected.subarray(1));
+    const signed = typedSigners.signArtemisV2Transaction(compiled.transactionBytes, [payer, classic], { deterministic: true });
+    assert.equal(typedSigners.verifyArtemisV2Transaction(signed).valid, true);
+    // The independent implementation and Kit's own Ed25519 accept the signatures the transaction carries.
+    const view = typedSigners.inspectArtemisV2Transaction(signed);
+    assert.equal(otherMlDsa44.verify(view.getSignature(0), view.getMessageBytes(), view.getSignerPublicKey(0)), true);
+    const classicKey = await crypto.subtle.importKey('raw', view.getAccount(1), 'Ed25519', true, ['verify']);
+    assert.equal(await kitNs.verifySignature(classicKey, view.getSignature(1), view.getMessageBytes()), true);
+});

@@ -5,6 +5,7 @@
   "description": "Builds Artemis Core's tests and benchmarks the way a React Native release build would, to run on Hermes on an Android device.",
   "devDependencies": {
     "@babel/core": "7.29.19",
+    "@noble/post-quantum": "0.8.0",
     "@react-native/babel-preset": "0.86.3",
     "@solana/kit": "8.6.0",
     "abort-controller": "3.0.0",
