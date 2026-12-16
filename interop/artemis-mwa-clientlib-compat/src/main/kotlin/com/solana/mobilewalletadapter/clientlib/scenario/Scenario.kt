@@ -88,7 +88,7 @@ protected constructor(
      * engine see the same bytes.
      */
     @JvmField
-    val associationPublicKey: ByteArray = sessionEngine.currentAssociation().publicKey
+    val associationPublicKey: ByteArray = sessionEngine.currentAssociation().publicKey.copyOf()
 
     /**
      * Low-level MWA protocol client used during this scenario's
@@ -121,7 +121,7 @@ protected constructor(
         }
         val base = endpointPrefix ?: Uri.parse("solana-wallet:/")
         val associationToken = android.util.Base64.encodeToString(
-            associationPublicKey,
+            sessionEngine.currentAssociation().publicKey,
             android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP
         )
         return base.buildUpon()

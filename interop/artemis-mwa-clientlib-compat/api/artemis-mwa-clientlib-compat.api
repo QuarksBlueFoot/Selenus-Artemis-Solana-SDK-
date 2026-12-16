@@ -71,7 +71,7 @@
 ## main/kotlin/com/solana/mobilewalletadapter/clientlib/scenario/Scenario.kt (package com.solana.mobilewalletadapter.clientlib.scenario)
   L52  abstract class Scenario
   L80  val associationKeyPair: java.security.KeyPair
-  L91  val associationPublicKey: ByteArray = sessionEngine.currentAssociation().publicKey
+  L91  val associationPublicKey: ByteArray = sessionEngine.currentAssociation().publicKey.copyOf()
   L108  fun getMobileWalletAdapterClient(): MobileWalletAdapterClient = mMobileWalletAdapterClient
   L122  val base = endpointPrefix ?: Uri.parse("solana-wallet:/")
   L123  val associationToken = android.util.Base64.encodeToString(
@@ -209,37 +209,38 @@
   L511  val engine = RecordingSessionEngine()
   L512  val a = LocalAssociationScenario(sessionEngine = engine)
   L513  val b = LocalAssociationScenario(sessionEngine = engine)
-  L519  val c = LocalAssociationScenario(sessionEngine = RecordingSessionEngine())
-  L533  fun `Scenario reserves port via injected transport`() {
-  L534  val transport = FakeSecureTransport(fixedPort = 54_321)
-  L535  val scenario = LocalAssociationScenario(transport = transport)
-  L550  fun `Scenario uses injected MobileWalletAdapterClient`() {
-  L551  val sharedClient = MobileWalletAdapterClient(clientTimeoutMs = 100)
-  L552  val a = LocalAssociationScenario(mobileWalletAdapterClient = sharedClient)
-  L553  val b = LocalAssociationScenario(mobileWalletAdapterClient = sharedClient)
-  L564  fun `reconnect keeps association identity stable`() {
-  L565  val scenario = LocalAssociationScenario()
-  L567  val first = scenario.associationPublicKey.copyOf()
-  L570  val second = scenario.associationPublicKey
-  L585  val signIn = native.signInResult?.let { sir ->
-  L593  val accounts = native.accounts.map { acct ->
-  L636  data class SignAndSendCall(
-  L637  val minContextSlot: Int?,
-  L638  val commitment: String?,
-  L639  val skipPreflight: Boolean?,
-  L640  val maxRetries: Int?,
-  L641  val waitForCommitmentToSendNextTransaction: Boolean?
-  L644  val signTransactionsCalls = mutableListOf<Array<ByteArray>>()
-  L645  val signAndSendCalls = mutableListOf<SignAndSendCall>()
-  L729  val kpg = java.security.KeyPairGenerator.getInstance("EC")
-  L731  val kp = kpg.generateKeyPair()
-  L732  val pk = kp.public as java.security.interfaces.ECPublicKey
-  L733  val w = pk.w
-  L734  fun pad(b: java.math.BigInteger): ByteArray {
-  L735  val raw = b.toByteArray()
-  L742  val encoded = ByteArray(65).also {
-  L759  var reserveCalls = 0
-  L760  var closeCalls = 0
+  L519  val expected = b.associationPublicKey.copyOf()
+  L523  val c = LocalAssociationScenario(sessionEngine = RecordingSessionEngine())
+  L537  fun `Scenario reserves port via injected transport`() {
+  L538  val transport = FakeSecureTransport(fixedPort = 54_321)
+  L539  val scenario = LocalAssociationScenario(transport = transport)
+  L554  fun `Scenario uses injected MobileWalletAdapterClient`() {
+  L555  val sharedClient = MobileWalletAdapterClient(clientTimeoutMs = 100)
+  L556  val a = LocalAssociationScenario(mobileWalletAdapterClient = sharedClient)
+  L557  val b = LocalAssociationScenario(mobileWalletAdapterClient = sharedClient)
+  L568  fun `reconnect keeps association identity stable`() {
+  L569  val scenario = LocalAssociationScenario()
+  L571  val first = scenario.associationPublicKey.copyOf()
+  L574  val second = scenario.associationPublicKey
+  L589  val signIn = native.signInResult?.let { sir ->
+  L597  val accounts = native.accounts.map { acct ->
+  L640  data class SignAndSendCall(
+  L641  val minContextSlot: Int?,
+  L642  val commitment: String?,
+  L643  val skipPreflight: Boolean?,
+  L644  val maxRetries: Int?,
+  L645  val waitForCommitmentToSendNextTransaction: Boolean?
+  L648  val signTransactionsCalls = mutableListOf<Array<ByteArray>>()
+  L649  val signAndSendCalls = mutableListOf<SignAndSendCall>()
+  L733  val kpg = java.security.KeyPairGenerator.getInstance("EC")
+  L735  val kp = kpg.generateKeyPair()
+  L736  val pk = kp.public as java.security.interfaces.ECPublicKey
+  L737  val w = pk.w
+  L738  fun pad(b: java.math.BigInteger): ByteArray {
+  L739  val raw = b.toByteArray()
+  L746  val encoded = ByteArray(65).also {
+  L763  var reserveCalls = 0
+  L764  var closeCalls = 0
 
 ## test/kotlin/com/solana/mobilewalletadapter/clientlib/scenario/LocalSessionTest.kt (package com.solana.mobilewalletadapter.clientlib.scenario)
   L16  class LocalSessionTest {

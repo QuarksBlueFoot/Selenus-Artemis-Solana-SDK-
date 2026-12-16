@@ -516,10 +516,14 @@ class MwaCompatParityTest {
             a.associationPublicKey.contentEquals(b.associationPublicKey)
         )
 
+        val expected = b.associationPublicKey.copyOf()
+        a.associationPublicKey.fill(0)
+        assertTrue(expected.contentEquals(b.associationPublicKey))
+        assertTrue(expected.contentEquals(engine.currentAssociation().publicKey))
         val c = LocalAssociationScenario(sessionEngine = RecordingSessionEngine())
         assertFalse(
             "distinct engines => distinct association keys",
-            a.associationPublicKey.contentEquals(c.associationPublicKey)
+            expected.contentEquals(c.associationPublicKey)
         )
     }
 
