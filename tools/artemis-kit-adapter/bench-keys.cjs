@@ -48,6 +48,9 @@ async function main() {
         instructions: [{ programAddress: '11111111111111111111111111111111', data: Uint8Array.of(2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0),
             accounts: [{ address: payer.address, role: 3, signer: payer }, { address: encodeArtemisAddress(mints[1]), role: 1 }] }] });
     const ownMessage = message(signer);
+    // A verifier used past the point where its table is completed.
+    const verifier = keys.createArtemisVerifier(pair.address);
+    for (let i = 0; i < 8; i++) assert.equal(verifier.verify(shortSignature, short), true);
 
     const list = [
         ['key pair from a 32-byte seed', [['artemis', () => keys.createArtemisKeyPair(seed)]]],
@@ -57,7 +60,18 @@ async function main() {
         ['verify 200 bytes', [['artemis', () => keys.verifyArtemisSignature(pair.address, shortSignature, short)]]],
         ['find an associated token address', [['artemis', () => keys.findArtemisProgramAddress({ programAddress: ASSOCIATED, seeds: nextSeeds() })]]],
         ['compile and sign a transfer message', [['artemis', () => signers.signArtemisKitTransaction([pair], wire.compileArtemisKitTransaction(ownMessage))],
-            ['artemis-signers', () => signers.signArtemisKitTransactionMessage(ownMessage), true]]]
+            ['artemis-signers', () => signers.signArtemisKitTransactionMessage(ownMessage), true]]],
+        // Kit verifies with an imported key, so its side of the first row below is the call of
+        // 'verify 200 bytes' again; the other two start from the address on both sides.
+        ['verify 200 bytes, key prepared', [['artemis', () => verifier.verify(shortSignature, short)]]],
+        ['verify 200 bytes once, from an address', [['artemis', () => keys.verifyArtemisSignature(pair.address, shortSignature, short)],
+            ['artemis-verifier', () => keys.createArtemisVerifier(pair.address).verify(shortSignature, short)]]],
+        ['verify 20 signatures of one key, from its address', [['artemis', () => {
+            const fresh = keys.createArtemisVerifier(pair.address);
+            let all = true;
+            for (let i = 0; i < 20; i++) all = fresh.verify(shortSignature, short) && all;
+            return all;
+        }]]]
     ];
     if (kit) {
         const kitPair = await kit.createKeyPairFromPrivateKeyBytes(seed), kitSigner = await kit.createKeyPairSignerFromPrivateKeyBytes(seed);
@@ -78,6 +92,15 @@ async function main() {
         list[4][1].push(['kit', () => kit.verifySignature(kitPair.publicKey, shortSignature, short), true]);
         list[5][1].push(['kit', () => kit.getProgramDerivedAddress({ programAddress: ASSOCIATED, seeds: nextSeeds() }), true]);
         list[6][1].push(['kit', () => kit.signTransactionMessageWithSigners(kitMessage), true]);
+        list[7][1].push(['kit', () => kit.verifySignature(kitPair.publicKey, shortSignature, short), true]);
+        assert.equal(await kit.verifySignature(await kit.getPublicKeyFromAddress(pair.address), shortSignature, short), true);
+        list[8][1].push(['kit', async () => kit.verifySignature(await kit.getPublicKeyFromAddress(pair.address), shortSignature, short), true]);
+        list[9][1].push(['kit', async () => {
+            const imported = await kit.getPublicKeyFromAddress(pair.address);
+            let all = true;
+            for (let i = 0; i < 20; i++) all = await kit.verifySignature(imported, shortSignature, short) && all;
+            return all;
+        }, true]);
     }
 
     const results = [];

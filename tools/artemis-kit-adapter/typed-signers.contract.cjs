@@ -516,6 +516,12 @@ test("a verifier that keeps prepared keys answers as one that does not", () => {
             const changed = signed.slice();
             changed[signed.length - 70] ^= 1;
             assert.deepEqual(verify(changed).signers.map(each => each.status), ["invalid", "valid"]);
+            // The Ed25519 signer is in every transaction: its key is prepared from the second on,
+            // and a changed signature of its own is refused by the prepared key as by the plain check.
+            const forged = signed.slice();
+            forged[signed.length - 1 - turn] ^= 1 << turn;
+            assert.deepEqual(verify(forged), typed.verifyArtemisV2Transaction(forged));
+            assert.deepEqual(verify(forged).signers.map(each => each.status), ["valid", "invalid"]);
             // A kept key is not a pass for an entry that carries a different key or bump under the same address.
             const m = typed.inspectArtemisV2Transaction(signed).footprint.messageBytes;
             for (const at of [m + 1, m + 900]) {
@@ -529,6 +535,26 @@ test("a verifier that keeps prepared keys answers as one that does not", () => {
     for (const bad of [-1, 1.5, 4097, "8"]) assert.throws(() => typed.createArtemisV2Verifier({ keys: bad }), RangeError);
     assert.throws(() => typed.createArtemisV2Verifier(null), TypeError);
     assert.throws(() => typed.verifyArtemisV2Transaction(new Uint8Array(200), 5), TypeError);
+});
+
+test("a verifier keeps Ed25519 keys apart from typed ones and lets the oldest go", () => {
+    const payers = [35, 36, 37].map(n => keys.createArtemisKeyPair(key(n))), other = keys.createArtemisKeyPair(key(38));
+    const signedBy = (payer, bytes) => typed.signArtemisV2Transaction(typed.compileArtemisV2(transfer(payer, other, bytes)).transactionBytes, [payer, other]);
+    for (const kept of [undefined, 0, 1, 2]) {
+        const verify = typed.createArtemisV2Verifier(kept === undefined ? undefined : { keys: kept });
+        // Four keys, each seen often enough to be prepared and to have its table completed where there is room.
+        for (let turn = 0; turn < 24; turn++) {
+            const payer = payers[turn % 3], signed = signedBy(payer, 20 + turn);
+            assert.deepEqual(verify(signed), typed.verifyArtemisV2Transaction(signed));
+            assert.equal(verify(signed).valid, true);
+            const m = typed.inspectArtemisV2Transaction(signed).footprint.messageBytes;
+            for (const [at, expected] of [[m + 1 + turn, ["invalid", "valid"]], [m + 66 + turn, ["valid", "invalid"]], [m - 1, ["invalid", "invalid"]]]) {
+                const changed = signed.slice();
+                changed[at] ^= 1;
+                assert.deepEqual(verify(changed).signers.map(each => each.status), expected);
+            }
+        }
+    }
 });
 
 test("a transaction of Ed25519 signers alone is a V2 transaction too, one byte longer for each", () => {

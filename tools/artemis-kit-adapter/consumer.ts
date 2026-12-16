@@ -151,7 +151,7 @@ import {
 } from "@solana/kit";
 import {
     createArtemisAddressWithSeed, createArtemisKeyPair, createArtemisProgramAddress, decodeArtemisSignature, encodeArtemisSignature,
-    findArtemisProgramAddress, generateArtemisKeyPair, isArtemisOnCurve, verifyArtemisSignature, artemisSha256, type ArtemisKeyPair
+    findArtemisProgramAddress, generateArtemisKeyPair, isArtemisOnCurve, verifyArtemisSignature, createArtemisVerifier, artemisSha256, type ArtemisKeyPair, type ArtemisVerifier
 } from "@selenus/artemis-kit-adapter/keys";
 import {
     createArtemisKeyPairSigner, createArtemisNoopSigner, getArtemisKitTransactionSignature, partiallySignArtemisKitTransaction,
@@ -159,7 +159,8 @@ import {
 } from "@selenus/artemis-kit-adapter/signers";
 const ownKey: ArtemisKeyPair = createArtemisKeyPair(new Uint8Array(32), { extractable: true });
 const ownSignature: Uint8Array = ownKey.sign(new Uint8Array(1));
-const ownVerified: boolean = verifyArtemisSignature(ownKey.address, ownSignature, new Uint8Array(1));
+const ownVerifier: ArtemisVerifier = createArtemisVerifier(ownKey.address);
+const ownVerified: boolean = verifyArtemisSignature(ownKey.address, ownSignature, new Uint8Array(1)) && ownVerifier.verify(ownSignature, new Uint8Array(1));
 const [derivedAddress, derivedBump]: readonly [string, number] = findArtemisProgramAddress({ programAddress: account, seeds: ["vault", ownKey.publicKey] });
 const derivedForKit: ProgramDerivedAddress = [derivedAddress as Address, derivedBump as ProgramDerivedAddress[1]];
 const seeded: string = createArtemisAddressWithSeed({ baseAddress: account, programAddress: account, seed: "stake" });

@@ -355,18 +355,22 @@ The /keys entry point holds what Kit takes from `@solana/keys` and the derivatio
 | `grindKeyPairSigner`, `grindKeyPairSigners` | `grindArtemisKeyPairSigner`, `grindArtemisKeyPairSigners` | Same search under `/signers`. Call `signer.keyPair.destroy()` when finished. |
 | `signBytes` | `keyPair.sign(message)` | Byte-identical signatures (Ed25519 is deterministic) |
 | `verifySignature` | `verifyArtemisSignature(key, signature, message)` | The validator's strict rule, described below |
+| `verifySignature` with a `CryptoKey` imported once | `createArtemisVerifier(key).verify(signature, message)` | The same answers from a key prepared for many checks, described below |
 | `getProgramDerivedAddress` | `findArtemisProgramAddress({ programAddress, seeds })` | Same address and bump |
 | `createProgramDerivedAddress`, `createAddressWithSeed` | `createArtemisProgramAddress`, `createArtemisAddressWithSeed` | Same address |
 | `isOffCurveAddress` | `isArtemisOnCurve` (negated) | Same on every address a hash can produce; see below |
 | `getBase58Decoder().decode(signatureBytes)` | `encodeArtemisSignature`, `decodeArtemisSignature` | Same text; decoding accepts only the canonical form |
 
 ```ts
-import { createArtemisKeyPair, findArtemisProgramAddress, verifyArtemisSignature } from '@selenus/artemis-core/keys';
+import { createArtemisKeyPair, createArtemisVerifier, findArtemisProgramAddress, verifyArtemisSignature } from '@selenus/artemis-core/keys';
 import { decodeArtemisAddress } from '@selenus/artemis-core/address';
 
 const keyPair = createArtemisKeyPair(seed);                 // 32-byte seed or 64-byte secret key
 const signature = keyPair.sign(messageBytes);               // Uint8Array(64), no await
 verifyArtemisSignature(keyPair.address, signature, messageBytes);   // true
+
+const oracle = createArtemisVerifier(oracleAddress);        // a key that will check many signatures
+for (const update of updates) if (!oracle.verify(update.signature, update.bytes)) reject(update);
 
 const [associated, bump] = findArtemisProgramAddress({
     programAddress: 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
@@ -378,7 +382,11 @@ A key pair keeps its secret inside a closure. `publicKey` returns a copy, `secre
 
 Verification follows the rule validators apply to transaction signatures (strict verification in the curve25519-dalek family): S must be below the group order, neither the public key nor R may be a small-order point, and R must equal, byte for byte, the encoding of S·B − k·A. WebCrypto implementations differ on these edge cases; Kit adds its own small-order check in front of the platform. The test suite runs the twelve published edge cases of ed25519-speccheck and expects the strict row exactly: only case 3 is accepted.
 
+`createArtemisVerifier(key)` is for a key that checks many signatures, as an imported `CryptoKey` is in Kit. A plain check spends most of its time on one chain of 253 doublings that carries the challenge times the key. A verifier puts the key's multiples in a table instead, and a check becomes a sum of table entries for the key and for the base point. The table starts with four rows, built at the first check, and with them a check needs 60 doublings. The chain those rows were read from is kept, so after five checks the other twelve rows are added without walking it again; a check then needs 12 doublings, and the table is 23 KB. The answers are those of `verifyArtemisSignature` for every signature, and a key that is not a point or is of small order gives a verifier that answers false. A first check costs about a quarter more than a plain one, so for a single signature call `verifyArtemisSignature`.
+
 The curve test behind derived addresses is also the validator's. A compressed point is on the curve when its y coordinate, taken modulo the prime, has a matching x; the sign bit is not checked against x = 0. Kit instead reports the two encodings with x = 0 and the sign bit set as off the curve. No SHA-256 output will ever be one of them in practice, so derived addresses agree, and the pinned script asserts both the agreement on generated addresses and the difference on that encoding.
+
+That test takes no square root. An encoding is a point when (y² − 1)(d·y² + 1) is a square modulo the prime, and whether it is can be read from the Jacobi symbol, which needs no modular power: the prime and the value are walked down by halving and adding, the way a binary greatest-common-divisor runs, while the symbol's sign is carried along. Twenty-six steps at a time are worked out on the low 32 bits and applied to the whole numbers as one 2 by 2 matrix of non-negative entries, so that every product stays below 2^53 and doubles carry it exactly. These are Bernstein and Yang's division steps in the non-negative form libsecp256k1 uses for the same symbol, arranged here for 26-bit limbs in doubles. The walk replaces a chain of 252 squarings, and it is why deriving an address takes about a third of the time it did. The same walk, applied to a second pair of numbers, inverts a field element in a third of the time of the chain of squarings; verification uses it to encode its result, and the tables are built with it. The time a walk takes depends on the value, so no secret goes through one: signing and key generation keep the chain, whose steps are the same for every value. A walk that has not finished in 96 turns hands over to the squarings. No value has been found that needs more than 72.
 
 A string seed is UTF-8, as in Kit, with one difference: a lone surrogate is refused, where `TextEncoder` would substitute U+FFFD and derive an address for different text. An address is a seed only as its 32 bytes; as text it is longer than a seed may be and is refused.
 
@@ -386,7 +394,7 @@ Field arithmetic uses fifteen 17-bit limbs held in doubles and scalar arithmetic
 
 Not covered: writing key files, WebCrypto `CryptoKey` interop, and Kit's error codes.
 
-Evidence: `keys.contract.cjs` compares hashes with Node's at every length across the block boundaries, runs the RFC 8032 vectors, compares 1,200 generated keys and signatures with Node's Ed25519, checks the curve test against a bigint reference on generated and special encodings, compares 1,500 derivations with an independent one, and loads the source with its internals visible to test field products at their stated bound (limbs of ±2^20) and scalar reduction at every boundary of the group order against bigint. The pinned script compares keys, signatures, derived addresses and signature text with Kit 8.6.0. A seeded-fault check outside the repository changed the source in 60 places; the tests failed for 59 of them. The one that passed compares 31 of the 32 bytes of R; it changes no reachable outcome, because R is hashed into the challenge and a changed R gives a different point.
+Evidence: `keys.contract.cjs` compares hashes with Node's at every length across the block boundaries, runs the RFC 8032 vectors, compares 1,200 generated keys and signatures with Node's Ed25519, checks the curve test against a bigint reference on generated and special encodings, compares 1,500 derivations with an independent one, compares a prepared verifier with the plain check and with signatures made by Node at both sizes of its table, on the twelve published edge cases, on S + L, on small-order keys and on a key that is not a point, and loads the source with its internals visible to test field products at their stated bound (limbs of ±2^20) and scalar reduction at every boundary of the group order against bigint, and to compare the walk's squares and inverses with bigint powers on values near zero, near the prime, around every power of two and with limbs at their bound, then again with the walk cut to three turns so that the squarings answer. The pinned script compares keys, signatures, derived addresses and signature text with Kit 8.6.0. A seeded-fault check outside the repository changed the source in 60 places; the tests failed for 59 of them. The one that passed compares 31 of the 32 bytes of R; it changes no reachable outcome, because R is hashed into the challenge and a changed R gives a different point. For the curve test, the open inverse, the tables and the prepared verifier, changing one operator or constant at a time made 923 faulty copies of the source, and the tests fail on 808. The 115 that pass were read: buffers one element longer than needed and loops that run over an element that is always zero, signed and unsigned shifts of values that are never negative, other valid choices of the walk's step rule and its limit, values the squarings answer identically when the walk hands over, work that is done and not needed (a coordinate computed and unused, a chain one step longer, an inverse nobody reads), and the comparison of R again.
 
 ### Searching for an address
 
@@ -459,15 +467,18 @@ bench-keys.cjs asserts that both sides produce the same keys, signatures, addres
 
 | Operation | Node 26.15.0 | Node 22.16.0 |
 | --- | ---: | ---: |
-| Key pair from a 32-byte seed | 57.6 / 67.9 | 59.1 / 607 |
-| Signer from a 64-byte secret key | 56.3 / 186 | 58.4 / 539 |
-| Sign 200 bytes | 60.5 / 39.2 | 62.7 / 42.4 |
-| Sign 1,200 bytes | 75.4 / 40.2 | 76.5 / 45.5 |
-| Verify 200 bytes | 202 / 90.3 | 206 / 111 |
-| Find an associated token address | 30.6 / 216 | 30.5 / 407 |
-| Compile and sign a transfer message | 62.9 / 141 | 64.4 / 209 |
+| Key pair from a 32-byte seed | 56.2 / 66.1 | 59.2 / 624 |
+| Signer from a 64-byte secret key | 55.8 / 186 | 58.0 / 517 |
+| Sign 200 bytes | 61.1 / 38.2 | 62.0 / 41.1 |
+| Sign 1,200 bytes | 76.0 / 40.8 | 75.1 / 42.4 |
+| Verify 200 bytes, Kit holding an imported key | 180 / 90.1 | 183 / 106 |
+| Verify 200 bytes with a prepared verifier, Kit holding an imported key | 70.4 / 90.6 | 71.9 / 102 |
+| Verify 200 bytes once, both starting from the address | 178 / 119 | 182 / 151 |
+| Verify 20 signatures of one key, both starting from the address | 1,908 / 2,033 | 1,803 / 2,154 |
+| Find an associated token address | 8.7 / 216 | 8.8 / 395 |
+| Compile and sign a transfer message | 63.2 / 130 | 62.9 / 194 |
 
-Kit signs and verifies through the platform's native Ed25519, and for a single signature or verification that is faster than this JavaScript: about 1.5 to 1.9 times for signing and 1.9 to 2.2 times for verification here. Artemis is ahead where Kit's cost is the route to the primitive instead of the primitive: importing a key (several WebCrypto calls per key in Kit), deriving an address (one awaited digest and a bigint curve test per bump) and signing a transaction message (Kit compiles the message first, and compiling dominates). Key import shows how much this depends on the runtime: Kit's took 607 µs on Node 22 and 67.9 µs on Node 26. Where WebCrypto Ed25519 is missing, as on Hermes, Kit needs a polyfill and none of Kit's figures apply; that configuration was not measured. One machine, one run per Node version; [raw samples](bench-kit-results.json).
+Kit signs and verifies through the platform's native Ed25519, and for a single signature or a single verification that is faster than this JavaScript: about 1.5 to 1.9 times for signing, and 1.2 to 1.5 times for one verification when both start from the address (1.7 to 2.0 times when Kit already holds an imported key). A key that is checked again and again is the other way round: a verifier from `createArtemisVerifier`, once its table is complete, verifies in 70 to 72 µs against the 91 to 102 µs of Kit's call with its key imported, and twenty signatures of one key take less time here than there even counting the 270 µs the table costs to build. A verifier used for a single check costs more than the plain call (225 and 232 µs), which is why the plain call does not build one. Artemis is also ahead where Kit's cost is the route to the primitive instead of the primitive: importing a key (several WebCrypto calls per key in Kit), deriving an address (one awaited digest and a bigint curve test per bump in Kit; one digest and a square-root-free curve test here, which took 30.6 µs before that test replaced a square root) and signing a transaction message (Kit compiles the message first, and compiling dominates). Key import shows how much this depends on the runtime: Kit's took 624 µs on Node 22 and 66.1 µs on Node 26. Where WebCrypto Ed25519 is missing, as on Hermes, Kit needs a polyfill and none of Kit's figures apply; that configuration was not measured. One machine, one run per Node version, taken on December 16, 2026 with nothing else running; [raw samples](bench-kit-results.json).
 
 ## Off-chain messages
 
@@ -553,7 +564,7 @@ How it is built. There is no `BigInt`, no WebCrypto and no dependency, so it run
 
 Kit 8.6.0 has no post-quantum signatures and no V2 transaction, so the comparison is with [`@noble/post-quantum`](https://github.com/paulmillr/noble-post-quantum) 0.8.0, the library a Kit application would install for ML-DSA today, and with the ML-DSA that Node 26 has from OpenSSL.
 
-Evidence: `typed-signers.contract.cjs` has 19 tests and runs on Hermes as it is. It checks NIST's ACVP vectors for ML-DSA-44 (25 key generations, 6 signatures deterministic and hedged, and 6 verifications that accept or refuse a changed message, coefficient, hint or commitment), the SHAKE answers at every block boundary, the address against `createArtemisProgramAddress` with the proposal's seeds, and the V2 layout, limits, refusals and per-signer statuses. `typed-signers-host.contract.cjs` compares SHAKE with Node's at every input length up to two blocks, and on Node 26 exchanges keys and signatures with the platform in both directions over 48 rounds. The pinned script requires the same public key, private key and signature bytes as `@noble/post-quantum` over 16 rounds, deterministic and hedged with a context; requires Kit's `getProgramDerivedAddress` to give the same address and bump; and requires the V2 message to be the bytes Kit compiles for version 1 after the version byte.
+Evidence: `typed-signers.contract.cjs` has 20 tests and runs on Hermes as it is. It checks NIST's ACVP vectors for ML-DSA-44 (25 key generations, 6 signatures deterministic and hedged, and 6 verifications that accept or refuse a changed message, coefficient, hint or commitment), the SHAKE answers at every block boundary, the address against `createArtemisProgramAddress` with the proposal's seeds, and the V2 layout, limits, refusals and per-signer statuses. `typed-signers-host.contract.cjs` compares SHAKE with Node's at every input length up to two blocks, and on Node 26 exchanges keys and signatures with the platform in both directions over 48 rounds. The pinned script requires the same public key, private key and signature bytes as `@noble/post-quantum` over 16 rounds, deterministic and hedged with a context; requires Kit's `getProgramDerivedAddress` to give the same address and bump; and requires the V2 message to be the bytes Kit compiles for version 1 after the version byte.
 
 Seven messages were found by search whose signing meets a rule of the loop at its edge: a coefficient of `z` at its bound and one short of it, the low part of `w - c*s2` at its bound and one short of it, 81 hints and 80, and an attempt refused because `c*t0` is too large, met once in 70,000,000 signatures made to find it. For each, the signature is the one `@noble/post-quantum` gives and Node 26 accepts it. The vectors also hold the signature a signer without the `z` bound would give for the first of them, whose challenge and hints are right and which must be refused for one coefficient, and two private keys whose parts agree with each other but hold a coefficient outside its range. Changing one operator or constant at a time made 3,498 faulty copies of the source and the tests fail on 3,149. The 349 that pass were read: they are the clearing of scratch memory and destroyed keys, buffer sizes one larger than needed, guards that repeat an earlier check, the bookkeeping of the verifier's kept keys, the wording of errors, limits that are never reached (every bump landing on the curve, 16,384 attempts without a signature), and comparisons that differ only for inputs a later check refuses.
 
@@ -563,21 +574,21 @@ Seven messages were found by search whose signing meets a rule of the loop at it
 
 | Work | Node 22.16.0: Artemis / noble | Node 26.15.0: Artemis / noble / OpenSSL |
 | --- | ---: | ---: |
-| Key pair from a 32-byte seed | 96.8 / 104 | 93.5 / 117 / 60.5 |
-| Sign 256 bytes | 193 / 333 | 188 / 334 / 287 |
-| Verify from the public key's bytes | 90.5 / 108 | 90.9 / 108 / 65.5 |
-| Verify with the key prepared once | 22.3 / none | 21.6 / none / 58.1 |
-| SHAKE256 of 1,312 bytes | 5.55 / 5.87 | 5.54 / 5.94 / 2.42 |
+| Key pair from a 32-byte seed | 99.0 / 107 | 96.2 / 110 / 60.5 |
+| Sign 256 bytes | 191 / 340 | 194 / 339 / 265 |
+| Verify from the public key's bytes | 91.1 / 110 | 94.0 / 108 / 67.1 |
+| Verify with the key prepared once | 22.3 / none | 22.5 / none / 60.7 |
+| SHAKE256 of 1,312 bytes | 5.78 / 6.01 | 5.63 / 6.50 / 2.50 |
 
 | V2 transactions, Artemis | Node 22.16.0 | Node 26.15.0 |
 | --- | ---: | ---: |
-| Typed signer address from a public key, Artemis / Kit 8.6.0 | 83.9 / 948 | 83.2 / 492 |
-| Compile a V2 transfer | 4.49 | 3.30 |
-| Sign it, one ML-DSA-44 and one Ed25519 signature | 272 | 264 |
-| Verify it from its bytes | 315 | 307 |
-| Verify it with a verifier that has seen the key | 227 | 224 |
+| Typed signer address from a public key, Artemis / Kit 8.6.0 | 24.5 / 987 | 23.9 / 514 |
+| Compile a V2 transfer | 4.66 | 3.42 |
+| Sign it, one ML-DSA-44 and one Ed25519 signature | 270 | 263 |
+| Verify it from its bytes | 316 | 291 |
+| Verify it with a verifier that has seen both keys | 102 | 98.2 |
 
-A single run of each. `@noble/post-quantum` signs from the private key's bytes and expands the matrix on every call, where a key pair here expands it once; that is part of the difference in the signing row. OpenSSL's signer is hedged and cannot be made deterministic, so its retries differ from pass to pass, and its key generation starts from its own seed. Its SHAKE, its key generation and its verification from a key's bytes are faster than this code; its signing, and its verification with a key object already made, are slower. Verifying the transfer is mostly its Ed25519 signature: an ML-DSA-44 signature under a prepared key verifies in less time than an Ed25519 one does here. Kit derives the address with one WebCrypto digest and one awaited curve check for each bump it tries. [Raw samples](bench-kit-results.json).
+A single run of each. `@noble/post-quantum` signs from the private key's bytes and expands the matrix on every call, where a key pair here expands it once; that is part of the difference in the signing row. OpenSSL's signer is hedged and cannot be made deterministic, so its retries differ from pass to pass, and its key generation starts from its own seed. Its SHAKE, its key generation and its verification from a key's bytes are faster than this code; its signing, and its verification with a key object already made, are slower. Verifying the transfer from its bytes alone is mostly its Ed25519 signature. A verifier that has seen the transaction's keys holds a prepared key for each scheme, an Ed25519 one from the second signature it sees by an address, and then the Ed25519 signature is still the larger part: an ML-DSA-44 signature under a prepared key verifies in less time than an Ed25519 one does here. The address row fell from 84 µs when the curve test stopped taking a square root. Kit derives the address with one WebCrypto digest and one awaited curve check for each bump it tries. [Raw samples](bench-kit-results.json).
 
 ## Reading landed transactions
 
@@ -1428,7 +1439,7 @@ Five samples per side, one plan per sample for Kit; the two plans were asserted 
 | Find an associated token address | 0.82 ms |
 | Compile and sign a transfer message | 1.99 ms |
 
-There is no Kit column. Kit signs through WebCrypto, Hermes has none, and which polyfill an application installs (a native module or a JavaScript one) decides Kit's figure. These are pure JavaScript Ed25519 on an interpreter: usable for a wallet action, and slower than a native signer would be.
+There is no Kit column. Kit signs through WebCrypto, Hermes has none, and which polyfill an application installs (a native module or a JavaScript one) decides Kit's figure. These are pure JavaScript Ed25519 on an interpreter: usable for a wallet action, and slower than a native signer would be. The rows are from December 14, 2026. Verification and the finding of a derived address have changed since (tables for verification, a curve test without a square root) and have not been measured on the device again, and a prepared verifier has not been measured there at all.
 
 ### Resource estimates on Hermes
 

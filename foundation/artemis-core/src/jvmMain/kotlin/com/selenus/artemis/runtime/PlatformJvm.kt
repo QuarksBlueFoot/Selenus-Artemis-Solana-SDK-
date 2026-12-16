@@ -3,7 +3,6 @@ package com.selenus.artemis.runtime
 import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
 import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
 import org.bouncycastle.crypto.signers.Ed25519Signer
-import java.math.BigInteger
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64 as JBase64
@@ -69,28 +68,7 @@ internal actual object PlatformEd25519 {
         }
     }
 
-    actual fun isOnCurve(publicKey: ByteArray): Boolean {
-        val P = BigInteger("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed", 16)
-        val D = BigInteger("-121665").multiply(BigInteger("121666").modInverse(P)).mod(P)
-        try {
-            val yBytes = publicKey.clone()
-            yBytes[31] = (yBytes[31].toInt() and 0x7F).toByte()
-            val y = BigInteger(1, yBytes.reversedArray())
-            if (y >= P) return false
-            val y2 = y.multiply(y).mod(P)
-            val one = BigInteger.ONE
-            val num = y2.subtract(one).mod(P)
-            val den = D.multiply(y2).add(one).mod(P)
-            if (den == BigInteger.ZERO) return false
-            val x2 = num.multiply(den.modInverse(P)).mod(P)
-            if (x2 == BigInteger.ZERO) return true
-            val exp = P.subtract(one).divide(BigInteger("2"))
-            val check = x2.modPow(exp, P)
-            return check == one
-        } catch (e: Exception) {
-            return false
-        }
-    }
+    actual fun isOnCurve(publicKey: ByteArray): Boolean = Ed25519Curve.isOnCurve(publicKey)
 }
 
 actual object PlatformBase64 {

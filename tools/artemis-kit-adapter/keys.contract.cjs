@@ -212,6 +212,141 @@ test("a key pair guards its secret and checks what it is given", () => {
     assert.throws(() => keys.generateArtemisKeyPair({ random: 7 }), TypeError);
 });
 
+test("a prepared verifier answers as the plain check does, before and after its table is completed", () => {
+    // The published edge cases, through a verifier at its first check and through one used past
+    // the fifth, where the rest of its table is built.
+    for (const earlier of [0, 4, 5, 6, 12]) {
+        const outcome = speccheck.map(([message, key, signature]) => {
+            const verifier = keys.createArtemisVerifier(hex(key));
+            for (let i = 0; i < earlier; i++) assert.equal(verifier.verify(new Uint8Array(64), hex(message)), false);
+            return verifier.verify(hex(signature), hex(message)) ? "V" : "X";
+        });
+        assert.equal(outcome.join(""), "XXXVXXXXXXXX", "after " + earlier + " checks");
+    }
+    // Generated keys, signed by the platform: eighteen checks each, so both table sizes are used.
+    const source = random(17), verifiers = [];
+    for (let i = 0; i < 40; i++) {
+        const { priv, pub } = nodeKey(source.bytes(32));
+        const given = i % 2 ? encodeArtemisAddress(pub) : pub.slice();
+        const verifier = keys.createArtemisVerifier(given);
+        if (i % 2 === 0) given.fill(0);
+        assert.equal(Object.isFrozen(verifier), true);
+        assert.equal(verifier.address, encodeArtemisAddress(pub));
+        verifier.publicKey.fill(0);
+        assert.deepEqual(verifier.publicKey, pub);
+        for (let n = 0; n < 9; n++) {
+            const message = source.bytes(n === 0 ? 0 : source.int(300));
+            const signature = new Uint8Array(crypto.sign(null, message, priv));
+            assert.equal(verifier.verify(signature, message), true);
+            const at = source.int(64 * 8);
+            signature[at >> 3] ^= 1 << (at & 7);
+            assert.equal(verifier.verify(signature, message), false);
+            assert.equal(keys.verifyArtemisSignature(pub, signature, message), false);
+        }
+        verifiers.push({ verifier, priv, pub });
+    }
+    // Verifiers share scratch space and nothing else: taking turns changes no answer.
+    for (let round = 0; round < 3; round++) {
+        const message = source.bytes(40);
+        const signatures = verifiers.map(({ priv }) => new Uint8Array(crypto.sign(null, message, priv)));
+        for (const [i, { verifier }] of verifiers.entries()) {
+            assert.equal(verifier.verify(signatures[i], message), true);
+            assert.equal(verifier.verify(signatures[(i + 1) % verifiers.length], message), false);
+        }
+    }
+    // Arbitrary bytes as a signature get the plain check's answer, whichever rule refuses them.
+    const { verifier, pub } = verifiers[0];
+    for (let i = 0; i < 300; i++) {
+        const signature = source.bytes(64), message = source.bytes(8);
+        if (i % 3 === 0) signature[63] &= 15;
+        if (i % 5 === 0) signature.fill(i % 2 ? 0x88 : 0x77, 32, 63);
+        assert.equal(verifier.verify(signature, message), keys.verifyArtemisSignature(pub, signature, message));
+    }
+    // S + L, small-order keys and a key that is not a point are refused here as there.
+    const pair = keys.createArtemisKeyPair(new Uint8Array(32).fill(5));
+    const message = new Uint8Array([1, 2, 3]), signature = pair.sign(message), malleable = signature.slice();
+    let s = little(signature.subarray(32)) + L;
+    for (let i = 32; i < 64; i++, s >>= 8n) malleable[i] = Number(s & 255n);
+    const own = keys.createArtemisVerifier(pair.address);
+    for (let i = 0; i < 8; i++) {
+        assert.equal(own.verify(signature, message), true);
+        assert.equal(own.verify(malleable, message), false);
+    }
+    let offCurve = new Uint8Array(32);
+    for (let i = 2; referenceOnCurve(offCurve); i++) offCurve = Uint8Array.of(i, ...new Uint8Array(31));
+    const refused = [offCurve];
+    for (const y of [0n, 1n, P - 1n, P, P + 1n,
+        2707385501144840649318225287225658788936804267575313519463743609750303402022n,
+        55188659117513257062467267217118295137698188065244968500265048394206261417927n]) {
+        for (const sign of [0, 0x80]) {
+            const key = new Uint8Array(32);
+            for (let i = 0, v = y; i < 32; i++, v >>= 8n) key[i] = Number(v & 255n);
+            key[31] |= sign;
+            refused.push(key);
+        }
+    }
+    for (const key of refused) {
+        const none = keys.createArtemisVerifier(key), zero = new Uint8Array(64);
+        zero.set(key);
+        for (let i = 0; i < 7; i++) {
+            assert.equal(none.verify(signature, message), false);
+            assert.equal(none.verify(zero, message), false);
+        }
+    }
+    assert.throws(() => keys.createArtemisVerifier(pair.publicKey.subarray(1)), RangeError);
+    assert.throws(() => keys.createArtemisVerifier("not an address"), RangeError);
+    assert.throws(() => keys.createArtemisVerifier(), RangeError);
+    assert.throws(() => own.verify(signature.subarray(0, 63), message), RangeError);
+    assert.throws(() => own.verify(signature, "message"), RangeError);
+    assert.throws(() => own.verify(Array.from(signature), message), RangeError);
+});
+
+test("a table is built once, with four rows at the first check and the other twelve after the fifth", () => {
+    const core = internals(), source = random(19);
+    const pair = core.createArtemisKeyPair(source.bytes(32)), message = source.bytes(50), signature = pair.sign(message);
+    // Signing built the base point's table, all 32 rows at once, and never builds it again.
+    assert.deepEqual(core.filled, [32]);
+    pair.sign(source.bytes(10));
+    assert.equal(core.verifyArtemisSignature(pair.address, signature, message), true);
+    assert.deepEqual(core.filled, [32]);
+    const verifier = core.createArtemisVerifier(pair.address);
+    assert.deepEqual(core.filled, [32], "nothing is built before the first check");
+    for (let check = 1; check <= 12; check++) {
+        assert.equal(verifier.verify(signature, message), true);
+        assert.deepEqual(core.filled, check <= 5 ? [32, 4] : [32, 4, 12], "after check " + check);
+    }
+    // A key no signature verifies under builds nothing, however often it is asked.
+    const none = core.createArtemisVerifier(new Uint8Array(32));
+    for (let check = 0; check < 8; check++) assert.equal(none.verify(signature, message), false);
+    assert.deepEqual(core.filled, [32, 4, 12]);
+    // Each size of table on its own: four rows, then the same table completed, which lets its chain go.
+    const key = decodeArtemisAddress(pair.address);
+    const prepared = core.prepareKey(key);
+    assert.equal(prepared.rows, 4);
+    assert.equal(prepared.chain.length, 16 * 60);
+    assert.equal(prepared.table.length, 16 * 8 * 45);
+    const small = prepared.table.slice();
+    const changed = signature.slice();
+    changed[40] ^= 1;
+    assert.equal(core.verifyPrepared(prepared, key, signature, message), true);
+    assert.equal(core.verifyPrepared(prepared, key, changed, message), false);
+    core.widenKey(prepared);
+    assert.equal(prepared.rows, 16);
+    assert.equal(prepared.chain, null);
+    // The first rows are where they were, and every other row is now filled.
+    for (let row = 0; row < 16; row++) {
+        const before = small.subarray(row * 360, row * 360 + 360), now = prepared.table.subarray(row * 360, row * 360 + 360);
+        if (row % 4 === 0) assert.deepEqual(now, before, "row " + row);
+        else {
+            assert.ok(before.every(value => value === 0), "row " + row + " was empty");
+            assert.ok(now.some(value => value !== 0), "row " + row + " is filled");
+        }
+    }
+    assert.equal(core.verifyPrepared(prepared, key, signature, message), true);
+    assert.equal(core.verifyPrepared(prepared, key, changed, message), false);
+    assert.equal(core.prepareKey(new Uint8Array(32)), null);
+});
+
 test("the curve test is the validator's on generated and special encodings", () => {
     const source = random(31);
     let on = 0;
@@ -235,6 +370,28 @@ test("the curve test is the validator's on generated and special encodings", () 
             assert.equal(keys.isArtemisOnCurve(bytes), referenceOnCurve(bytes), y + " " + sign);
         }
     }
+    // Small values, values just under the prime and powers of two: where the walk that decides
+    // a square takes its longest and its shortest.
+    for (let k = 0n; k < 200n; k++) {
+        for (const y of [k, P - k, (1n << (k % 255n)) + k / 255n, (P - 1n) / 2n + k - 100n]) {
+            const bytes = new Uint8Array(32);
+            for (let i = 0, v = y; i < 32; i++, v >>= 8n) bytes[i] = Number(v & 255n);
+            assert.equal(keys.isArtemisOnCurve(bytes), referenceOnCurve(bytes), String(y));
+        }
+    }
+    // The encodings keys-engine.contract.cjs digests on every engine, decided here by the reference.
+    const answers = [];
+    for (let k = 0; k < 256; k++) {
+        const small = new Uint8Array(32), high = new Uint8Array(32).fill(255), bit = new Uint8Array(32);
+        small[0] = k; small[1] = k >> 3;
+        high[0] = 255 - k; high[31] = 127;
+        bit[k >> 3] = 1 << (k & 7);
+        for (const bytes of [small, high, bit]) {
+            assert.equal(keys.isArtemisOnCurve(bytes), referenceOnCurve(bytes));
+            answers.push(referenceOnCurve(bytes) ? 1 : 0);
+        }
+    }
+    assert.equal(crypto.createHash("sha256").update(Uint8Array.from(answers)).digest("hex"), "9b80214b0fb369f9078a730656ae47011eaf38ecb61c6778b71c6700458566a3");
     assert.equal(keys.isArtemisOnCurve(hex("0100000000000000000000000000000000000000000000000000000000000080")), true);
     assert.equal(keys.isArtemisOnCurve(hex("eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")), true);
     assert.equal(keys.isArtemisOnCurve("11111111111111111111111111111111"), true);
@@ -356,9 +513,17 @@ test("signature text is canonical Base58 in both directions", () => {
 
 // The arithmetic is checked at the edges of its stated bounds, where generated
 // keys never go, by loading the same source with its internals visible.
-function internals() {
-    const source = fs.readFileSync(path.join(__dirname, "keys-core.js"), "utf8");
-    const exposed = source.replace("module.exports = {", "module.exports = { fmul, fsq, fpack, funpack, finv, fe, wide, sreduce, sstore, scalarBelowOrder, hash, nonce, nonceLimbs, digits, chosen, W512, block512, state512, folded,");
+function internals(turns) {
+    let source = fs.readFileSync(path.join(__dirname, "keys-core.js"), "utf8");
+    if (turns !== undefined) {
+        const shortened = source.replace("JTURNS = 96", "JTURNS = " + turns);
+        assert.notEqual(shortened, source);
+        source = shortened;
+    }
+    // Table building is counted, so a test can see when a table is built and when it is completed.
+    const counted = source.replace("function fillRows(table, chain, rows) {", "const filled = [];\nfunction fillRows(table, chain, rows) {\n    filled.push(rows.length);");
+    assert.notEqual(counted, source);
+    const exposed = counted.replace("module.exports = {", "module.exports = { fmul, fsq, fpack, funpack, finv, finvPublic, isSquare, fe, wide, sreduce, sstore, scalarBelowOrder, hash, nonce, nonceLimbs, digits, chosen, W512, block512, state512, folded, filled, prepareKey, widenKey, verifyPrepared,");
     assert.notEqual(exposed, source);
     const module = { exports: {} };
     new Function("module", "require", exposed)(module, name => { assert.equal(name, "./address-core.js"); return require(name); });
@@ -406,6 +571,72 @@ test("field products are exact for limbs at the stated bound", () => {
         for (let k = 0; k < 15; k++) limbs[k] = -limbs[k];
         assert.equal(packedValue(limbs), mod(-v));
     }
+});
+
+test("squares and inverses from the walk equal the power forms", () => {
+    const core = internals(), source = random(73);
+    const value = limbs => { let v = 0n; for (let i = 14; i >= 0; i--) v = (v << 17n) + BigInt(limbs[i]); return mod(v); };
+    const packedValue = limbs => { const out = new Uint8Array(32); core.fpack(out, 0, limbs); return little(out); };
+    const fromValue = v => {
+        const bytes = new Uint8Array(32), limbs = core.fe();
+        for (let i = 0, rest = v; i < 32; i++, rest >>= 8n) bytes[i] = Number(rest & 255n);
+        core.funpack(limbs, bytes, 0);
+        return limbs;
+    };
+    const elements = [];
+    // Values of every size: near zero, near the prime, around each power of two, fractions of
+    // the prime, and limbs at the bound a sum of products may reach.
+    for (let k = 1n; k < 300n; k++) elements.push(fromValue(k), fromValue(P - k), fromValue((P - 1n) / 2n + k - 150n), fromValue(P / (2n * k + 1n)));
+    for (let e = 1n; e < 255n; e++) for (const k of [-1n, 0n, 1n]) elements.push(fromValue((1n << e) + k), fromValue(P - (1n << e) + k));
+    for (let i = 0; i < 2500; i++) {
+        const limbs = core.fe(), bound = i % 2 ? 1 << 20 : 1 << 17;
+        for (let k = 0; k < 15; k++) limbs[k] = source.int(2 * bound + 1) - bound;
+        elements.push(limbs);
+    }
+    const out = core.fe();
+    let squares = 0;
+    for (const limbs of elements) {
+        const v = value(limbs);
+        if (v === 0n) continue;
+        const square = power(v, (P - 1n) / 2n) === 1n;
+        squares += square;
+        assert.equal(core.isSquare(limbs), square ? 1 : 0, String(v));
+        core.finvPublic(out, limbs);
+        assert.equal(packedValue(out) * v % P, 1n, String(v));
+        for (let k = 0; k < 15; k++) assert.ok(Number.isInteger(out[k]) && out[k] >= 0 && out[k] < (1 << 17) + 19 * 64, "inverse limb " + out[k]);
+        // The output may be the input.
+        const alias = limbs.slice();
+        core.finvPublic(alias, alias);
+        assert.equal(packedValue(alias) * v % P, 1n);
+    }
+    assert.ok(squares > elements.length * 0.4 && squares < elements.length * 0.6, String(squares));
+    // Zero is a square, and its inverse is the zero the chain of squarings gives, in any form.
+    for (const zero of [core.fe(), fromValue(P)]) {
+        assert.equal(core.isSquare(zero), 1);
+        core.finvPublic(out, zero);
+        assert.equal(packedValue(out), 0n);
+    }
+    // A walk that is cut short says so, and what is built on it gives the same answers by the
+    // longer road: no value has been found that needs the turns allowed, so they are taken away.
+    const short = internals(3);
+    let unfinished = 0;
+    for (let i = 0; i < 300; i++) {
+        const limbs = short.fe(), bytes = source.bytes(32);
+        for (let k = 0; k < 15; k++) limbs[k] = source.int((1 << 18) + 1) - (1 << 17);
+        const v = value(limbs);
+        if (short.isSquare(limbs) === -1) unfinished++;
+        short.finvPublic(out, limbs);
+        assert.equal(packedValue(out) * v % P, 1n);
+        assert.equal(short.isArtemisOnCurve(bytes), referenceOnCurve(bytes));
+    }
+    assert.equal(unfinished, 300);
+    // Sixteen and eight are settled within the first turn: two is not a square, so eight is not.
+    assert.equal(short.isSquare(fromValue(16n)), 1);
+    assert.equal(short.isSquare(fromValue(8n)), 0);
+    const pair = short.createArtemisKeyPair(new Uint8Array(32).fill(9)), signature = pair.sign(Uint8Array.of(1));
+    const verifier = short.createArtemisVerifier(pair.address);
+    for (let i = 0; i < 7; i++) assert.equal(verifier.verify(signature, Uint8Array.of(1)), true);
+    assert.equal(short.verifyArtemisSignature(pair.address, signature, Uint8Array.of(1)), true);
 });
 
 test("scalar reduction is canonical at every boundary of the group order", () => {

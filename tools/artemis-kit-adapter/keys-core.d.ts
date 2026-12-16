@@ -40,6 +40,23 @@ export function generateArtemisKeyPair(options?: ArtemisKeyGenerationOptions): A
  * signature does not verify; throws only for a wrong type or length.
  */
 export function verifyArtemisSignature(publicKey: string | Uint8Array, signature: Uint8Array, message: Uint8Array): boolean;
+/** A public key made ready to check many signatures. */
+export interface ArtemisVerifier {
+    /** The public key as a Base58 address. */
+    readonly address: string;
+    /** A fresh copy of the 32 public key bytes. */
+    readonly publicKey: Uint8Array;
+    /** The answer verifyArtemisSignature gives for this key; throws only for a wrong type or length. */
+    verify(signature: Uint8Array, message: Uint8Array): boolean;
+}
+/**
+ * Prepare a public key for repeated checks. The first check builds a table of
+ * the key's multiples, at about a third more than one plain check; each one
+ * after it is a sum of table entries, at roughly half the cost of a plain
+ * check, and the table is completed after five checks, to 23 KB. A key that
+ * is not a point, or is of small order, makes a verifier that answers false.
+ */
+export function createArtemisVerifier(publicKey: string | Uint8Array): ArtemisVerifier;
 /** True when the 32 bytes, or the address, encode a curve point by the validator's rule. */
 export function isArtemisOnCurve(value: string | Uint8Array): boolean;
 /** The address for these seeds; throws when it lands on the curve. Up to 16 seeds. */

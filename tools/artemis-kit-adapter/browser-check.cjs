@@ -29,7 +29,10 @@ try {
         const pubkey = core.decodeArtemisAddress(key.address);
         const signature = key.sign(bytes);
         check(core.verifyArtemisSignature(pubkey, signature, bytes));
+        const verifier = core.createArtemisVerifier(pubkey);
+        check(verifier.verify(signature, bytes));
         bytes[0] ^= 1;
+        check(!verifier.verify(signature, bytes));
         check(!core.verifyArtemisSignature(pubkey, signature, bytes));
     } finally { key.destroy(); }
     document.body.textContent = "PASS " + navigator.userAgent;

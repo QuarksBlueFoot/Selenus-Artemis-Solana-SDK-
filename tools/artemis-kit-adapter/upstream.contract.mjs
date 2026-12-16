@@ -1216,7 +1216,7 @@ import { createKeyPairFromBytes, createKeyPairFromPrivateKeyBytes, createKeyPair
     signBytes, verifySignature, getProgramDerivedAddress, createAddressWithSeed, isOffCurveAddress, getSignatureFromTransaction,
     signTransaction, compileTransaction, signTransactionMessageWithSigners, partiallySignTransactionMessageWithSigners,
     signAndSendTransactionMessageWithSigners } from '@solana/kit';
-import { createArtemisKeyPair, verifyArtemisSignature, isArtemisOnCurve, findArtemisProgramAddress, createArtemisAddressWithSeed,
+import { createArtemisKeyPair, verifyArtemisSignature, createArtemisVerifier, isArtemisOnCurve, findArtemisProgramAddress, createArtemisAddressWithSeed,
     encodeArtemisSignature, decodeArtemisSignature } from '@selenus/artemis-kit-adapter/keys';
 import { createArtemisKeyPairSigner, createArtemisNoopSigner, signArtemisKitTransaction, partiallySignArtemisKitTransaction,
     getArtemisKitTransactionSignature, verifyArtemisKitTransaction, signArtemisKitTransactionMessage,
@@ -1240,6 +1240,14 @@ test('keys, signatures and derived addresses equal what Kit obtains from WebCryp
         assert.deepEqual(signature, await signBytes(kit.privateKey, message));
         assert.equal(await verifySignature(kit.publicKey, signature, message), true);
         assert.equal(verifyArtemisSignature(pair.address, signature, message), true);
+        // A prepared key answers as Kit's imported key does, for each signature and for a changed one.
+        const verifier = createArtemisVerifier(pair.address);
+        for (let n = 0; n < (i < 12 ? 8 : 1); n++) {
+            const again = source.bytes(source.int(120)), signed = await signBytes(kit.privateKey, again);
+            assert.equal(verifier.verify(signed, again), true);
+            signed[source.int(64)] ^= 1 << source.int(8);
+            assert.equal(verifier.verify(signed, again), await verifySignature(kit.publicKey, signed, again));
+        }
         assert.equal(encodeArtemisSignature(signature), base58.decode(signature));
         assert.deepEqual(decodeArtemisSignature(base58.decode(signature)), signature);
         // Kit accepts the 64-byte secret key Artemis exports, and both refuse a mismatched public half.

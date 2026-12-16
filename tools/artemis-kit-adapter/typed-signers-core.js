@@ -1,7 +1,7 @@
 "use strict";
 
 const { decodeArtemisAddress, encodeArtemisAddress } = require("./address-core.js");
-const { artemisSha256, verifyArtemisSignature, isArtemisOnCurve } = require("./keys-core.js");
+const { artemisSha256, verifyArtemisSignature, createArtemisVerifier, isArtemisOnCurve } = require("./keys-core.js");
 const { measureArtemisV1, compileArtemisV1, inspectArtemisV1Transaction } = require("./v1-core.js");
 
 // Typed transaction signers as SIMD-0759 proposes them: ML-DSA-44 (FIPS 204)
@@ -1237,18 +1237,34 @@ function signArtemisV2Transaction(transactionBytes, keyPairs, options) {
 }
 
 /**
- * A verifier of V2 transactions that keeps the prepared keys of the typed
- * signers it has seen, up to options.keys of them (16 unless given). A
- * transaction is verified from its bytes alone: an Ed25519 entry against the
- * address in its place, a typed entry against the address its scheme, bump and
- * public key derive, which must be off the curve and equal to that address.
+ * A verifier of V2 transactions that keeps the prepared keys of the signers
+ * it has seen, up to options.keys of each scheme (16 unless given). A typed
+ * signer's key is kept from its first transaction; an Ed25519 key is prepared
+ * when it signs a second one. A transaction is verified from its bytes alone:
+ * an Ed25519 entry against the address in its place, a typed entry against
+ * the address its scheme, bump and public key derive, which must be off the
+ * curve and equal to that address.
  */
 function createArtemisV2Verifier(options) {
     const settings = requireOptions(options, "verifier");
     const limits = v2Limits(settings.limits);
     const most = settings.keys === undefined ? 16 : settings.keys;
     if (!Number.isSafeInteger(most) || most < 0 || most > 4096) fail("Invalid key count");
-    const prepared = new Map();
+    const prepared = new Map(), seen = new Map();
+    // An Ed25519 address maps to null from its first signature and to a verifier from its second.
+    function verifyEd25519(address, key, signature, message) {
+        if (most === 0) return verifyArtemisSignature(key, signature, message);
+        const known = seen.get(address);
+        if (known === undefined) {
+            if (seen.size >= most) seen.delete(seen.keys().next().value);
+            seen.set(address, null);
+            return verifyArtemisSignature(key, signature, message);
+        }
+        const verifier = known === null ? createArtemisVerifier(key) : known;
+        seen.delete(address);
+        seen.set(address, verifier);
+        return verifier.verify(signature, message);
+    }
     function partsFor(address, bump, publicKey) {
         const known = prepared.get(address);
         if (known !== undefined && known.bump === bump) {
@@ -1279,7 +1295,7 @@ function createArtemisV2Verifier(options) {
             let status;
             if (scheme === 0) {
                 status = !view.hasSignature(i) ? "missing"
-                    : verifyArtemisSignature(view.getAccount(i), view.getSignature(i), message) ? "valid" : "invalid";
+                    : verifyEd25519(address, view.getAccount(i), view.getSignature(i), message) ? "valid" : "invalid";
             } else {
                 const parts = partsFor(address, view.getSignerBump(i), view.getSignerPublicKey(i));
                 if (parts === null) status = "wrong-address";

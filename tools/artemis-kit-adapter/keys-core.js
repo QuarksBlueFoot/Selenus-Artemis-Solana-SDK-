@@ -382,9 +382,145 @@ function decompress(x, y, bytes, at) {
     if (fodd(x) !== bytes[at + 31] >>> 7) for (let i = 0; i < 15; i++) x[i] = -x[i];
     return true;
 }
+// Squares and inverses modulo the prime without raising to a power. The pair
+// (prime, value) is walked down by halving and adding, the way a binary
+// greatest-common-divisor runs, until the prime's side reaches one. Twenty-six
+// steps at a time are worked out on the low bits alone and then applied to
+// the whole numbers as one 2 by 2 matrix of non-negative entries, so nothing
+// goes below zero and every product stays under 2^53, where doubles are
+// exact. Along the way the sign of the Jacobi symbol is carried for the
+// square test, and for an inverse the same matrices are applied to a second
+// pair kept modulo the prime. The time taken depends on the value, so this
+// is for public values only: secrets keep the fixed chain of squarings.
+const JR = 67108864, JINV = 1 / 67108864, JTOP = 2097152, JTURNS = 96, INVERSE_OF_19 = 7064091;
+const jF = new Float64Array(10), jG = new Float64Array(10), jD = new Float64Array(10), jE = new Float64Array(10);
+const NEGATED_INVERSE = new Uint8Array(128);
+for (let i = 0; i < 128; i++) {
+    const f = 2 * i + 1;
+    let x = f;
+    x = (x * (2 - f * x)) & 255;
+    x = (x * (2 - f * x)) & 255;
+    NEGATED_INVERSE[i] = -x & 255;
+}
+/**
+ * Walk the prime and a non-zero value below it, given as 32 bytes. Returns 0
+ * when the value is a square, 1 when it is not, and -1 if the walk did not
+ * finish in the turns allowed. With `invert`, jD is left holding the inverse,
+ * below 2^255 + 2^26.
+ */
+function walk(bytes, invert) {
+    for (let i = 0; i < 10; i++) {
+        const bit = 26 * i, j = bit >> 3;
+        jG[i] = ((bytes[j] | (bytes[j + 1] << 8) | (bytes[j + 2] << 16) | ((j + 3 < 32 ? bytes[j + 3] : 0) << 24)) >>> (bit & 7)) & 0x3ffffff;
+        jF[i] = 0x3ffffff;
+    }
+    jF[0] = 0x3ffffed; jF[9] = 0x1fffff;
+    if (invert) { jD.fill(0); jE.fill(0); jE[0] = 1; }
+    let eta = -1, sign = 0, length = 10;
+    for (let turn = 0; turn < JTURNS; turn++) {
+        let f = jF[0] | (jF[1] << 26), g = jG[0] | (jG[1] << 26);
+        let u = 1, v = 0, q = 0, r = 1, left = 26;
+        for (;;) {
+            // Halve the value while it is even: each halving doubles the other row.
+            const marked = g | (-1 << left);
+            const zeros = 31 - Math.clz32(marked & -marked);
+            g >>>= zeros; u <<= zeros; v <<= zeros; eta -= zeros; left -= zeros;
+            sign ^= zeros & ((f >>> 1) ^ (f >>> 2));
+            if (left === 0) break;
+            if (eta < 0) {
+                eta = -eta;
+                sign ^= (f & g) >>> 1;
+                let t = f; f = g; g = t;
+                t = u; u = q; q = t;
+                t = v; v = r; r = t;
+            }
+            // Add the multiple of f that clears as many low bits of g as the steps left allow.
+            const limit = eta + 1 > left ? left : eta + 1;
+            const w = Math.imul(g, NEGATED_INVERSE[(f >>> 1) & 127]) & (0xffffffff >>> (32 - limit)) & 255;
+            g = (g + Math.imul(f, w)) | 0; q += u * w; r += v * w;
+        }
+        if (invert) {
+            // The same matrix on (d, e), with the multiple of the prime added
+            // that makes each sum divisible by 2^26: the prime is -19 there.
+            let x = u * jD[0] + v * jE[0], y = q * jD[0] + r * jE[0];
+            const mx = Math.imul(x, INVERSE_OF_19) & 0x3ffffff, my = Math.imul(y, INVERSE_OF_19) & 0x3ffffff;
+            let cx = (x - 19 * mx) * JINV, cy = (y - 19 * my) * JINV;
+            for (let i = 1; i < 9; i++) {
+                const a = jD[i], b = jE[i];
+                x = u * a + v * b + cx; y = q * a + r * b + cy;
+                cx = Math.floor(x * JINV); cy = Math.floor(y * JINV);
+                jD[i - 1] = x - cx * JR; jE[i - 1] = y - cy * JR;
+            }
+            x = u * jD[9] + v * jE[9] + mx * JTOP + cx; y = q * jD[9] + r * jE[9] + my * JTOP + cy;
+            cx = Math.floor(x * JINV); cy = Math.floor(y * JINV);
+            jD[8] = x - cx * JR; jE[8] = y - cy * JR;
+            // Whatever reaches bit 255 comes back in as 19.
+            let over = Math.floor(cx / JTOP);
+            jD[9] = cx - over * JTOP; jD[0] += 19 * over;
+            over = Math.floor(cy / JTOP);
+            jE[9] = cy - over * JTOP; jE[0] += 19 * over;
+        }
+        let carryF = (u * jF[0] + v * jG[0]) * JINV, carryG = (q * jF[0] + r * jG[0]) * JINV;
+        for (let i = 1; i < length; i++) {
+            const a = jF[i], b = jG[i];
+            const x = u * a + v * b + carryF, y = q * a + r * b + carryG;
+            carryF = Math.floor(x * JINV); carryG = Math.floor(y * JINV);
+            jF[i - 1] = x - carryF * JR; jG[i - 1] = y - carryG * JR;
+        }
+        jF[length - 1] = carryF; jG[length - 1] = carryG;
+        if (carryF === 0 && carryG === 0 && length > 1) length--;
+        if (jF[0] === 1) {
+            let rest = 0;
+            for (let i = 1; i < length; i++) rest += jF[i];
+            if (rest === 0) return sign & 1;
+        }
+    }
+    return -1;
+}
+const walked = new Uint8Array(32);
+/** 1 for a square (zero included), 0 for a non-square, -1 when the walk did not finish. */
+function isSquare(a) {
+    fpack(walked, 0, a);
+    let any = 0;
+    for (let i = 0; i < 32; i++) any |= walked[i];
+    if (any === 0) return 1;
+    const sign = walk(walked, false);
+    return sign < 0 ? -1 : 1 - sign;
+}
+/** o = 1 / z for a public z, and zero for zero, as the chain of squarings gives. */
+function finvPublic(o, z) {
+    fpack(walked, 0, z);
+    let any = 0;
+    for (let i = 0; i < 32; i++) any |= walked[i];
+    if (any === 0 || walk(walked, true) < 0) { finv(o, z); return; }
+    let acc = 0, bits = 0, k = 0;
+    for (let i = 0; i < 10; i++) {
+        acc += jD[i] * (1 << bits);
+        bits += 26;
+        while (bits >= 17 && k < 15) {
+            const high = Math.floor(acc / RADIX);
+            o[k++] = acc - high * RADIX;
+            acc = high;
+            bits -= 17;
+        }
+    }
+    o[0] += 19 * acc;
+}
 const curveX = fe(), curveY = fe();
+/**
+ * Whether these bytes are the y coordinate of a point, as the validator's
+ * curve library decides it: x^2 = (y^2 - 1) / (d y^2 + 1) has a root exactly
+ * when the numerator times the denominator is a square.
+ */
 function onCurve(bytes, at) {
-    return decompress(curveX, curveY, bytes, at);
+    funpack(curveY, bytes, at);
+    fsq(rU, curveY);
+    fmul(rV, rU, D);
+    rU[0] -= 1;
+    rV[0] += 1;
+    fmul(rT, rU, rV);
+    const square = isSquare(rT);
+    return square < 0 ? decompress(curveX, curveY, bytes, at) : square === 1;
 }
 
 // The eight points of order 1, 2, 4 and 8 share five y coordinates.
@@ -432,48 +568,86 @@ function padd(r, p, plus, minus, t2d, z, subtract) {
 }
 function pidentity(r) { r.X.fill(0); fone(r.Y); fone(r.Z); r.T.fill(0); }
 const cZ = fe(), cX = fe(), cY = fe();
-function pcompress(out, at, p) {
-    finv(cZ, p.Z);
+/** The 32-byte encoding. `open` takes the quicker inverse, for a point that is no secret. */
+function pcompress(out, at, p, open) {
+    if (open) finvPublic(cZ, p.Z);
+    else finv(cZ, p.Z);
     fmul(cX, p.X, cZ);
     fmul(cY, p.Y, cZ);
     fpack(out, at, cY);
     out[at + 31] ^= fodd(cX) << 7;
 }
 
-// Multiples j * 256^i of the base point for i below 32 and j from 1 to 8, as
-// affine (y + x, y - x, 2dxy) in 32-bit integers. Built on first use with one
-// inversion for all 256 points.
+// Tables of a point's multiples, for the base point and for keys that
+// signatures are checked against. A chain holds S^i * P for consecutive i,
+// four field elements each, where S is two to the power of the spacing; a
+// table row holds j times one chain entry for j from 1 to 8, as affine
+// (y + x, y - x, 2dxy) in 32-bit integers. Every point here is public.
+const mP = point(), mQ = point(), mThree = point(), mFive = point(), mPlus = fe(), mMinus = fe(), mT2d = fe();
+function readChain(p, chain, index) {
+    const at = 60 * index;
+    for (let k = 0; k < 15; k++) { p.X[k] = chain[at + k]; p.Y[k] = chain[at + 15 + k]; p.Z[k] = chain[at + 30 + k]; p.T[k] = chain[at + 45 + k]; }
+}
+/** Start a chain of `length` entries at the affine point (x, y). */
+function startChain(x, y, length) {
+    const chain = new Float64Array(60 * length);
+    chain.set(x, 0); chain.set(y, 15); chain[30] = 1;
+    fmul(mP.T, x, y);
+    chain.set(mP.T, 45);
+    return chain;
+}
+/** Fill entries from + 1 to `to`: each is the one before it doubled `spacing` times. */
+function extendChain(chain, from, to, spacing) {
+    readChain(mP, chain, from);
+    for (let i = from + 1; i <= to; i++) {
+        for (let k = 0; k < spacing; k++) pdouble(mP, mP, k < spacing - 1);
+        chain.set(mP.X, 60 * i); chain.set(mP.Y, 60 * i + 15); chain.set(mP.Z, 60 * i + 30); chain.set(mP.T, 60 * i + 45);
+    }
+}
+/** Write the table rows for the listed chain entries, with one inversion for all of their points. */
+function fillRows(table, chain, rows) {
+    const count = 8 * rows.length;
+    const xs = new Float64Array(15 * count), ys = new Float64Array(15 * count), zs = new Float64Array(15 * count);
+    const before = new Float64Array(15 * count);
+    const keep = (index, from) => { xs.set(from.X, 15 * index); ys.set(from.Y, 15 * index); zs.set(from.Z, 15 * index); };
+    for (let n = 0; n < rows.length; n++) {
+        const at = 8 * n;
+        readChain(mP, chain, rows[n]);
+        fadd(mPlus, mP.Y, mP.X); fsub(mMinus, mP.Y, mP.X); fmul(mT2d, mP.T, D2);
+        keep(at, mP);
+        pdouble(mQ, mP); keep(at + 1, mQ);
+        padd(mThree, mQ, mPlus, mMinus, mT2d, mP.Z, false); keep(at + 2, mThree);
+        pdouble(mQ, mQ); keep(at + 3, mQ);
+        padd(mFive, mQ, mPlus, mMinus, mT2d, mP.Z, false); keep(at + 4, mFive);
+        pdouble(mThree, mThree); keep(at + 5, mThree);
+        padd(mThree, mThree, mPlus, mMinus, mT2d, mP.Z, false); keep(at + 6, mThree);
+        pdouble(mQ, mQ, true); keep(at + 7, mQ);
+    }
+    const running = fe(), inverse = fe(), x = fe(), y = fe(), z = fe();
+    fone(running);
+    for (let k = 0; k < count; k++) { before.set(running, 15 * k); fmul(running, running, zs.subarray(15 * k, 15 * k + 15)); }
+    finvPublic(running, running);
+    for (let k = count - 1; k >= 0; k--) {
+        const from = 15 * k, to = (8 * rows[k >> 3] + (k & 7)) * 45;
+        for (let i = 0; i < 15; i++) { z[i] = zs[from + i]; x[i] = xs[from + i]; y[i] = ys[from + i]; inverse[i] = before[from + i]; }
+        fmul(inverse, running, inverse);
+        fmul(running, running, z);
+        fmul(x, x, inverse); fmul(y, y, inverse);
+        fmul(mT2d, x, y); fmul(mT2d, mT2d, D2);
+        for (let i = 0; i < 15; i++) {
+            table[to + i] = y[i] + x[i];
+            table[to + 15 + i] = y[i] - x[i];
+            table[to + 30 + i] = mT2d[i];
+        }
+    }
+}
+// The base point's table: 32 rows, one for each byte of a scalar. Built on first use.
 let baseTable = null;
 function baseMultiples() {
     if (baseTable !== null) return baseTable;
-    const p = point(), q = point(), plus = fe(), minus = fe(), t2d = fe();
-    fcopy(p.X, BX); fcopy(p.Y, BY); fone(p.Z); fmul(p.T, BX, BY);
-    const xs = [], ys = [], zs = [], before = [];
-    for (let i = 0; i < 32; i++) {
-        fadd(plus, p.Y, p.X); fsub(minus, p.Y, p.X); fmul(t2d, p.T, D2);
-        fcopy(q.X, p.X); fcopy(q.Y, p.Y); fcopy(q.Z, p.Z); fcopy(q.T, p.T);
-        for (let j = 0; j < 8; j++) {
-            xs.push(q.X.slice()); ys.push(q.Y.slice()); zs.push(q.Z.slice());
-            if (j < 7) padd(q, q, plus, minus, t2d, p.Z, false);
-        }
-        for (let k = 0; k < 8; k++) pdouble(p, p);
-    }
-    const running = fe(), inverse = fe(), x = fe(), y = fe();
-    fone(running);
-    for (let k = 0; k < 256; k++) { before.push(running.slice()); fmul(running, running, zs[k]); }
-    finv(running, running);
-    const table = new Int32Array(256 * 45);
-    for (let k = 255; k >= 0; k--) {
-        fmul(inverse, running, before[k]);
-        fmul(running, running, zs[k]);
-        fmul(x, xs[k], inverse); fmul(y, ys[k], inverse);
-        fmul(t2d, x, y); fmul(t2d, t2d, D2);
-        for (let i = 0; i < 15; i++) {
-            table[k * 45 + i] = y[i] + x[i];
-            table[k * 45 + 15 + i] = y[i] - x[i];
-            table[k * 45 + 30 + i] = t2d[i];
-        }
-    }
+    const chain = startChain(BX, BY, 32), table = new Int32Array(45 * 256);
+    extendChain(chain, 0, 31, 8);
+    fillRows(table, chain, Array.from({ length: 32 }, (_, i) => i));
     return baseTable = table;
 }
 
@@ -503,22 +677,39 @@ function selectBase(table, row, digit) {
         sT2d[k] = (chosen[30 + k] ^ negative) - negative;
     }
 }
+/** The 64 base-16 digits of a canonical scalar, each from -8 to 8, lowest first. */
+function recode(out, scalar, at) {
+    let borrow = 0;
+    for (let i = 0; i < 32; i++) {
+        const byte = scalar[at + i];
+        const low = (byte & 15) + borrow, c1 = (low + 8) >> 4;
+        const high = (byte >>> 4) + c1, c2 = (high + 8) >> 4;
+        out[2 * i] = low - (c1 << 4);
+        out[2 * i + 1] = high - (c2 << 4);
+        borrow = c2;
+    }
+    out[63] += borrow << 4;
+}
 /** r = scalar * B for a canonical 32-byte scalar, in a number of steps that does not depend on it. */
 function scalarBase(r, scalar) {
     const table = baseMultiples();
-    let borrow = 0;
-    for (let i = 0; i < 32; i++) {
-        const low = (scalar[i] & 15) + borrow, c1 = (low + 8) >> 4;
-        const high = (scalar[i] >>> 4) + c1, c2 = (high + 8) >> 4;
-        digits[2 * i] = low - (c1 << 4);
-        digits[2 * i + 1] = high - (c2 << 4);
-        borrow = c2;
-    }
-    digits[63] += borrow << 4;
+    recode(digits, scalar, 0);
     pidentity(r);
     for (let i = 1; i < 64; i += 2) { selectBase(table, i >> 1, digits[i]); padd(r, r, sPlus, sMinus, sT2d, undefined, false); }
     for (let i = 0; i < 4; i++) pdouble(r, r, i < 3);
     for (let i = 0; i < 64; i += 2) { selectBase(table, i >> 1, digits[i]); padd(r, r, sPlus, sMinus, sT2d, undefined, false); }
+}
+
+/** r = r + digit * 256^row * P, or minus that, read straight from P's table: for public digits only. */
+function addPublic(r, table, row, digit, negate) {
+    if (digit === 0) return;
+    const at = (8 * row + (digit < 0 ? -digit : digit) - 1) * 45;
+    for (let k = 0; k < 15; k++) {
+        sPlus[k] = table[at + k];
+        sMinus[k] = table[at + 15 + k];
+        sT2d[k] = table[at + 30 + k];
+    }
+    padd(r, r, sPlus, sMinus, sT2d, undefined, (digit < 0) !== negate);
 }
 
 const naf = new Int8Array(256);
@@ -706,14 +897,66 @@ function verifyBytes(publicKey, signature, message) {
     fone(keyPoint.Z);
     fmul(keyPoint.T, keyPoint.X, keyPoint.Y);
     scalarPublic(other, challenge, keyPoint);
-    nonce.set(signature.subarray(32));
-    scalarBase(work, nonce);
+    const base = baseMultiples();
+    recode(digits, signature, 32);
+    pidentity(work);
+    for (let i = 1; i < 64; i += 2) addPublic(work, base, i >> 1, digits[i], false);
+    for (let i = 0; i < 4; i++) pdouble(work, work, i < 3);
+    for (let i = 0; i < 64; i += 2) addPublic(work, base, i >> 1, digits[i], false);
     fadd(sPlus, other.Y, other.X); fsub(sMinus, other.Y, other.X); fmul(sT2d, other.T, D2);
     padd(work, work, sPlus, sMinus, sT2d, other.Z, false);
-    pcompress(encoded, 0, work);
+    return encodesTo(work, signature);
+}
+/** Whether the point's encoding is the first 32 bytes of the signature. */
+function encodesTo(p, signature) {
+    pcompress(encoded, 0, p, true);
     let differ = 0;
     for (let i = 0; i < 32; i++) differ |= encoded[i] ^ signature[i];
     return differ === 0;
+}
+// A key's table has sixteen rows, one for each two bytes of a scalar. It
+// starts with every fourth row, which costs about what one ordinary check
+// does, and the chain those rows were read from is kept so the other twelve
+// can be added later without walking it again.
+const FIRST_ROWS = [0, 4, 8, 12], LATER_ROWS = [1, 2, 3, 5, 6, 7, 9, 10, 11, 13, 14, 15];
+/** The first rows for a key, or null for a key no signature verifies under: small order, or off the curve. */
+function prepareKey(key) {
+    if (smallOrder(key, 0) || !decompress(keyPoint.X, keyPoint.Y, key, 0)) return null;
+    const chain = startChain(keyPoint.X, keyPoint.Y, 16), table = new Int32Array(45 * 128);
+    extendChain(chain, 0, 12, 16);
+    fillRows(table, chain, FIRST_ROWS);
+    return { table, chain, rows: 4 };
+}
+function widenKey(prepared) {
+    extendChain(prepared.chain, 12, 15, 16);
+    fillRows(prepared.table, prepared.chain, LATER_ROWS);
+    prepared.chain = null;
+    prepared.rows = 16;
+}
+const keyDigits = new Int8Array(64);
+/**
+ * The same rule as verifyBytes for a key whose multiples are in a table. S*B
+ * and k*A are both sums of table entries: each row in use serves 64 / rows
+ * digits of k, taken highest first with four doublings between one turn and
+ * the next, and the base point's digits join in the last two turns.
+ */
+function verifyPrepared(prepared, publicKey, signature, message) {
+    if (!scalarBelowOrder(signature, 32) || smallOrder(signature, 0)) return false;
+    encoded.set(signature.subarray(0, 32));
+    digest512(hash, encoded, publicKey, message);
+    sload(hash, 0, 64, 25);
+    sreduce(25);
+    sstore(challenge, 0, wide);
+    const base = baseMultiples(), table = prepared.table, rows = prepared.rows, span = 64 / rows, stride = 16 / rows;
+    recode(digits, signature, 32);
+    recode(keyDigits, challenge, 0);
+    pidentity(work);
+    for (let turn = span - 1; turn >= 0; turn--) {
+        if (turn < span - 1) for (let i = 0; i < 4; i++) pdouble(work, work, i < 3);
+        for (let row = 0; row < rows; row++) addPublic(work, table, stride * row, keyDigits[span * row + turn], true);
+        if (turn < 2) for (let i = turn; i < 64; i += 2) addPublic(work, base, i >> 1, digits[i], false);
+    }
+    return encodesTo(work, signature);
 }
 
 function keyBytes(value, what) {
@@ -731,6 +974,32 @@ function verifyArtemisSignature(publicKey, signature, message) {
     requireBytes(signature, 64, "a signature");
     requireBytes(message, undefined, "message bytes");
     return verifyBytes(key, signature, message);
+}
+
+const WIDEN_AFTER = 5;
+/**
+ * A public key made ready to check many signatures. The first check builds a
+ * table of the key's multiples, and from then on a check is a sum of table
+ * entries with a few doublings in place of the whole chain. The table starts
+ * small and is completed after five checks, to 23 KB. Results are those of
+ * verifyArtemisSignature, signature for signature.
+ */
+function createArtemisVerifier(publicKey) {
+    const key = keyBytes(publicKey, "a public key").slice();
+    const address = encodeArtemisAddress(key);
+    let prepared, checks = 0;
+    return Object.freeze({
+        address,
+        get publicKey() { return key.slice(); },
+        verify(signature, message) {
+            requireBytes(signature, 64, "a signature");
+            requireBytes(message, undefined, "message bytes");
+            if (prepared === undefined) prepared = prepareKey(key);
+            if (prepared === null) return false;
+            if (prepared.rows === 4 && ++checks > WIDEN_AFTER) widenKey(prepared);
+            return verifyPrepared(prepared, key, signature, message);
+        }
+    });
 }
 
 /** True when 32 bytes, or an address, are the encoding of a curve point by the validator's rule. */
@@ -1288,4 +1557,4 @@ function decodeArtemisSignature(signature) {
     return result;
 }
 
-module.exports = { artemisSha256, artemisSha512, createArtemisKeyPair, generateArtemisKeyPair, grindArtemisKeyPair, grindArtemisKeyPairs, verifyArtemisSignature, isArtemisOnCurve, createArtemisProgramAddress, findArtemisProgramAddress, createArtemisAddressWithSeed, encodeArtemisSignature, decodeArtemisSignature };
+module.exports = { artemisSha256, artemisSha512, createArtemisKeyPair, generateArtemisKeyPair, grindArtemisKeyPair, grindArtemisKeyPairs, verifyArtemisSignature, createArtemisVerifier, isArtemisOnCurve, createArtemisProgramAddress, findArtemisProgramAddress, createArtemisAddressWithSeed, encodeArtemisSignature, decodeArtemisSignature };

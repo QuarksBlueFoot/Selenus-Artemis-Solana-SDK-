@@ -15,9 +15,26 @@ object Pda {
    */
   @JvmStatic fun findProgramAddress(seeds: List<ByteArray>, programId: Pubkey): Result {
     require(seeds.size <= MAX_SEEDS) { "Too many seeds: ${seeds.size} > $MAX_SEEDS" }
+    // The bump is one more seed.
+    require(seeds.size + 1 <= MAX_SEEDS) { "Too many seeds: ${seeds.size + 1} > $MAX_SEEDS" }
+    require(seeds.all { it.size <= MAX_SEED_LEN }) { "Each seed must be <= $MAX_SEED_LEN bytes" }
+
+    // One buffer serves every bump: only the bump's byte changes between attempts.
+    var seedBytes = 0
+    for (s in seeds) seedBytes += s.size
+    val data = ByteArray(seedBytes + 1 + programId.bytes.size + PDA_MARKER.size)
+    var off = 0
+    for (s in seeds) {
+      s.copyInto(data, destinationOffset = off)
+      off += s.size
+    }
+    programId.bytes.copyInto(data, destinationOffset = seedBytes + 1)
+    PDA_MARKER.copyInto(data, destinationOffset = seedBytes + 1 + programId.bytes.size)
+
     for (bump in 255 downTo 1) {
-      val addr = createProgramAddress(seeds + byteArrayOf(bump.toByte()), programId) ?: continue
-      return Result(addr, bump)
+      data[seedBytes] = bump.toByte()
+      val hash = Crypto.sha256(data)
+      if (!PlatformEd25519.isOnCurve(hash)) return Result(Pubkey(hash), bump)
     }
     throw IllegalStateException("No valid PDA found")
   }

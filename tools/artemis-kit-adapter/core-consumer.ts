@@ -191,7 +191,7 @@ compileArtemisKitTransaction({ version: 0, instructions: [] });
 import {
     artemisSha256, artemisSha512, createArtemisAddressWithSeed, createArtemisKeyPair, createArtemisProgramAddress, decodeArtemisSignature,
     encodeArtemisSignature, findArtemisProgramAddress, generateArtemisKeyPair, grindArtemisKeyPair, grindArtemisKeyPairs, isArtemisOnCurve, verifyArtemisSignature,
-    type ArtemisKeyPair, type ArtemisProgramAddress
+    createArtemisVerifier, type ArtemisKeyPair, type ArtemisProgramAddress, type ArtemisVerifier
 } from "@selenus/artemis-core/keys";
 import {
     createArtemisKeyPairSigner, createArtemisNoopSigner, generateArtemisKeyPairSigner, grindArtemisKeyPairSigner, grindArtemisKeyPairSigners, getArtemisKitTransactionSignature,
@@ -206,7 +206,9 @@ const structuralBump: number = structuralDerived[1];
 const structuralDigest: Uint8Array = artemisSha512(artemisSha256(new Uint8Array(0)));
 const structuralText: string = encodeArtemisSignature(decodeArtemisSignature("text"));
 const structuralRandom: ArtemisKeyPair = generateArtemisKeyPair({ random: bytes => { bytes.fill(1); }, extractable: true });
-void [structuralSignature, structuralBump, structuralDigest, structuralText, structuralRandom.secretKey(), isArtemisOnCurve(structuralKey.publicKey),
+const structuralVerifier: ArtemisVerifier = createArtemisVerifier(structuralKey.publicKey);
+const structuralChecked: boolean = structuralVerifier.verify(structuralSignature, new Uint8Array(0)) && structuralVerifier.address === structuralKey.address;
+void [structuralSignature, structuralBump, structuralDigest, structuralText, structuralRandom.secretKey(), isArtemisOnCurve(structuralKey.publicKey), structuralChecked, structuralVerifier.publicKey.length,
     verifyArtemisSignature("address", structuralSignature, new Uint8Array(0)), createArtemisProgramAddress({ programAddress: "program", seeds: [] }),
     createArtemisAddressWithSeed({ baseAddress: "base", programAddress: "program", seed: new Uint8Array(4) })];
 // A key held elsewhere signs through the same functions.
@@ -227,6 +229,10 @@ void [structuralVerdict.valid, structuralSignerFixture];
 findArtemisProgramAddress({ programAddress: "program", seeds: [1n] });
 // @ts-expect-error verification takes signature bytes
 verifyArtemisSignature("address", "signature", new Uint8Array(0));
+// @ts-expect-error a prepared key checks signature bytes too
+structuralVerifier.verify("signature", new Uint8Array(0));
+// @ts-expect-error a verifier is made from an address or key bytes
+createArtemisVerifier(structuralKey);
 // @ts-expect-error an account's signer must be a signer
 signArtemisKitTransactionMessage({ ...structuralMessage, instructions: [{ programAddress: "program", accounts: [{ address: "a", role: 2, signer: { address: "a" } }] }] });
 import { createArtemisRpc, ArtemisRpcError, ARTEMIS_RPC_METHODS, type ArtemisRpc, type ArtemisRpcContext, type ArtemisTokenAmount } from "@selenus/artemis-core/rpc-api";

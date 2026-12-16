@@ -82,6 +82,37 @@ test("keys, signatures, curve answers and derived addresses are the same on ever
     assert.equal(hex(digest), "457090420d135720e560f027b1c25bed147f32a42c8d662033f834f440acea41");
 });
 
+test("a prepared verifier and the curve test at its extremes are the same on every engine", () => {
+    const source = stream(0x5eed2028), answers = [];
+    for (let i = 0; i < 10; i++) {
+        const pair = keys.createArtemisKeyPair(source.bytes(32));
+        const verifier = keys.createArtemisVerifier(i % 2 ? pair.address : pair.publicKey);
+        assert.equal(verifier.address, pair.address);
+        // Nine pairs of checks: the table is completed after the fifth check.
+        for (let n = 0; n < 9; n++) {
+            const message = source.bytes(source.int(200)), signature = pair.sign(message);
+            assert.equal(verifier.verify(signature, message), true);
+            const at = source.int(64 * 8);
+            signature[at >> 3] ^= 1 << (at & 7);
+            assert.equal(verifier.verify(signature, message), false);
+            assert.equal(keys.verifyArtemisSignature(pair.address, signature, message), false);
+        }
+        const stranger = keys.createArtemisVerifier(encodeArtemisAddress(source.bytes(32)));
+        const message = source.bytes(12), signature = pair.sign(message);
+        for (let n = 0; n < 7; n++) assert.equal(stranger.verify(signature, message), false);
+    }
+    // Encodings where deciding a square takes its longest and its shortest walk: small values,
+    // values just under 2^255 and single bits.
+    for (let k = 0; k < 256; k++) {
+        const small = new Uint8Array(32), high = new Uint8Array(32).fill(255), bit = new Uint8Array(32);
+        small[0] = k; small[1] = k >> 3;
+        high[0] = 255 - k; high[31] = 127;
+        bit[k >> 3] = 1 << (k & 7);
+        answers.push(keys.isArtemisOnCurve(small) ? 1 : 0, keys.isArtemisOnCurve(high) ? 1 : 0, keys.isArtemisOnCurve(bit) ? 1 : 0);
+    }
+    assert.equal(hex(keys.artemisSha256(Uint8Array.from(answers))), "9b80214b0fb369f9078a730656ae47011eaf38ecb61c6778b71c6700458566a3");
+});
+
 test("a timer can cancel a wide search before its first full window", async () => {
     const source = stream(91);
     const signal = { aborted: false };

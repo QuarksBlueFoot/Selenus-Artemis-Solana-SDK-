@@ -209,8 +209,10 @@ export interface ArtemisV2Verification {
     readonly signers: readonly { readonly address: string; readonly scheme: number; readonly status: ArtemisV2SignerStatus }[];
 }
 /**
- * A verifier that keeps the prepared keys of the typed signers it has seen,
- * up to `keys` of them (16 unless given). Throws on a malformed transaction.
+ * A verifier that keeps the prepared keys of the signers it has seen, up to
+ * `keys` of each scheme (16 unless given): a typed signer's from its first
+ * transaction, an Ed25519 key from its second. Throws on a malformed
+ * transaction.
  */
 export function createArtemisV2Verifier(options?: { readonly limits?: ArtemisV1Limits; readonly keys?: number }): (transactionBytes: Uint8Array) => ArtemisV2Verification;
 /** Verify every signature of a V2 transaction from its bytes alone. Throws on a malformed transaction. */
