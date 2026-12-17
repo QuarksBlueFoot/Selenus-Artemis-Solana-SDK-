@@ -693,7 +693,7 @@ void codedWrong;
 
 import {
     createArtemisClient, extendArtemisClient, withArtemisCleanup, disposeArtemisClient, buildArtemisClient, createArtemisRpcInterfaces, createArtemisMinimumBalance,
-    type ArtemisClient, type ArtemisClientAccount, type ArtemisClientPlugin
+    type ArtemisClient, type ArtemisClientAccount, type ArtemisClientPlugin, type ArtemisDisposable
 } from "@selenus/artemis-core/client";
 import { createArtemisRpc as createClientRpc } from "@selenus/artemis-core/rpc-api";
 const clientRpc = createClientRpc("http://127.0.0.1:8899");
@@ -708,7 +708,8 @@ async function clientOwner(): Promise<string | undefined> {
     const [first] = await clientBuilt.fetchAccounts(["11111111111111111111111111111111"]);
     return first !== undefined && first.exists ? first.programAddress + first.data.length + first.lamports : first?.address;
 }
-const clientDisposable: Disposable = clientBuilt;
+// Checked with a library that has no Disposable: the declarations must not need one.
+const clientDisposable: ArtemisDisposable = clientBuilt;
 const clientPending: PromiseLike<ArtemisClient<{ readonly late: number }>> = createArtemisClient().use(async value => extendArtemisClient(value, { late: 1 }));
 const clientListed = buildArtemisClient([withRpc, (value: { readonly rpc: typeof clientRpc }) => extendArtemisClient(value, createArtemisMinimumBalance(value.rpc))]);
 const clientListedBalance: Promise<bigint> = clientListed.getMinimumBalance(0, { withoutHeader: true });

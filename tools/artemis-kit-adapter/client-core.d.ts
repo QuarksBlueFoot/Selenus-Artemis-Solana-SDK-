@@ -23,13 +23,20 @@ export function createArtemisClient<TSelf extends object = {}>(value?: TSelf | n
  * keys are kept. This is what a plugin returns.
  */
 export function extendArtemisClient<TClient extends object, TAdditions extends object>(client: TClient, additions: TAdditions): Omit<TClient, keyof TAdditions> & TAdditions;
+/** The key of a disposal method where the TypeScript library in use declares one, and no key where it does not. */
+type ArtemisDisposeKey = SymbolConstructor extends { readonly dispose: infer TKey extends symbol } ? TKey : never;
+/**
+ * What `using` asks of a value. With the `esnext.disposable` library this is `Disposable`; without it, it is an
+ * object with nothing required, so these declarations need no newer library than the rest of the package.
+ */
+export type ArtemisDisposable = { readonly [TKey in ArtemisDisposeKey]: () => void };
 /**
  * The client with a cleanup to run when it is disposed: by `using`, by its `Symbol.dispose` method or by
  * `disposeArtemisClient`. Cleanups run newest first, each once, and all run even when one throws. Two clients
  * grown from one base each run what they registered and what the base did, and neither runs the other's. A
  * client of Kit's keeps the cleanups Kit registered; they run as one step of the chain.
  */
-export function withArtemisCleanup<TClient extends object>(client: TClient, cleanup: () => void): TClient & Disposable;
+export function withArtemisCleanup<TClient extends object>(client: TClient, cleanup: () => void): TClient & ArtemisDisposable;
 /** Run a client's cleanups, on any engine. A client with none is left alone. */
 export function disposeArtemisClient(client: object): void;
 

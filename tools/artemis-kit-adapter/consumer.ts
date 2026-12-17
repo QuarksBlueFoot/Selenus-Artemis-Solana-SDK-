@@ -777,6 +777,11 @@ const gapListed = gapBuild([(value: {}) => gapExtend(value, { rpc: gapRpc }), (v
 const gapListedBalance: Promise<bigint> = gapListed.getMinimumBalance(0);
 const gapListedLater: Promise<{ readonly n: number }> = gapBuild([async (value: {}) => gapExtend(value, { n: 1 })]);
 gapDispose(gapMixed);
+// With a library that has Disposable, a client with a cleanup is one, as Kit's is, and `using` takes it.
+const gapDisposable: Disposable = gapMixed;
+const gapDisposableInKit: Disposable = gapInKit;
+gapMixed[Symbol.dispose]();
+void [gapDisposable, gapDisposableInKit];
 void [gapAsKit, gapBalanceOnly, gapFetchOnly, gapMixedCluster, gapMixedBalance, gapMixedAccounts, gapInKitBalance, gapLaterPayer, gapListedBalance, gapListedLater];
 // @ts-expect-error a plugin is a function
 gapClient().use({ rpc: gapRpc });

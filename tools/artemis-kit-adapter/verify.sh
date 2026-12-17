@@ -128,6 +128,8 @@ cp tools/artemis-kit-adapter/core-consumer.ts "$work/core-consumer/consumer.cts"
   node --input-type=module -e 'import { artemisOffchainMessage, compileArtemisOffchainMessage, partiallySignArtemisOffchainEnvelope, verifyArtemisOffchainEnvelope } from "@selenus/artemis-core/offchain";import { createArtemisKeyPair, createArtemisKeyPairSigner } from "@selenus/artemis-core";const [a,b]=[1,2].map(n=>createArtemisKeyPair(new Uint8Array(32).fill(n)));const message=artemisOffchainMessage("hello",{signatories:[a.address,b.address],applicationDomain:a.address});const half=await partiallySignArtemisOffchainEnvelope([createArtemisKeyPairSigner(b)],compileArtemisOffchainMessage(message));const report=verifyArtemisOffchainEnvelope(half);if(message.content.format!==0||report.valid||report.missing.join()!==a.address||report.invalid.length!==0)process.exit(1)'
   node --input-type=module -e 'import { createArtemisConfirmationTracker } from "@selenus/artemis-core/confirmation";import { createArtemisKeyPairSigner, signArtemisKitTransactionMessage, getArtemisKitTransactionSignature } from "@selenus/artemis-core";const payer=createArtemisKeyPairSigner(new Uint8Array(32).fill(1));const transaction=await signArtemisKitTransactionMessage({version:"legacy",feePayer:payer,lifetimeConstraint:{blockhash:"1".repeat(32),lastValidBlockHeight:4n},instructions:[]});let copies=0;const rpc={sendTransaction:()=>({send:async()=>{copies++;return"s"}}),getSignatureStatuses:s=>({send:async()=>({context:{slot:9n},value:s.map(()=>null)})}),getEpochInfo:()=>({send:async()=>({absoluteSlot:8n,blockHeight:5n})})};const outcome=await createArtemisConfirmationTracker(rpc,{pollIntervalMs:1,lifetimeCheckDelayMs:0}).sendAndWatch(transaction);if(outcome.status!=="expired"||outcome.blockHeight!==5n||outcome.signature!==getArtemisKitTransactionSignature(transaction)||copies!==1)process.exit(1)'
 )
+# The core consumer is type-checked with ES2022 and DOM alone. --typeRoots names a folder that does not exist, so
+# that a type package installed somewhere above the work folder, such as @types/node, cannot join the check.
 # The offline gate never contacts a registry or needs Kit declarations.
 if [[ "$mode" == --offline ]]; then
   tsc_bin="$(command -v tsc || true)"
@@ -137,7 +139,7 @@ if [[ "$mode" == --offline ]]; then
   fi
   (
     cd "$work/core-consumer"
-    "$tsc_bin" --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext --lib ES2022,DOM,DOM.Iterable consumer.mts consumer.cts
+    "$tsc_bin" --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext --lib ES2022,DOM,DOM.Iterable --typeRoots ./no-types consumer.mts consumer.cts
   )
   exit 0
 fi
@@ -171,7 +173,7 @@ cp advanced/artemis-react-native/raw-rpc.d.ts "$work/adapter/native-raw-rpc.d.ct
 )
 (
   cd "$work/core-consumer"
-  "$work/adapter/node_modules/.bin/tsc" --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext --lib ES2022,DOM,DOM.Iterable consumer.mts consumer.cts
+  "$work/adapter/node_modules/.bin/tsc" --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext --lib ES2022,DOM,DOM.Iterable --typeRoots ./no-types consumer.mts consumer.cts
 )
 
 # Performance comparisons are evidence, not wall-clock CI gates.
