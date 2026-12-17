@@ -417,7 +417,7 @@ function wellFormed(text) {
             if (next >= 0xdc00 && next <= 0xdfff) { i++; continue; }
         }
         out ??= text.split("");
-        out[i] = "�";
+        out[i] = "\ufffd";
     }
     return out === null ? text : out.join("");
 }

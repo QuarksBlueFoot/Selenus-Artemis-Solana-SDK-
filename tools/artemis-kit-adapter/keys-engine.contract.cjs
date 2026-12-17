@@ -202,7 +202,7 @@ test("a key file that is not one is refused by where it went wrong, never by wha
     refused("", SyntaxError, 0);
     refused("   ", SyntaxError, 3);
     refused("{" + text.slice(1), SyntaxError, 0);
-    refused("﻿" + text, SyntaxError, 0);
+    refused("\ufeff" + text, SyntaxError, 0);
     refused("[]", SyntaxError, 1);
     refused("[,", SyntaxError, 1);
     refused(text.slice(0, -1), SyntaxError, text.length - 1);

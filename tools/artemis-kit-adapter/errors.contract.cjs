@@ -329,7 +329,7 @@ test("a context is written and read as Kit's production build writes it", () => 
     for (const value of ["é中😀", "+ / = & % #", "line\nbreak", ""]) {
         assert.deepEqual(decodeArtemisSolanaErrorContext(encodeArtemisSolanaErrorContext({ value })), { value });
     }
-    assert.deepEqual(decodeArtemisSolanaErrorContext(encodeArtemisSolanaErrorContext({ value: "a\ud83db\ude00" })), { value: "a�b�" });
+    assert.deepEqual(decodeArtemisSolanaErrorContext(encodeArtemisSolanaErrorContext({ value: "a\ud83db\ude00" })), { value: "a\ufffdb\ufffd" });
     // A key named as something every object answers to is still only a key.
     const proto = decodeArtemisSolanaErrorContext(encodeArtemisSolanaErrorContext(JSON.parse('{"__proto__":"x","constructor":"y"}')));
     assert.deepEqual(Object.keys(proto), ["__proto__", "constructor"]);

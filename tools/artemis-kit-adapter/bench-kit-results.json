@@ -39,7 +39,7 @@
     "bench-typed-signers.cjs": "91e9e29dccf6a8e033619fe702191ef66746b402",
     "webcrypto-core.js": "c23fdcdbf23d158f353b43aa5fc2f75c6a4fa840",
     "bench-webcrypto.cjs": "2ace4447803f88b3f8d513cac8bffa3d6e778f09",
-    "errors-core.js": "abe73dec4c65e21a85beecfc96c99a73438acb00",
+    "errors-core.js": "03b2a71c4760e235767026cab4367d2b4fdb1ae6",
     "client-core.js": "c5daae13f568f0e93be51e8c8ca22ae4072adb7f",
     "bench-errors.cjs": "46902f9c86c15e00bc78f411b0811864b7f98b30"
   },
@@ -59,7 +59,7 @@
     "The plan runs were taken later on the same machine with other programs running, against the planner of Kit 8.6.0, and the two transaction plans were deeply equal before timing. They used kit-transaction-core.js at blob 2b9662e50bf169db9c66956a00c1e5abd737b07b, which adds the running size to the source the transaction runs timed; the code those runs timed is unchanged. Kit's slowest rows are one plan per sample.",
     "Resource estimates use a fixed response without a network or validator. One run per Node version, nine samples each, with the order of the libraries alternating.",
     "The SubtleCrypto runs were taken on December 16, 2026 on the same machine with nothing else running. Every row times a function of Kit 8.6.0; the columns differ only in what answers crypto.subtle: the host's own SubtleCrypto, @solana/webcrypto-ed25519-polyfill 8.6.0 (with @noble/ed25519 3.3.0) installed over a host made to refuse Ed25519, and Artemis installed to serve Ed25519 and the digests. All three produced the same address, signature, answers and signed transaction before timing. Eleven samples a row, with the order of the columns alternating. They used webcrypto-core.js at blob 874b682fa89906c5c4241695e5632287ea508894, which differs from the one recorded here by the wording of one comment.",
-    "The errors and clients runs were taken on December 16, 2026 on the same machine. Each row requires the same code, context keys and cause, or the same client and prices, from both libraries before nine alternating rounds are timed. Kit's messages come from a table in a development build and are left out of a production build, so each Node version was run both ways; Artemis is the same code in both. Making an error is mostly the engine capturing a stack trace, on either side. The pricing row uses a node that answers on the next turn of the event loop, and requestsForTwelveSizes counts what each client asked it."
+    "The errors and clients runs were taken on December 16, 2026 on the same machine. Each row requires the same code, context keys and cause, or the same client and prices, from both libraries before nine alternating rounds are timed. Kit's messages come from a table in a development build and are left out of a production build, so each Node version was run both ways; Artemis is the same code in both. Making an error is mostly the engine capturing a stack trace, on either side. The pricing row uses a node that answers on the next turn of the event loop, and requestsForTwelveSizes counts what each client asked it. They used errors-core.js at blob abe73dec4c65e21a85beecfc96c99a73438acb00, which differs from the one recorded here by how one character of a string is written in the source."
   ],
   "runs": [
     {
