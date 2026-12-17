@@ -5,6 +5,8 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const source = fs.readFileSync(require.resolve("./text-core.js"), "utf8");
 const { createArtemisTextCodec: create } = require("./text-core.js");
+// The module run from its source asks for the one module it uses, the 32-byte address conversion.
+const needs = name => { assert.equal(name, "./address-core.js"); return require("./address-core.js"); };
 
 function referenceCases(factory) {
     let seed = 0x93a576b2;
@@ -36,7 +38,7 @@ test("native capability dispatch is validated first and direct writes do not all
         toHex(){calls.push(["toHex"]);return Buffer.from(this).toString("hex");}
         toBase64(opts){calls.push(["toBase64",opts.alphabet,opts.omitPadding]);const b=Buffer.from(this).toString(opts.alphabet);return opts.omitPadding?b.replace(/=+$/,""):b.padEnd(Math.ceil(b.length/4)*4,"=");}
     }
-    const sandbox={module:{exports:{}},Uint8Array:NativeBytes,Int8Array};
+    const sandbox={module:{exports:{}},require:needs,Uint8Array:NativeBytes,Int8Array};
     vm.runInNewContext(source,sandbox);
     const make=sandbox.module.exports.createArtemisTextCodec;
     const b64=make("base64"),url=make("base64url"),hex=make("hex"),odd=make("hex",{oddHex:"low-nibble"});
@@ -65,7 +67,7 @@ test("actual native typed-array backend matches the portable reference",{skip:!n
 test("UTF-8 asks the platform only where the platform is faster and strict, and needs neither encoder nor decoder",()=>{
     const calls=[];
     const load=globals=>{
-        const sandbox={module:{exports:{}},Uint8Array,Uint16Array,Int8Array,...globals};
+        const sandbox={module:{exports:{}},require:needs,Uint8Array,Uint16Array,Int8Array,...globals};
         vm.runInNewContext(source,sandbox);
         return sandbox.module.exports.createArtemisTextCodec;
     };

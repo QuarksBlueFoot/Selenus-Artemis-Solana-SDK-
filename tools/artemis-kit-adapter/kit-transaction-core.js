@@ -1,6 +1,6 @@
 "use strict";
 
-const { decodeArtemisAddress, encodeArtemisAddress } = require("./address-core.js");
+const { decodeArtemisAddress, encodeArtemisAddress, tryDecodeArtemisAddress } = require("./address-core.js");
 const { selectArtemisLookupCoverage } = require("./legacy-core.js");
 
 // Structural mapping between Kit's transaction objects and wire bytes. No
@@ -192,7 +192,7 @@ function lifetimeToken(message) {
     return "nonce" in lifetime ? lifetime.nonce : lifetime.blockhash;
 }
 function isAddressText(value) {
-    try { decodeArtemisAddress(value); return true; } catch { return false; }
+    return tryDecodeArtemisAddress(value) !== null;
 }
 function isAdvanceNonce(instruction) {
     const data = instruction.data, accounts = instruction.accounts;

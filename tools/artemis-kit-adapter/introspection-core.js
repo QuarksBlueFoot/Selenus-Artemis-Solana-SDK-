@@ -1,6 +1,6 @@
 "use strict";
 
-const { decodeArtemisAddress, encodeArtemisAddress } = require("./address-core.js");
+const { decodeArtemisAddress, encodeArtemisAddress, tryDecodeArtemisAddress } = require("./address-core.js");
 const { encodeArtemisSignature } = require("./keys-core.js");
 const { inspectArtemisLegacyTransaction } = require("./legacy-core.js");
 const { inspectArtemisV1Transaction } = require("./v1-core.js");
@@ -39,11 +39,7 @@ function indexes(list, what) {
     return list.map(value => whole(value, what));
 }
 function address(value, what) {
-    try {
-        decodeArtemisAddress(value);
-    } catch {
-        fail("malformed", what + " is not a 32-byte Base58 address");
-    }
+    if (tryDecodeArtemisAddress(value) === null) fail("malformed", what + " is not a 32-byte Base58 address");
     return value;
 }
 function addresses(list, what) {

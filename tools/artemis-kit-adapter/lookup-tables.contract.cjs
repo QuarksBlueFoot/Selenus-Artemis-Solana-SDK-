@@ -501,3 +501,52 @@ test("generated tables read the same from bytes and from a parsed answer", async
     }
     assert.ok(trimmed > 40 && inactive > 40, trimmed + " " + inactive);
 });
+
+// The fetch is a plain function that answers a promise. Whatever the request object is made of,
+// the caller gets a promise of this realm, and nothing is thrown at the call itself.
+test("a fetch answers a promise whatever the request gives back", async () => {
+    const accounts = { [tableA]: parsedAccount({ addresses: held[tableA] }) };
+    const answer = { context: { slot: 500n }, value: [accounts[tableA]] };
+    const seen = [];
+    const from = send => ({ getMultipleAccounts(addresses, config) { seen.push(config); return { send }; } });
+    const thenable = { then(resolve) { resolve(answer); } };
+    for (const send of [() => answer, () => thenable, async () => answer, () => Promise.resolve(thenable)]) {
+        const pending = fetchArtemisLookupTables(from(send), [tableA]);
+        assert.ok(pending instanceof Promise);
+        const fetched = await pending;
+        assert.equal(fetched.slot, 500n);
+        assert.deepEqual(fetched.addressesByLookupTableAddress, { [tableA]: held[tableA] });
+    }
+    // Without a configuration every request carries the same frozen options, and with one a copy of it.
+    assert.deepEqual(seen[0], { encoding: "jsonParsed" });
+    assert.ok(seen.every(config => config === seen[0]) && Object.isFrozen(seen[0]));
+    const config = Object.freeze({ commitment: "finalized" });
+    await fetchArtemisLookupTables(from(() => answer), [tableA], config);
+    assert.deepEqual(seen.at(-1), { commitment: "finalized", encoding: "jsonParsed" });
+    assert.notEqual(seen.at(-1), config);
+    await fetchArtemisLookupTables(from(() => answer), [tableA], {});
+    assert.deepEqual(seen.at(-1), { encoding: "jsonParsed" });
+    // A request that throws, at either step, and an answer that is refused all come back as rejections.
+    const why = new Error("offline");
+    const failing = [
+        { getMultipleAccounts() { throw why; } },
+        from(() => { throw why; }),
+        from(() => Promise.reject(why)),
+        from(() => ({ then(resolve, reject) { reject(why); } }))
+    ];
+    for (const rpc of failing) {
+        const pending = fetchArtemisLookupTables(rpc, [tableA]);
+        assert.ok(pending instanceof Promise);
+        await assert.rejects(pending, error => error === why);
+    }
+    for (const value of [undefined, null, 5, { context: { slot: 500n } }, { context: { slot: 500n }, value: [] }]) {
+        const pending = fetchArtemisLookupTables(from(() => value), [tableA]);
+        assert.ok(pending instanceof Promise);
+        await assert.rejects(pending, /different number of accounts/);
+    }
+    // Nothing asked for is nothing requested.
+    const none = fetchArtemisLookupTables(from(() => { throw why; }), []);
+    assert.ok(none instanceof Promise);
+    const empty = await none;
+    assert.deepEqual([empty.slot, empty.addressesByLookupTableAddress, empty.usableAddressesByLookupTableAddress, empty.tables], [undefined, {}, {}, []]);
+});

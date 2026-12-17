@@ -267,6 +267,19 @@ test("limits and unusable input are rejected before any bytes are produced", () 
     const odd = compile(message({ lifetimeConstraint: { blockhash: at(5) } }));
     assert.deepEqual(Object.keys(odd), ["messageBytes", "signatures"]);
     assert.deepEqual(inspectArtemisLegacyTransaction(encode(odd)).getLifetime(), new Uint8Array(32).fill(5));
+    // A lifetime that names both a nonce and a blockhash: the nonce is the token written, and the blockhash is
+    // reported as the lifetime only when it is the text of 32 bytes. Otherwise the nonce is, when the first
+    // instruction advances one, and nothing is when it does not.
+    const both = blockhash => ({ nonce: at(6), blockhash, lastValidBlockHeight: 7n });
+    const named = compile(message({ lifetimeConstraint: both(at(5)) }));
+    assert.deepEqual(named.lifetimeConstraint, { blockhash: at(5), lastValidBlockHeight: 7n });
+    assert.deepEqual(inspectArtemisLegacyTransaction(encode(named)).getLifetime(), new Uint8Array(32).fill(6));
+    for (const notOne of ["not-a-blockhash", "", "1".repeat(31), "1".repeat(33), "0".repeat(32), "z".repeat(44)]) {
+        assert.deepEqual(Object.keys(compile(message({ lifetimeConstraint: both(notOne) }))), ["messageBytes", "signatures"], notOne);
+        const advancing = compile({ ...fixtures().v0, lifetimeConstraint: both(notOne) });
+        assert.deepEqual(advancing.lifetimeConstraint, { nonce: at(6), nonceAccountAddress: at(41) }, notOne);
+    }
+    assert.deepEqual(compile({ ...fixtures().v0, lifetimeConstraint: both(at(5)) }).lifetimeConstraint, { blockhash: at(5), lastValidBlockHeight: 7n });
     // Configuration is ignored below version 1, as Kit does.
     assert.equal(measure(message({ config: { heapSize: 1.5 } })).messageBytes, 3 + 1 + 32 + 32 + 1);
 });

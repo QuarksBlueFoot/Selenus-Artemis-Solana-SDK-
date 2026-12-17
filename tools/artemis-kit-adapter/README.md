@@ -189,7 +189,7 @@ The Kotlin compiler has its own legacy extraction behavior (including leaving ma
 
 ## Fixed-width Solana address codec
 
-The standalone /address export converts canonical Base58 strings to exactly 32 owned bytes and back, for Solana public keys, program IDs and lifetime specifiers. The implementation is table-driven. Text is read five Base58 digits at a time and each chunk is multiplied once by a precomputed power held as 16-bit limbs; the other direction multiplies each 16-bit limb by a precomputed power held as Base58 chunks. Every sum stays below 2^49, which a double represents exactly. The two tables are built with BigInt once when the module loads. A call does no bigint work and there is no runtime dependency. It rejects invalid alphabet characters, incorrect decoded widths, overflow and noncanonical leading zero digits; it neither checks whether a public key lies on the Ed25519 curve nor proves account or blockhash validity.
+The standalone /address export converts canonical Base58 strings to exactly 32 owned bytes and back, for Solana public keys, program IDs and lifetime specifiers. Text is read five Base58 digits at a time and each chunk is multiplied once by a power of 58^5 held as 16-bit limbs; the other direction multiplies each 16-bit limb by a power of 2^16 held as Base58 chunks. A 32-byte value is at most nine chunks or sixteen limbs, so each direction is one fixed sum of products, and the sums are written out in the source with their constants: 16 lines to decode and 9 to encode, with no table, no loop over one and no `BigInt` anywhere, at load or in a call. Every sum stays below 2^50, which a double represents exactly. There is no runtime dependency. It rejects invalid alphabet characters, incorrect decoded widths, overflow and noncanonical leading zero digits; it neither checks whether a public key lies on the Ed25519 curve nor proves account or blockhash validity.
 
 ```ts
 import { decodeArtemisAddress, encodeArtemisAddress } from '@selenus/artemis-kit-adapter/address';
@@ -198,7 +198,17 @@ const recentBlockhash = decodeArtemisAddress(latestBlockhash);
 const printable = encodeArtemisAddress(feePayer);
 ```
 
-The isolated JavaScript contract passed 20,000 deterministic round trips against a separate bigint reference, 128 leading-zero cases, known System and ComputeBudget program vectors, overflow/noncanonical rejection and independent output storage. The Node and module/type gates are checked in, but actual package qualification and matched upstream benchmarks remain pending. This is a 32-byte codec, not a generic arbitrary-length Base58 replacement or a PDA derivation API.
+`tryDecodeArtemisAddress` is the same conversion for a value that may not be an address. It answers the 32 bytes, or `null` for anything else, and throws for nothing:
+
+```ts
+import { tryDecodeArtemisAddress } from '@selenus/artemis-kit-adapter/address';
+const key = tryDecodeArtemisAddress(pasted);
+if (key === null) showNotAnAddress();
+```
+
+It exists because of what a thrown error costs on Hermes. The general Base58 codec tries the 32-byte conversion first for text of 32 to 44 digits, and instruction data is often that long without being 32 bytes. With the refusal thrown and caught, reading a landed swap with twelve instructions from a node's JSON took 322 µs on a Seeker, and with it answered as `null`, 300 µs. The codec also counts the digits first, since after its leading `1` digits a 32-byte value has at most two possible lengths, and with that the same read takes 278 µs. The decoder that throws is the one that answers `null` with an error made from the reason, so the two cannot disagree, and the tests ask every text of both.
+
+The isolated JavaScript contract passes 20,000 deterministic round trips against a separate bigint reference, 128 leading-zero cases, known System and ComputeBudget program vectors, overflow/noncanonical rejection and independent output storage. The Node and module/type gates are checked in, but actual package qualification and matched upstream benchmarks remain pending. This is a 32-byte codec, not a generic arbitrary-length Base58 replacement or a PDA derivation API.
 
 The table-driven codec was compared with the chunked implementation it replaced on 800,000 generated inputs, 411,380 accepted and 388,620 rejected. It returned the same bytes or the same error message for every one. On an Intel Core i9-13900K (Windows 11, one run, median of 15 samples over 4,096 random keys, microseconds per call):
 
@@ -208,6 +218,19 @@ The table-driven codec was compared with the chunked implementation it replaced 
 | 32 bytes to text | 0.42 | 3.89 | 0.47 | 3.95 |
 
 This compares two Artemis versions, not Artemis with Kit. Every address a transaction compiler touches goes through this codec, so it sets the floor for the /transaction figures below.
+
+### The sums written out, for Hermes
+
+The table-driven codec above looped over two tables of constants. On Node that costs little, because the compiler turns the loops into the arithmetic they describe. Hermes has no compiler, and on a Solana Seeker the same code took 13.4 µs to decode an address and 13.5 µs to encode one, which was most of the time of compiling a transfer or decoding a token account there. Timing variants on the phone showed three costs: reading a typed-array element inside the inner loop (about 29 ns for a multiply and add, against about 9 ns between local variables), one `charCodeAt` call for each character (about 65 ns each), and `Math.floor` or `%` to split each sum. The codec now holds the chunks and limbs in local variables and writes every product out with its constant, reads the text with one `TextEncoder.encodeInto` call where the engine has one that writes what it should (it is tried once at load, and the characters are read one by one otherwise), and splits each decoding sum at 2^32 with integer operations.
+
+| 32-byte address | Seeker, Hermes: now | before | Node 22.16.0: now | before | Node 26.15.0: now | before |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Text to 32 bytes (µs) | 4.19 | 13.4 | 0.34 | 0.30 | 0.34 | 0.28 |
+| 32 bytes to text (µs) | 4.36 | 13.5 | 0.55 | 0.60 | 0.44 | 0.59 |
+
+On Node, decoding is 40 to 60 nanoseconds slower than the table-driven loops and encoding 50 to 150 faster; one implementation serves both engines, and the phone is where the time was. The Node columns are a separate, shorter measurement than the table above (nine samples of 400,000 calls over 64 keys, both versions in one process), so compare them with each other and not with that table. The Seeker column is one run of 20,000 calls a sample. What the change did to the work built on addresses is under [Measured on a phone](#measured-on-a-phone-hermes-on-a-solana-seeker).
+
+The new code was compared with the table-driven code on 1,200,000 generated inputs: keys of every shape, their text, and text that is no address (a digit changed, a digit added or dropped, characters outside the alphabet and outside ASCII, values past 32 bytes). 938,075 were accepted and 261,925 refused, with the same bytes, the same text or the same error message from both for every one. The tests check the written-out constants against `BigInt` on 20,000 random keys and 4,000 random strings of digits, at every position around the largest value, and on one address chosen for each sum so that the sum lands just above a multiple of 2^32, where a wrong split gives a wrong answer and where a random address lands about once in 100,000. They run the codec with `TextEncoder` present, absent and broken in four ways, and ask every text of both the decoder that throws and the one that answers `null`. Seeding 1,245 single faults into the source left 84 that the tests pass: 14 in the check that chooses how text is read, where either choice gives the same answers, and the rest in places where the change cannot alter a result, such as the starting value of a variable that is assigned before it is read, a multiple of 2^32 added instead of subtracted just before the value is reduced modulo 2^32, a signed shift of a value that the next step reads as unsigned, or a loop bound that only reads past the end of an array.
 
 ## Independent legacy and V0 wire preparation
 
@@ -825,14 +848,14 @@ Each cell gives Artemis / Kit 8.6.0 in microseconds. `bench-lookup-tables.cjs` r
 
 | Work | Node 22.16.0 | Node 26.15.0 |
 | --- | ---: | ---: |
-| Decode a table of 30 addresses from its bytes, 1,016 bytes | 11.5 / 229 | 11.8 / 145 |
-| Decode a table of 256 addresses from its bytes, 8,248 bytes | 88.4 / 1,830 | 93.6 / 1,194 |
-| Read 3 fetched tables of 256 addresses from a parsed answer | 0.38 / 0.88 | 0.35 / 0.57 |
-| The same, reading every table's state | 0.51 / 0.88 | 0.41 / 0.57 |
-| Read 30 fetched tables of 256 addresses from a parsed answer | 1.55 / 11.4 | 1.61 / 8.10 |
-| The same, reading every table's state | 2.67 / 11.4 | 2.34 / 8.10 |
+| Decode a table of 30 addresses from its bytes, 1,016 bytes | 8.37 / 216 | 11.1 / 145 |
+| Decode a table of 256 addresses from its bytes, 8,248 bytes | 68.8 / 1,800 | 86.6 / 1,190 |
+| Read 3 fetched tables of 256 addresses from a parsed answer | 0.33 / 0.91 | 0.27 / 0.58 |
+| The same, reading every table's state | 0.44 / 0.91 | 0.36 / 0.58 |
+| Read 30 fetched tables of 256 addresses from a parsed answer | 1.45 / 11.0 | 1.40 / 7.90 |
+| The same, reading every table's state | 2.52 / 11.0 | 2.18 / 7.90 |
 
-Medians of nine samples on one Intel Core i9-13900K, a single run on each Node version. Decoding is faster because addresses are written as Base58 without a big integer. Reading a parsed answer is faster for three reasons. A slot the node states is kept as a number when a number holds it exactly, checked by reading it back as text, and becomes a bigint only where it is handed out. The map for building is the same object as Kit's map until a table is found that is not wholly loadable. Each table's state is made when `tables` is first read, which the rows marked so do on every call; Kit returns no state, and copies its result once per table. An earlier version read thirty tables in 4.39 µs and three in 1.08 µs on Node 26, slower than Kit for three. Either way the read is small beside the request itself. [Raw samples](bench-kit-results.json).
+Medians of nine samples on one Intel Core i9-13900K, a single run on each Node version, taken again on December 16, 2026 after the [address conversion was written out](#the-sums-written-out-for-hermes) and the fetch became a plain function that answers a promise; the earlier run gave 88.4 and 93.6 µs for the table of 256 and 0.38 and 0.35 µs for three fetched tables. Decoding is faster because addresses are written as Base58 without a big integer. Reading a parsed answer is faster for three reasons. A slot the node states is kept as a number when a number holds it exactly, checked by reading it back as text, and becomes a bigint only where it is handed out. The map for building is the same object as Kit's map until a table is found that is not wholly loadable. Each table's state is made when `tables` is first read, which the rows marked so do on every call; Kit returns no state, and copies its result once per table. An earlier version read thirty tables in 4.39 µs and three in 1.08 µs on Node 26, slower than Kit for three. Either way the read is small beside the request itself. [Raw samples](bench-kit-results.json).
 
 ## Reactive stores
 
@@ -1596,13 +1619,13 @@ Making a client from five plugins, each with a cleanup, and disposing it took 6.
 
 ## Measured on a phone: Hermes on a Solana Seeker
 
-Everything above this section was measured on desktop Node. This section is the same test files and benchmarks on the engine a React Native application runs: Hermes, on a Solana Mobile Seeker (MediaTek MT6878, Android 16), on December 14, 2026. The harness is in [hermes/](hermes/README.md); `bash hermes/device.sh prepare`, `test` and `bench <name> --kit` reproduce it on any arm64 Android device.
+Everything above this section was measured on desktop Node. This section is the same test files and benchmarks on the engine a React Native application runs: Hermes, on a Solana Mobile Seeker (MediaTek MT6878, Android 16), first on December 14, 2026. The transaction, Base58, layout, RPC, landed-transaction, lookup table and program tables below are from December 16 and 17, 2026, after the [32-byte address conversion was written out for this engine](#the-sums-written-out-for-hermes); each says what it measured before. The harness is in [hermes/](hermes/README.md); `bash hermes/device.sh prepare`, `test` and `bench <name> --kit` reproduce it on any arm64 Android device.
 
 Each file is prepared the way a React Native release build prepares it: one bundle resolved with the `react-native` condition, React Native 0.86.3's Babel preset with its Hermes profile, then `hermesc -O` to bytecode, run on the Hermes library that React Native 0.86.3 ships (250829098.0.17, bytecode version 98). Kit is its own React Native build, 8.6.0, with the `TextDecoder` polyfill a Kit application has to install there.
 
 ### Tests
 
-32 test files run on the phone and all 266 tests in them pass (December 16, 2026), including the Kit transaction fixtures, the planner, the confirmation tracker, the subscription session, the program clients and `keys-engine`, whose digest over keys, signatures, curve answers, derived addresses and signed transfers equals the one computed on Node. The cancellation tests run there against the real `abort-controller` package, which is React Native's `AbortController`. Test files that need Node itself (its crypto as the reference, its `vm`, the packaging checks) stay on the desk.
+32 test files run on the phone, 269 tests: 268 pass and one is skipped, because it loads a module a second time through Node's module cache (December 17, 2026). They include the Kit transaction fixtures, the planner, the confirmation tracker, the subscription session, the program clients and `keys-engine`, whose digest over keys, signatures, curve answers, derived addresses and signed transfers equals the one computed on Node. The cancellation tests run there against the real `abort-controller` package, which is React Native's `AbortController`. Test files that need Node itself (its crypto as the reference, its `vm`, the packaging checks) stay on the desk.
 
 The phone found three faults that no desktop run had, all fixed before these numbers were taken: `utf8` layout fields threw because Hermes has no `TextDecoder`; cancellation relied on `signal.reason` and `throwIfAborted`, which React Native's signal does not have; and the Fetch RPC host refused every response because React Native's `fetch` has no response stream. They are described under [strict UTF-8](#strict-utf-8) and [Fetch without response streams](#fetch-without-response-streams-react-native).
 
@@ -1612,56 +1635,56 @@ Kit transaction objects, both sides asserted to return the same result before ti
 
 | Message | Operation | Artemis | Kit 8.6.0 | Kit / Artemis |
 | --- | --- | ---: | ---: | ---: |
-| Legacy transfer, 215 bytes | compile | 52.0 µs | 1.91 ms | 36.7 |
-| | measure | 3.36 µs | 1.94 ms | 576 |
-| | encode | 1.41 µs | 7.05 µs | 5.0 |
-| | decode | 15.8 µs | 629 µs | 39.8 |
-| | decompile | 51.6 µs | 969 µs | 18.8 |
-| V0 swap, three lookup tables, 640 bytes | compile | 236 µs | 9.16 ms | 38.8 |
-| | measure | 23.6 µs | 9.17 ms | 389 |
-| | encode | 1.44 µs | 7.10 µs | 4.9 |
-| | decode | 16.0 µs | 3.02 ms | 189 |
-| | decompile | 202 µs | 4.09 ms | 20.2 |
-| | compress with lookup tables | 54.8 µs | 169 µs | 3.1 |
-| V1 batch, twelve instructions, 2,854 bytes | compile | 694 µs | 24.8 ms | 35.7 |
-| | measure | 48.8 µs | 24.8 ms | 507 |
-| | encode | 2.63 µs | 9.46 µs | 3.6 |
-| | decode | 59.8 µs | 1.22 ms | 20.4 |
-| | decompile | 605 µs | 12.8 ms | 21.1 |
+| Legacy transfer, 215 bytes | compile | 22.1 µs | 1.93 ms | 87.2 |
+| | measure | 3.33 µs | 1.94 ms | 584 |
+| | encode | 1.34 µs | 7.03 µs | 5.2 |
+| | decode | 5.99 µs | 631 µs | 105 |
+| | decompile | 21.5 µs | 973 µs | 45.3 |
+| V0 swap, three lookup tables, 640 bytes | compile | 112 µs | 9.18 ms | 81.8 |
+| | measure | 23.2 µs | 9.17 ms | 395 |
+| | encode | 1.44 µs | 6.99 µs | 4.8 |
+| | decode | 6.56 µs | 3.03 ms | 462 |
+| | decompile | 76.2 µs | 4.10 ms | 53.9 |
+| | compress with lookup tables | 55.0 µs | 166 µs | 3.0 |
+| V1 batch, twelve instructions, 2,854 bytes | compile | 303 µs | 24.8 ms | 82.1 |
+| | measure | 48.2 µs | 24.9 ms | 517 |
+| | encode | 2.66 µs | 9.35 µs | 3.5 |
+| | decode | 22.1 µs | 1.22 ms | 55.3 |
+| | decompile | 214 µs | 12.8 ms | 60.0 |
 
-An earlier run of this benchmark on the same phone gave the same figures within one percent. Kit compiles a message to learn its size, which is why its measure equals its compile; 25 ms for one twelve-instruction message is one and a half frames at 60 Hz.
+Before the address conversion was written out, compiling took 52.0 µs, 236 µs and 694 µs for the three messages on this phone, decoding 15.8, 16.0 and 59.8 µs, and decompiling 51.6, 202 and 605 µs. A compile decodes every address once and a decompile writes each one as text, and on this engine those conversions were most of the work. Kit's medians moved by less than two percent between the two runs. Kit compiles a message to learn its size, which is why its measure equals its compile; 25 ms for one twelve-instruction message is one and a half frames at 60 Hz.
 
 ### Base58
 
 | Value | Direction | Artemis | Kit 8.6.0 | Kit / Artemis |
 | --- | --- | ---: | ---: | ---: |
-| Key, 32 bytes | bytes to text | 23.3 µs | 304 µs | 13.0 |
-| | text to bytes | 10.5 µs | 295 µs | 28.1 |
-| Signature, 64 bytes | bytes to text | 60.2 µs | 1.24 ms | 20.6 |
-| | text to bytes | 27.1 µs | 1.02 ms | 37.5 |
-| Legacy transaction, 1,232 bytes | bytes to text | 11.9 ms | 3.51 s | 294 |
-| | text to bytes | 5.44 ms | 2.68 s | 493 |
-| V1 transaction, 4,096 bytes | bytes to text | 128 ms | 124 s | 973 |
-| | text to bytes | 58.1 ms | 95 s | 1,636 |
+| Key, 32 bytes | bytes to text | 4.54 µs | 302 µs | 66.5 |
+| | text to bytes | 4.39 µs | 292 µs | 66.5 |
+| Signature, 64 bytes | bytes to text | 60.7 µs | 1.24 ms | 20.4 |
+| | text to bytes | 26.9 µs | 1.01 ms | 37.6 |
+| Legacy transaction, 1,232 bytes | bytes to text | 12.0 ms | 3.53 s | 295 |
+| | text to bytes | 5.43 ms | 2.69 s | 495 |
+| V1 transaction, 4,096 bytes | bytes to text | 127 ms | 124 s | 981 |
+| | text to bytes | 58.0 ms | 95.2 s | 1,640 |
 
-Kit's Base58 codec converts through one `BigInt`, and `BigInt` arithmetic on Hermes is slow enough that its cost grows much faster than the value: three and a half seconds to write a 1,232-byte transaction as Base58 text, and two minutes for a 4,096-byte one. Artemis converts through 16-bit limbs. The two transaction rows are three samples per side, of one conversion each for Kit; the smaller rows are seven samples. A second run gave the same figures within one percent.
+Kit's Base58 codec converts through one `BigInt`, and `BigInt` arithmetic on Hermes is slow enough that its cost grows much faster than the value: three and a half seconds to write a 1,232-byte transaction as Base58 text, and two minutes for a 4,096-byte one. Artemis converts through 16-bit limbs, and a value of exactly 32 bytes through the [address conversion](#the-sums-written-out-for-hermes), which is why a key takes a thirteenth of a signature's time in one direction and a sixth in the other; before that a key took 23.3 µs to write and 10.5 µs to read here. The two transaction rows are three samples per side, of one conversion each for Kit; the smaller rows are seven samples. The rows other than the key's are within one percent of the run of December 14.
 
 ### Account layouts
 
 | Record | Operation | Artemis | Kit 8.6.0 | Kit / Artemis |
 | --- | --- | ---: | ---: | ---: |
-| Token account, 165 bytes | decode | 46.7 µs | 923 µs | 19.8 |
-| | encode | 48.1 µs | 1.69 ms | 35.1 |
-| | write into a caller's buffer | 47.8 µs | 1.69 ms | 35.3 |
-| | read the amount only | 1.08 µs | 924 µs | 858 |
-| Token account, raw 32-byte keys | decode | 7.98 µs | 27.9 µs | 3.5 |
-| | encode | 7.95 µs | 11.9 µs | 1.50 |
-| | write into a caller's buffer | 7.74 µs | 10.6 µs | 1.37 |
-| Metadata, 271 bytes | decode | 81.4 µs | 1.26 ms | 15.4 |
-| | encode | 102 µs | 2.27 ms | 22.2 |
-| | write into a caller's buffer | 103 µs | 2.26 ms | 22.0 |
+| Token account, 165 bytes | decode | 17.8 µs | 925 µs | 52.1 |
+| | encode | 19.6 µs | 1.69 ms | 86.3 |
+| | write into a caller's buffer | 19.2 µs | 1.69 ms | 88.0 |
+| | read the amount only | 1.08 µs | 925 µs | 855 |
+| Token account, raw 32-byte keys | decode | 7.88 µs | 27.9 µs | 3.5 |
+| | encode | 7.75 µs | 11.8 µs | 1.52 |
+| | write into a caller's buffer | 7.61 µs | 10.6 µs | 1.40 |
+| Metadata, 271 bytes | decode | 42.8 µs | 1.26 ms | 29.4 |
+| | encode | 64.2 µs | 2.27 ms | 35.4 |
+| | write into a caller's buffer | 64.5 µs | 2.26 ms | 35.1 |
 
-This table is a second run. In the first, Kit was faster on two rows: encoding the record with raw keys took 13.6 µs against Kit's 11.9 µs, and writing it into a caller's buffer 13.9 µs against 10.7 µs. That record has no Base58 in it, so it is the layout engine alone, and the engine checked a value in one walk and wrote it in a second. Timing the pieces on the phone showed where the time went: reading eight property descriptors cost 2.05 µs, a quarter of a microsecond each, and the engine read every field's descriptor in both walks. A layout of one width is now [checked and written in a single walk](#one-walk-for-a-layout-of-one-width), which gave the rows above. Desktop Node never showed the loss; with its optimizing compiler, and with it switched off, the same rows favoured Artemis. Reading the amount with a hand-written offset through Kit's `getU64Decoder` took 0.89 µs, against 1.08 µs for `readField`, which also checks the window it reads from.
+This table is a third run, taken on December 17, 2026. In the second, before the address conversion was written out, the token account with addresses took 46.7 µs to decode and 48.1 µs to encode, and the metadata record 81.4 µs and 102 µs; the rows with raw keys hold no Base58 and did not move. In the first, Kit was faster on two rows: encoding the record with raw keys took 13.6 µs against Kit's 11.9 µs, and writing it into a caller's buffer 13.9 µs against 10.7 µs. That record has no Base58 in it, so it is the layout engine alone, and the engine checked a value in one walk and wrote it in a second. Timing the pieces on the phone showed where the time went: reading eight property descriptors cost 2.05 µs, a quarter of a microsecond each, and the engine read every field's descriptor in both walks. A layout of one width is now [checked and written in a single walk](#one-walk-for-a-layout-of-one-width), which gave the second run's 7.95 µs and 7.74 µs for those two rows. Desktop Node never showed the loss; with its optimizing compiler, and with it switched off, the same rows favoured Artemis. Reading the amount with a hand-written offset through Kit's `getU64Decoder` took 0.89 µs, against 1.08 µs for `readField`, which also checks the window it reads from.
 
 ### Solana RPC API
 
@@ -1669,15 +1692,15 @@ A host answers prepared response text, so no network time is included.
 
 | Call | Artemis | Kit 8.6.0 | Kit / Artemis | Kit's API on the Artemis transport |
 | --- | ---: | ---: | ---: | ---: |
-| `getBalance` | 38.5 µs | 75.7 µs | 2.0 | 64.2 µs |
-| `getMultipleAccounts`, 100 token accounts in Base64 | 4.49 ms | 11.4 ms | 2.5 | 5.98 ms |
-| `getTransaction`, a V0 swap with inner instructions | 1.49 ms | 4.80 ms | 3.2 | 2.39 ms |
-| `getSignaturesForAddress`, 1,000 signatures | 29.2 ms | 608 ms | 20.8 | 37.3 ms |
-| `getProgramAccounts`, 1,000 parsed token accounts | 74.5 ms | 2.45 s | 32.8 | 111 ms |
-| 100 token accounts fetched and decoded into records | 12.0 ms | 78.2 ms | 6.5 | |
-| 100 token balances, one `u64` each | 3.23 ms | 15.2 ms | 4.7 | |
+| `getBalance` | 38.7 µs | 76.1 µs | 1.97 | 64.7 µs |
+| `getMultipleAccounts`, 100 token accounts in Base64 | 4.46 ms | 11.8 ms | 2.6 | 5.91 ms |
+| `getTransaction`, a V0 swap with inner instructions | 1.50 ms | 4.83 ms | 3.2 | 2.40 ms |
+| `getSignaturesForAddress`, 1,000 signatures | 28.8 ms | 605 ms | 21.0 | 36.7 ms |
+| `getProgramAccounts`, 1,000 parsed token accounts | 73.7 ms | 2.51 s | 34.1 | 110 ms |
+| 100 token accounts fetched and decoded into records | 9.98 ms | 77.8 ms | 7.8 | |
+| 100 token balances, one `u64` each | 3.24 ms | 14.9 ms | 4.6 | |
 
-The last column is Kit's own RPC object with only its transport replaced by the Artemis one: 2.45 s becomes 111 ms without changing an application's calls. In the last row Artemis asks the node for the eight bytes of each amount, where Kit fetches whole accounts.
+The last column is Kit's own RPC object with only its transport replaced by the Artemis one: 2.51 s becomes 110 ms without changing an application's calls. The table is from December 17, 2026; reading a response does not convert an address, so the one row that changed by more than four percent is the one that decodes token accounts into records, from 12.0 ms. In the last row Artemis asks the node for the eight bytes of each amount, where Kit fetches whole accounts.
 
 ### Transaction plans
 
@@ -1717,31 +1740,56 @@ Both libraries received the same fixed response from an in-memory RPC. These med
 
 ### Reading landed transactions on Hermes
 
-From a response object to walked instructions, both libraries producing the same instructions first. Nine warmed samples a row with the order of the libraries alternating, on December 15, 2026. [Raw samples](hermes/results/seeker-bench-introspection.json)
+From a response object to walked instructions, both libraries producing the same instructions first. Nine warmed samples a row with the order of the libraries alternating, on December 16, 2026. [Raw samples](hermes/results/seeker-bench-introspection.json)
 
 | Work on the Seeker | Artemis (µs) | Kit 8.6.0 (µs) | Kit / Artemis |
 | --- | ---: | ---: | ---: |
-| Legacy transfer from base64 | 119.2 | 2,207.9 | 18.5 |
-| Legacy transfer from json | 65.9 | 83.3 | 1.3 |
-| V0 swap with 12 invoked instructions from base64 | 719.8 | 14,552.8 | 20.2 |
-| The same swap from json | 487.3 | 1,850.5 | 3.8 |
-| V1 swap with 12 invoked instructions from base64 | 788.4 | 8,368.7 | 10.6 |
+| Legacy transfer from base64 | 82.0 | 2,219.7 | 27.1 |
+| Legacy transfer from json | 28.9 | 85.3 | 2.9 |
+| V0 swap with 12 invoked instructions from base64 | 496.3 | 14,627.4 | 29.5 |
+| The same swap from json | 278.1 | 1,875.7 | 6.7 |
+| V1 swap with 12 invoked instructions from base64 | 569.4 | 8,399.3 | 14.8 |
 | Call tree of the V0 swap, Artemis only | 11.7 | | |
+
+The rows on December 15, before the address conversion was written out, were 119.2, 65.9, 719.8, 487.3 and 788.4 µs. Reading from json converts nothing, but it checks every address the node names, and a check is a conversion: the legacy transfer from json is now 2.9 times faster than Kit where it was 1.3. Instruction data in a json answer is Base58 text of any length, and the general codec asks the address conversion only about text whose count of digits 32 bytes can have, and gets `null` and not a thrown error when it is something else; with a thrown refusal the swap from json took 322 µs.
 
 ### Lookup tables on Hermes
 
-Nine warmed samples a row with the order of the libraries alternating, both producing the same result first, on December 15, 2026. [Raw samples](hermes/results/seeker-bench-lookup-tables.json)
+Nine warmed samples a row with the order of the libraries alternating, both producing the same result first, on December 16, 2026. [Raw samples](hermes/results/seeker-bench-lookup-tables.json)
 
 | Work on the Seeker | Artemis (µs) | Kit 8.6.0 (µs) | Kit / Artemis |
 | --- | ---: | ---: | ---: |
-| Decode a table of 30 addresses from its bytes | 439.6 | 9,163.3 | 20.8 |
-| Decode a table of 256 addresses from its bytes | 3,610.7 | 77,469.5 | 21.5 |
-| Read 3 fetched tables of 256 addresses from a parsed answer | 15.8 | 17.1 | 1.08 |
-| The same, reading every table's state | 17.2 | 17.1 | 1.00 |
-| Read 30 fetched tables of 256 addresses from a parsed answer | 57.5 | 77.0 | 1.34 |
-| The same, reading every table's state | 68.3 | 77.0 | 1.13 |
+| Decode a table of 30 addresses from its bytes | 147.5 | 9,148.9 | 62.0 |
+| Decode a table of 256 addresses from its bytes | 1,236.8 | 77,264.3 | 62.5 |
+| Read 3 fetched tables of 256 addresses from a parsed answer | 12.0 | 17.0 | 1.42 |
+| The same, reading every table's state | 13.3 | 17.0 | 1.28 |
+| Read 30 fetched tables of 256 addresses from a parsed answer | 51.4 | 76.9 | 1.50 |
+| The same, reading every table's state | 62.0 | 76.9 | 1.24 |
 
-An earlier version took 28.8 and 114.8 microseconds for three and thirty tables and was slower than Kit, which returns the node's lists and reads nothing else. Timing single operations on this phone showed where the time went: testing a slot's text with a regular expression took about 0.8 µs and making a bigint from it 0.4 µs, against 0.2 µs to read it as a number, and a set of thirty addresses took 8.7 µs. A slot is now read as a number and checked by reading it back, no set is made, and a table's state is made when it is asked for. Reading three tables with every table's state is level with Kit, which returns no state. These are differences of microseconds in a call that waits on a network request.
+An earlier version took 28.8 and 114.8 microseconds for three and thirty tables and was slower than Kit, which returns the node's lists and reads nothing else. Timing single operations on this phone showed where the time went: testing a slot's text with a regular expression took about 0.8 µs and making a bigint from it 0.4 µs, against 0.2 µs to read it as a number, and a set of thirty addresses took 8.7 µs. A slot is now read as a number and checked by reading it back, no set is made, and a table's state is made when it is asked for. Reading three tables with every table's state was then level with Kit, which returns no state: 15.8 µs for three tables and 57.5 µs for thirty, against Kit's 17.1 and 77.0.
+
+The fetch was an `async` function that took its configuration apart with a rest pattern. On this engine an awaited `async` function costs about 2.5 µs, more than the one step that follows the request, so the fetch is now a plain function that answers a promise: one request and one `then` for up to 100 tables, the same frozen request options whenever the caller gave none, and anything it refuses comes back through that promise. More than 100 tables still go through an `async` function. That is the table above: 12.0 µs for three tables and 51.4 µs for thirty. Decoding a table from its bytes writes every address as text, and took 439.6 µs and 3,610.7 µs before the address conversion was written out. These are differences of microseconds in a call that waits on a network request.
+
+### Program clients on Hermes
+
+`bench-programs.cjs` on the Seeker on December 17, 2026, fifteen samples a row. There is no Kit column: the harness does not bundle the generated `@solana-program` packages, so nothing here says how Kit's clients do on this engine. [Raw samples](hermes/results/seeker-bench-programs.json)
+
+| Work on the Seeker | Artemis |
+| --- | ---: |
+| Build System `transferSol` | 5.57 µs |
+| Build Token `transferChecked`, four accounts and two multisig signers | 8.79 µs |
+| Build `createAssociatedTokenIdempotent`, deriving the token account address | 516 µs |
+| Read a Token `transferChecked` back | 3.96 µs |
+| Identify 27 Token instructions | 28.4 µs |
+| Identify and read the same 27 | 162 µs |
+| Decode a token account, 165 bytes | 13.3 µs |
+| Compile the Token client from its definition, paid once per program | 1.10 ms |
+| Decode a Token-2022 mint, 396 bytes with a metadata pointer and two metadata entries | 62.0 µs |
+| Read that mint's metadata pointer alone | 20.7 µs |
+| Size that mint for rent | 39.0 µs |
+| Encode that mint | 82.1 µs |
+
+Building the associated token instruction is nearly all the search for the address: SHA-256 and a check that the result is off the curve, for each bump tried, in JavaScript. A run of the same benchmark before the address conversion was written out gave 32.3 µs for the token account, 109 µs to decode the Token-2022 mint and 128 µs to encode it.
 
 ### Reactive stores on Hermes
 
@@ -1947,12 +1995,14 @@ One run of `ARTEMIS_BENCHMARK=1 bash tools/artemis-kit-adapter/verify.sh` per No
 
 | Value | Bytes to text, Node 22.16.0 | Text to bytes, Node 22.16.0 | Bytes to text, Node 26.15.0 | Text to bytes, Node 26.15.0 |
 | --- | ---: | ---: | ---: | ---: |
-| Key, 32 bytes | 1.49 / 11.05 | 0.24 / 9.19 | 1.65 / 7.79 | 0.39 / 9.39 |
-| Signature, 64 bytes | 2.36 / 18.31 | 1.02 / 21.44 | 4.69 / 20.76 | 1.39 / 23.58 |
-| Legacy transaction, 1232 bytes | 452 / 2996 | 253 / 2896 | 730 / 3039 | 234 / 2843 |
-| V1 transaction, 4096 bytes | 4728 / 31143 | 2787 / 27511 | 7645 / 30157 | 2493 / 25901 |
+| Key, 32 bytes | 0.27 / 6.94 | 0.21 / 8.55 | 0.33 / 4.51 | 0.21 / 5.59 |
+| Signature, 64 bytes | 2.12 / 17.02 | 0.98 / 20.41 | 2.69 / 10.16 | 1.08 / 11.58 |
+| Legacy transaction, 1232 bytes | 432 / 2784 | 249 / 2535 | 652 / 1255 | 253 / 1255 |
+| V1 transaction, 4096 bytes | 4713 / 29479 | 2715 / 25436 | 6903 / 12285 | 2715 / 11540 |
 
-The [raw samples](bench-kit-results.json) are retained. This is a single machine and a single run per Node version, not a release claim. Other engines, mobile runtimes and Kit's error codes for invalid input are not qualified.
+A value of exactly 32 bytes, and text of a length 32 bytes can have, goes through the [address conversion](#fixed-width-solana-address-codec), which is why the key row is several times faster than a signature's in both directions: writing a key as text took 1.49 µs on Node 22 and 1.65 µs on Node 26 before that. Text the address conversion refuses is read by the general conversion, so the answers are the same either way.
+
+The [raw samples](bench-kit-results.json) are retained. This run was taken on December 16, 2026 while a phone was running its own benchmarks over USB, and Kit's Node 26 times came out near half of an earlier run's, so compare the libraries within the run. This is a single machine and a single run per Node version, not a release claim. Kit's error codes for invalid input are not qualified here; the same benchmark on a phone is under [Base58](#base58).
 
 ### Strict UTF-8
 
@@ -2149,7 +2199,7 @@ Reading one field out of the token account:
 
 V8 heap bytes allocated per call on Node 26.15.0, Artemis / Kit: token account decode 2,341 / 31,416 and encode 1,943 / 95,298; raw keys decode 1,425 / 7,579 and encode 1,181 / 3,717; metadata decode 3,600 / 44,034 and encode 3,220 / 129,523. Decoding the raw-key record with borrowBytes took 0.294 µs and 686 bytes.
 
-Read these with their limits. Most of the gap on the two fixtures with addresses is Base58: Kit converts through BigInt and Artemis through the [table-driven address codec](#fixed-width-solana-address-codec). The raw-key rows are the layout engine on its own, 3.6–7.0x on Node 26 and 4.1–8.9x on Node 22. Kit's rows are the compositions written in the benchmark, not a generated program client, and a client that uses `getOptionCodec` or `getEnumCodec` may time differently. This is one machine and one run per Node version, taken on December 14, 2026 with nothing else running, after layouts of one width gained a [single-walk encode](#one-walk-for-a-layout-of-one-width); before it the raw-key encode and write rows were 1.02 and 0.902 µs on Node 26. In an earlier run under load Kit's Base58 samples spread widely (its token account encode ranged from 35 to 68 µs, which also reversed the order of its encode and write rows), so treat the ratios as ranges and not as constants. The same benchmark on Hermes on a phone is under [Measured on a phone](#measured-on-a-phone-hermes-on-a-solana-seeker); no browser was measured. The [raw samples](bench-kit-results.json) are retained with source hashes.
+Read these with their limits. Most of the gap on the two fixtures with addresses is Base58: Kit converts through BigInt and Artemis through the [address codec](#fixed-width-solana-address-codec). The raw-key rows are the layout engine on its own, 3.6–7.0x on Node 26 and 4.1–8.9x on Node 22. Kit's rows are the compositions written in the benchmark, not a generated program client, and a client that uses `getOptionCodec` or `getEnumCodec` may time differently. This is one machine and one run per Node version, taken on December 14, 2026 with nothing else running, after layouts of one width gained a [single-walk encode](#one-walk-for-a-layout-of-one-width); before it the raw-key encode and write rows were 1.02 and 0.902 µs on Node 26. In an earlier run under load Kit's Base58 samples spread widely (its token account encode ranged from 35 to 68 µs, which also reversed the order of its encode and write rows), so treat the ratios as ranges and not as constants. The same benchmark on Hermes on a phone is under [Measured on a phone](#measured-on-a-phone-hermes-on-a-solana-seeker); no browser was measured. The [raw samples](bench-kit-results.json) are retained with source hashes.
 
 ```sh
 node --expose-gc tools/artemis-kit-adapter/bench-layout.cjs --kit /path/to/installed/kit/fixture

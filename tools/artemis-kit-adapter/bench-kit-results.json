@@ -5,11 +5,11 @@
     "address-core.js": "1c9d7ef9e7e8380fc1086bf35d60f71434a2d91f",
     "legacy-core.js": "ea15db24f42e36cb42b971907a0ccf135d4c5905",
     "rpc-json.js": "10cc67836a17198633280cd59b03f4ae42183434",
-    "text-core.js": "abb0a7bcbb6d13951b4a41d2dcd4f59032974942",
+    "text-core.js": "8157b0cfda88b2687140f5824431a4806c31d740",
     "realtime-core.js": "cfcd11811b8779029c6a078a4a916f09f9966bdb",
     "bench-transaction.cjs": "6d1664e4d08a8ca6f3a3b1226dc23e9ff6392715",
     "bench-rpc-json.cjs": "7140331496a5d9143dcaa8d000094fff1f6869eb",
-    "bench-text.cjs": "89341e8776c9b6e30beaed73b97878a446412e50",
+    "bench-text.cjs": "51814e4f6e1b711b193b7c8201db417bd06af0e4",
     "bench-realtime.cjs": "74106ca8f1ff18372fcad817719d665c93a578de",
     "binary-core.js": "1660116278c2d1aef32e71b85af7f239bde58f9b",
     "bench-layout.cjs": "2a909dd1ff7f87968e27efca545620803d17def4",
@@ -29,7 +29,7 @@
     "bench-resources.cjs": "b0ae99bd3afbb9f31ade92f6becabea5217358de",
     "introspection-core.js": "285901c62ec6ea5bf047778b9108b826d564b1e9",
     "bench-introspection.cjs": "1037312dc2ef599f35a37c644f77e9aefc94c97d",
-    "lookup-tables-core.js": "0ab39233622b6e978541ddd19b74f18db5fb52de",
+    "lookup-tables-core.js": "f314669565ac68ff20401cca061753a7e569f485",
     "bench-lookup-tables.cjs": "61158791d7060c5d0274dfd88c5295f329923cbd",
     "amounts-core.js": "4611bfe9cdcb68ca81248234b87cb9b541a3d8f2",
     "bench-amounts.cjs": "dfbc3cdae336ad834d9a3b05e731b971826c6112",
@@ -59,7 +59,8 @@
     "The plan runs were taken later on the same machine with other programs running, against the planner of Kit 8.6.0, and the two transaction plans were deeply equal before timing. They used kit-transaction-core.js at blob 2b9662e50bf169db9c66956a00c1e5abd737b07b, which adds the running size to the source the transaction runs timed; the code those runs timed is unchanged. Kit's slowest rows are one plan per sample.",
     "Resource estimates use a fixed response without a network or validator. One run per Node version, nine samples each, with the order of the libraries alternating.",
     "The SubtleCrypto runs were taken on December 16, 2026 on the same machine with nothing else running. Every row times a function of Kit 8.6.0; the columns differ only in what answers crypto.subtle: the host's own SubtleCrypto, @solana/webcrypto-ed25519-polyfill 8.6.0 (with @noble/ed25519 3.3.0) installed over a host made to refuse Ed25519, and Artemis installed to serve Ed25519 and the digests. All three produced the same address, signature, answers and signed transaction before timing. Eleven samples a row, with the order of the columns alternating. They used webcrypto-core.js at blob 874b682fa89906c5c4241695e5632287ea508894, which differs from the one recorded here by the wording of one comment.",
-    "The errors and clients runs were taken on December 16, 2026 on the same machine, after the messages and the copying of clients were rewritten for Hermes. Each row requires the same code, context keys and cause, or the same client and prices, from both libraries before nine alternating rounds are timed. Kit's messages come from a table in a development build and are left out of a production build, so each Node version was run both ways; Artemis is the same code in both. Most of the cost of an error on Node, on either side, is the engine making the Error and capturing its stack trace a second time to leave the library's own frames out, and the samples of one row spread by a third or more, so rows whose medians are closer than that are not differences. The pricing row uses a node that answers on the next turn of the event loop, and requestsForTwelveSizes counts what each client asked it."
+    "The errors and clients runs were taken on December 16, 2026 on the same machine, after the messages and the copying of clients were rewritten for Hermes. Each row requires the same code, context keys and cause, or the same client and prices, from both libraries before nine alternating rounds are timed. Kit's messages come from a table in a development build and are left out of a production build, so each Node version was run both ways; Artemis is the same code in both. Most of the cost of an error on Node, on either side, is the engine making the Error and capturing its stack trace a second time to leave the library's own frames out, and the samples of one row spread by a third or more, so rows whose medians are closer than that are not differences. The pricing row uses a node that answers on the next turn of the event loop, and requestsForTwelveSizes counts what each client asked it.",
+    "The Base58 and lookup table runs were taken again on December 16, 2026 on the same machine, after the 32-byte address conversion was written out as fixed sums for Hermes, Base58 text of 32 bytes was routed through it, and the lookup table fetch became a plain function that answers a promise. They used address-core.js at blob b89c9376296c60857f2867bb0a590a017d764542. The other runs here were not taken again and used address-core.js at the blob recorded above; measured alone on this machine, the new conversion decodes an address 40 to 60 nanoseconds slower and encodes one 50 to 150 nanoseconds faster than the one those runs used. A phone was running its own benchmarks over USB while these were taken, and Kit's Base58 times on Node 26 came out near half of the earlier run's, so compare the libraries within a run and not one run with another."
   ],
   "runs": [
     {
@@ -534,17 +535,18 @@
             "fixture": "key",
             "operation": "bytesToText",
             "bytes": 32,
-            "iterations": 20000,
             "measurements": [
               {
                 "name": "artemis",
-                "median": 1.495,
-                "samples": [1.812, 1.112, 1.329, 1.495, 1.708, 1.704, 1.316]
+                "median": 0.268,
+                "iterations": 5289,
+                "samples": [0.301, 0.271, 0.268, 0.269, 0.265, 0.256, 0.245]
               },
               {
                 "name": "kit",
-                "median": 11.053,
-                "samples": [12.134, 11.053, 11.791, 12.082, 9.699, 10.453, 10.791]
+                "median": 6.936,
+                "iterations": 2957,
+                "samples": [6.936, 7.103, 6.964, 6.883, 6.868, 6.899, 7.051]
               }
             ]
           },
@@ -552,17 +554,18 @@
             "fixture": "key",
             "operation": "textToBytes",
             "bytes": 32,
-            "iterations": 20000,
             "measurements": [
               {
                 "name": "artemis",
-                "median": 0.242,
-                "samples": [0.544, 0.242, 0.246, 0.244, 0.234, 0.238, 0.233]
+                "median": 0.211,
+                "iterations": 6688,
+                "samples": [0.295, 0.21, 0.202, 0.211, 0.211, 0.213, 0.226]
               },
               {
                 "name": "kit",
-                "median": 9.194,
-                "samples": [13.53, 9.194, 9.443, 8.937, 9.066, 8.996, 9.247]
+                "median": 8.546,
+                "iterations": 1777,
+                "samples": [9.205, 8.562, 8.679, 8.511, 8.444, 8.546, 8.51]
               }
             ]
           },
@@ -570,17 +573,18 @@
             "fixture": "signature",
             "operation": "bytesToText",
             "bytes": 64,
-            "iterations": 10000,
             "measurements": [
               {
                 "name": "artemis",
-                "median": 2.364,
-                "samples": [2.331, 2.399, 2.315, 2.363, 2.364, 2.399, 2.416]
+                "median": 2.116,
+                "iterations": 1557,
+                "samples": [2.115, 2.116, 2.411, 2.153, 2.121, 2.083, 2.05]
               },
               {
                 "name": "kit",
-                "median": 18.31,
-                "samples": [17.749, 17.744, 18.31, 18.173, 18.451, 18.826, 18.373]
+                "median": 17.02,
+                "iterations": 1457,
+                "samples": [17.115, 16.998, 17.305, 17.483, 17.02, 16.302, 16.613]
               }
             ]
           },
@@ -588,17 +592,18 @@
             "fixture": "signature",
             "operation": "textToBytes",
             "bytes": 64,
-            "iterations": 10000,
             "measurements": [
               {
                 "name": "artemis",
-                "median": 1.024,
-                "samples": [1.029, 1.023, 1.06, 1.024, 1.018, 1.036, 0.994]
+                "median": 0.983,
+                "iterations": 1737,
+                "samples": [1.09, 0.922, 0.961, 1.053, 1.091, 0.983, 0.958]
               },
               {
                 "name": "kit",
-                "median": 21.438,
-                "samples": [22.057, 21.19, 21.546, 21.386, 21.661, 21.079, 21.438]
+                "median": 20.413,
+                "iterations": 1280,
+                "samples": [19.8, 19.503, 19.915, 23.938, 20.755, 20.742, 20.413]
               }
             ]
           },
@@ -606,17 +611,18 @@
             "fixture": "legacy-transaction",
             "operation": "bytesToText",
             "bytes": 1232,
-            "iterations": 60,
             "measurements": [
               {
                 "name": "artemis",
-                "median": 451.74,
-                "samples": [448.713, 461.492, 451.74, 452.352, 450.895, 459.588, 448.83]
+                "median": 431.698,
+                "iterations": 58,
+                "samples": [431.698, 426.424, 430.016, 434.448, 436.524, 421.522, 456.429]
               },
               {
                 "name": "kit",
-                "median": 2995.888,
-                "samples": [2986.492, 2911.248, 2995.888, 3087.805, 3089.635, 2971.475, 3096.933]
+                "median": 2784,
+                "iterations": 9,
+                "samples": [2848.067, 2682.622, 2784, 2837.667, 2759.689, 2773.3, 2882.2]
               }
             ]
           },
@@ -624,17 +630,18 @@
             "fixture": "legacy-transaction",
             "operation": "textToBytes",
             "bytes": 1232,
-            "iterations": 60,
             "measurements": [
               {
                 "name": "artemis",
-                "median": 252.78,
-                "samples": [249.143, 252.237, 252.78, 252.897, 272.642, 251.702, 253.673]
+                "median": 248.902,
+                "iterations": 93,
+                "samples": [248.902, 253.461, 247.616, 245.456, 242.839, 276.399, 260.845]
               },
               {
                 "name": "kit",
-                "median": 2895.99,
-                "samples": [2888.423, 2800.863, 2964.38, 3019.57, 2895.99, 2955.982, 2815.743]
+                "median": 2535.45,
+                "iterations": 10,
+                "samples": [2633.7, 2535.45, 2496.01, 2481.99, 2523.76, 2540.42, 2648.63]
               }
             ]
           },
@@ -642,17 +649,18 @@
             "fixture": "v1-transaction",
             "operation": "bytesToText",
             "bytes": 4096,
-            "iterations": 8,
             "measurements": [
               {
                 "name": "artemis",
-                "median": 4727.55,
-                "samples": [4696.688, 4769.925, 4671.675, 4746.825, 4727.55, 4836.5, 4715.975]
+                "median": 4712.64,
+                "iterations": 5,
+                "samples": [4680.5, 4752.84, 4712.64, 4555.22, 4679.02, 4742.22, 4722.36]
               },
               {
                 "name": "kit",
-                "median": 31143.038,
-                "samples": [30163.25, 32464.988, 31143.038, 30557.675, 31869.788, 31263.362, 31097.137]
+                "median": 29479.1,
+                "iterations": 1,
+                "samples": [29893.3, 32534.9, 29479.1, 29226, 29474.2, 30085.4, 29476.8]
               }
             ]
           },
@@ -660,17 +668,18 @@
             "fixture": "v1-transaction",
             "operation": "textToBytes",
             "bytes": 4096,
-            "iterations": 8,
             "measurements": [
               {
                 "name": "artemis",
-                "median": 2786.687,
-                "samples": [2786.687, 2759.45, 2718.7, 2795.762, 2846.688, 2837.425, 2757.662]
+                "median": 2715.433,
+                "iterations": 9,
+                "samples": [2716.567, 2638.111, 2703.322, 2666.422, 2728.011, 2767.7, 2715.433]
               },
               {
                 "name": "kit",
-                "median": 27511.387,
-                "samples": [27504.6, 27379.887, 29243.125, 27511.387, 29432.988, 27524.487, 27482.962]
+                "median": 25436.4,
+                "iterations": 1,
+                "samples": [25679.3, 24811.1, 24594.1, 24913.3, 25436.4, 25775, 25835.1]
               }
             ]
           }
@@ -2013,15 +2022,15 @@
             "measurements": [
               {
                 "name": "artemis",
-                "iterations": 204,
-                "median": 11.48480392156856,
-                "samples": [13.097549019607882, 13.551960784313732, 16.43725490196072, 11.141176470588324, 11.48480392156856, 11.464705882352902, 11.28627450980409, 11.929411764705945, 11.37892156862749]
+                "iterations": 538,
+                "median": 8.374907063196956,
+                "samples": [9.303531598513022, 8.639962825278822, 8.137546468401514, 8.421003717472098, 8.374907063196956, 8.205390334572552, 8.614869888475807, 8.034758364312262, 8.03011152416357]
               },
               {
                 "name": "kit",
-                "iterations": 113,
-                "median": 228.64070796460175,
-                "samples": [229.9743362831857, 227.9805309734513, 235.08407079646028, 228.64070796460175, 237.40176991150472, 227.40265486725625, 226.06371681415897, 230.80619469026541, 224.85486725663696]
+                "iterations": 118,
+                "median": 215.8525423728813,
+                "samples": [224.5872881355931, 221.08220338983037, 229.63559322033905, 214.21440677966123, 209.02881355932183, 215.8525423728813, 212.83813559322013, 214.67881355932224, 241.88644067796602]
               }
             ]
           },
@@ -2030,15 +2039,15 @@
             "measurements": [
               {
                 "name": "artemis",
-                "iterations": 340,
-                "median": 88.41647058823528,
-                "samples": [91.464411764706, 92.72382352941156, 87.17176470588215, 90.14499999999978, 87.75000000000011, 87.83941176470596, 87.56882352941187, 96.69911764705884, 88.41647058823528]
+                "iterations": 415,
+                "median": 68.8440963855421,
+                "samples": [68.18674698795171, 70.28843373493984, 69.33518072289151, 66.5190361445784, 67.13493975903611, 64.96650602409663, 68.967951807229, 69.37445783132524, 68.8440963855421]
               },
               {
                 "name": "kit",
-                "iterations": 16,
-                "median": 1829.7687499999995,
-                "samples": [1829.7687499999995, 1818.5312500000066, 1782.143750000003, 1813.2937499999998, 1945.806249999997, 1846.3937499999972, 1811.9125000000054, 1840.587499999998, 2015.6500000000008]
+                "iterations": 17,
+                "median": 1803.4647058823539,
+                "samples": [1830.9999999999973, 1908.8588235294123, 1778.217647058829, 1784.864705882355, 1762.3764705882381, 1881.8882352941205, 1788.1764705882354, 1860.8882352941157, 1803.4647058823539]
               }
             ]
           },
@@ -2047,21 +2056,21 @@
             "measurements": [
               {
                 "name": "artemis",
-                "iterations": 1765,
-                "median": 0.3833994334277521,
-                "samples": [0.8622662889519473, 0.4414730878186664, 0.4468555240793556, 0.39167138810195784, 0.33716713881019955, 0.3683286118980543, 0.3833994334277521, 0.3465722379602991, 0.3745042492918177]
+                "iterations": 1766,
+                "median": 0.33176670441678247,
+                "samples": [0.34178935447333797, 0.41800679501699106, 0.3801812004529721, 0.29711211778025987, 0.3206681766704165, 0.5195922989807435, 0.2932049830125024, 0.33176670441678247, 0.2940543601359895]
               },
               {
                 "name": "kit",
-                "iterations": 3954,
-                "median": 0.8849266565502772,
-                "samples": [1.1221800708143905, 1.1868740515933254, 0.9749367728882254, 0.8849266565502772, 0.882625189681344, 0.8749367728881979, 0.8621143146181476, 0.8843702579665892, 0.9328780981284651]
+                "iterations": 3744,
+                "median": 0.9081463675213244,
+                "samples": [1.0290064102563938, 1.0261485042735372, 0.9535523504273267, 0.8612446581196673, 0.8869925213675047, 0.9081463675213244, 0.8814903846154131, 0.914503205128206, 0.8744123931624371]
               },
               {
                 "name": "artemis, with every table's state",
-                "iterations": 5581,
-                "median": 0.5104999104103449,
-                "samples": [0.6294570865436159, 0.606808815624448, 0.5246371617989807, 0.5107865973840151, 0.48876545421969464, 0.48374843218062996, 0.4818132951084175, 0.5018634653287862, 0.5104999104103449]
+                "iterations": 10000,
+                "median": 0.43984999999997854,
+                "samples": [0.5485100000000103, 0.4657399999999825, 0.45099999999999907, 0.4323999999999842, 0.4559600000000046, 0.4346399999999903, 0.4380200000000059, 0.4387500000000045, 0.43984999999997854]
               }
             ]
           },
@@ -2070,21 +2079,21 @@
             "measurements": [
               {
                 "name": "artemis",
-                "iterations": 3960,
-                "median": 1.553712121212088,
-                "samples": [1.549015151515149, 1.5360353535353362, 1.553712121212088, 1.600530303030288, 1.6265656565656517, 1.614015151515139, 1.545328282828287, 1.5661363636363694, 1.5491666666666835]
+                "iterations": 4013,
+                "median": 1.4522551706952405,
+                "samples": [1.4629703463743133, 1.4522551706952405, 1.4299277348616948, 1.4044106653376507, 1.3555943184650023, 1.499401943683037, 1.4301021679541572, 1.4618988288063948, 1.5683279342137912]
               },
               {
                 "name": "kit",
-                "iterations": 2103,
-                "median": 11.38349976224439,
-                "samples": [11.53542558250109, 11.428007608178842, 11.154018069424694, 11.663290537327649, 11.38349976224439, 11.110984308131293, 11.441749881122158, 11.07199239182121, 11.31350451735619]
+                "iterations": 1905,
+                "median": 11.0482414698163,
+                "samples": [11.978057742782237, 11.385564304462038, 10.856010498687604, 10.900577427821615, 11.489448818897554, 11.014120734908133, 11.450603674540684, 11.0482414698163, 11.02162729658795]
               },
               {
                 "name": "artemis, with every table's state",
                 "iterations": 10000,
-                "median": 2.6645899999999982,
-                "samples": [2.5438300000000025, 2.6235099999999876, 2.6645899999999982, 2.719090000000006, 2.724340000000007, 2.708570000000009, 2.6079299999999876, 2.645190000000002, 2.68433]
+                "median": 2.516120000000001,
+                "samples": [2.6656099999999925, 2.6701099999999998, 2.483660000000009, 2.5144199999999954, 2.4861899999999877, 2.516120000000001, 2.47983999999999, 2.5671499999999923, 2.5403699999999843]
               }
             ]
           }
@@ -3592,17 +3601,18 @@
             "fixture": "key",
             "operation": "bytesToText",
             "bytes": 32,
-            "iterations": 20000,
             "measurements": [
               {
                 "name": "artemis",
-                "median": 1.654,
-                "samples": [1.673, 1.925, 1.654, 1.722, 1.422, 1.616, 1.219]
+                "median": 0.334,
+                "iterations": 9247,
+                "samples": [0.366, 0.407, 0.334, 0.328, 0.316, 0.408, 0.311]
               },
               {
                 "name": "kit",
-                "median": 7.787,
-                "samples": [7.467, 7.335, 8.021, 6.583, 7.787, 8.616, 8.103]
+                "median": 4.51,
+                "iterations": 4512,
+                "samples": [4.636, 4.509, 4.601, 4.55, 4.448, 4.502, 4.51]
               }
             ]
           },
@@ -3610,17 +3620,18 @@
             "fixture": "key",
             "operation": "textToBytes",
             "bytes": 32,
-            "iterations": 20000,
             "measurements": [
               {
                 "name": "artemis",
-                "median": 0.388,
-                "samples": [0.388, 0.322, 0.321, 0.422, 0.421, 0.409, 0.375]
+                "median": 0.206,
+                "iterations": 8688,
+                "samples": [0.235, 0.212, 0.201, 0.205, 0.22, 0.206, 0.204]
               },
               {
                 "name": "kit",
-                "median": 9.387,
-                "samples": [8.654, 9.201, 8.301, 9.752, 9.941, 9.387, 9.789]
+                "median": 5.585,
+                "iterations": 1813,
+                "samples": [6.43, 5.736, 5.585, 5.448, 5.611, 5.478, 5.513]
               }
             ]
           },
@@ -3628,17 +3639,18 @@
             "fixture": "signature",
             "operation": "bytesToText",
             "bytes": 64,
-            "iterations": 10000,
             "measurements": [
               {
                 "name": "artemis",
-                "median": 4.692,
-                "samples": [4.656, 4.698, 4.592, 4.692, 4.712, 4.703, 4.501]
+                "median": 2.693,
+                "iterations": 5398,
+                "samples": [2.722, 2.724, 2.724, 2.636, 2.693, 2.627, 2.618]
               },
               {
                 "name": "kit",
-                "median": 20.763,
-                "samples": [18.201, 21.15, 20.763, 18.156, 20.836, 21.042, 19.62]
+                "median": 10.161,
+                "iterations": 2403,
+                "samples": [10.377, 10.486, 10.161, 10.418, 9.973, 10.053, 9.76]
               }
             ]
           },
@@ -3646,17 +3658,18 @@
             "fixture": "signature",
             "operation": "textToBytes",
             "bytes": 64,
-            "iterations": 10000,
             "measurements": [
               {
                 "name": "artemis",
-                "median": 1.393,
-                "samples": [1.393, 1.475, 1.354, 1.41, 1.402, 1.36, 1.31]
+                "median": 1.083,
+                "iterations": 5136,
+                "samples": [1.158, 1.038, 1.083, 1.052, 1.06, 1.115, 1.083]
               },
               {
                 "name": "kit",
-                "median": 23.58,
-                "samples": [22.555, 23.58, 23.125, 23.133, 25.222, 24.361, 23.629]
+                "median": 11.577,
+                "iterations": 2118,
+                "samples": [11.656, 11.577, 11.124, 11.292, 11.22, 11.74, 12.213]
               }
             ]
           },
@@ -3664,17 +3677,18 @@
             "fixture": "legacy-transaction",
             "operation": "bytesToText",
             "bytes": 1232,
-            "iterations": 60,
             "measurements": [
               {
                 "name": "artemis",
-                "median": 730.112,
-                "samples": [738.84, 730.112, 730.565, 731.267, 724.942, 709.96, 703.257]
+                "median": 652.2,
+                "iterations": 39,
+                "samples": [621.454, 712.1, 646.013, 642.544, 652.2, 700.792, 653.418]
               },
               {
                 "name": "kit",
-                "median": 3039.047,
-                "samples": [3145.553, 2419.745, 3039.047, 3131.645, 2871.635, 2961.138, 3182.505]
+                "median": 1255.238,
+                "iterations": 21,
+                "samples": [1232.41, 1282.014, 1311.114, 1238.462, 1258.39, 1255.238, 1243.352]
               }
             ]
           },
@@ -3682,17 +3696,18 @@
             "fixture": "legacy-transaction",
             "operation": "textToBytes",
             "bytes": 1232,
-            "iterations": 60,
             "measurements": [
               {
                 "name": "artemis",
-                "median": 234.445,
-                "samples": [240.72, 223.77, 225.485, 269.528, 260.153, 226.808, 234.445]
+                "median": 253.184,
+                "iterations": 97,
+                "samples": [253.184, 260.067, 251.734, 312.602, 256.086, 250.886, 249.37]
               },
               {
                 "name": "kit",
-                "median": 2843.348,
-                "samples": [2922.865, 2535.613, 2938.282, 2843.348, 2463.963, 2681.608, 2997.795]
+                "median": 1255.085,
+                "iterations": 20,
+                "samples": [1289.485, 1269.09, 1240.915, 1248.105, 1255.085, 1238.095, 1268.685]
               }
             ]
           },
@@ -3700,17 +3715,18 @@
             "fixture": "v1-transaction",
             "operation": "bytesToText",
             "bytes": 4096,
-            "iterations": 8,
             "measurements": [
               {
                 "name": "artemis",
-                "median": 7645.15,
-                "samples": [7595.113, 7645.15, 7617.225, 7597.612, 7670.937, 7685.688, 7739.975]
+                "median": 6903.2,
+                "iterations": 4,
+                "samples": [7798.95, 6967.175, 6856.95, 10716.525, 6890.5, 6903.2, 6659.3]
               },
               {
                 "name": "kit",
-                "median": 30156.538,
-                "samples": [30156.538, 31403.712, 26583.45, 30180.638, 28688.038, 32182.337, 29858.112]
+                "median": 12284.55,
+                "iterations": 2,
+                "samples": [12556.55, 12979.9, 11961.9, 11675.55, 12429.4, 12284.55, 12054.7]
               }
             ]
           },
@@ -3718,17 +3734,18 @@
             "fixture": "v1-transaction",
             "operation": "textToBytes",
             "bytes": 4096,
-            "iterations": 8,
             "measurements": [
               {
                 "name": "artemis",
-                "median": 2492.675,
-                "samples": [2526.1, 2417.413, 2404.95, 2492.675, 2414.288, 2608.788, 2530.25]
+                "median": 2714.522,
+                "iterations": 9,
+                "samples": [2837.722, 2645.478, 2682.367, 2730.022, 2721.056, 2714.522, 2709.367]
               },
               {
                 "name": "kit",
-                "median": 25901.325,
-                "samples": [28971.462, 25901.325, 25102.962, 28721.4, 17439.225, 19675.275, 28047.888]
+                "median": 11539.75,
+                "iterations": 2,
+                "samples": [11386.95, 12275.3, 11356.65, 11234.95, 11778.35, 11856.95, 11539.75]
               }
             ]
           }
@@ -5093,15 +5110,15 @@
             "measurements": [
               {
                 "name": "artemis",
-                "iterations": 975,
-                "median": 11.836512820512803,
-                "samples": [12.127589743589741, 11.727692307692323, 12.261025641025638, 12.069948717948696, 11.634871794871847, 12.101128205128228, 11.775179487179475, 11.836512820512803, 11.732717948717927]
+                "iterations": 338,
+                "median": 11.136686390532509,
+                "samples": [12.074556213017738, 12.560059171597594, 11.136686390532509, 10.963017751479292, 12.43313609467459, 10.831065088757306, 10.923372781065204, 11.859467455621212, 10.85384615384623]
               },
               {
                 "name": "kit",
-                "iterations": 189,
-                "median": 144.7306878306876,
-                "samples": [152.06507936507933, 163.80740740740737, 140.9703703703706, 149.58042328042345, 141.3047619047618, 144.50476190476218, 144.7306878306876, 143.79788359788355, 146.79153439153447]
+                "iterations": 177,
+                "median": 145.24632768361576,
+                "samples": [146.9016949152542, 145.6553672316383, 145.0632768361583, 143.61355932203392, 139.89378531073447, 145.7248587570621, 142.9593220338981, 145.33672316384187, 145.24632768361576]
               }
             ]
           },
@@ -5110,15 +5127,15 @@
             "measurements": [
               {
                 "name": "artemis",
-                "iterations": 328,
-                "median": 93.62347560975597,
-                "samples": [92.71128048780461, 93.62347560975597, 92.96707317073171, 101.8344512195122, 94.5911585365853, 93.66585365853656, 93.04939024390258, 92.9149390243905, 96.05731707317108]
+                "iterations": 349,
+                "median": 86.62091690544433,
+                "samples": [85.565329512894, 86.64899713467048, 89.08567335243531, 85.34985673352438, 86.39398280802308, 89.07621776504317, 87.86103151862464, 85.91604584527214, 86.62091690544433]
               },
               {
                 "name": "kit",
-                "iterations": 22,
-                "median": 1194.4090909090928,
-                "samples": [1186.5454545454513, 1203.786363636363, 1194.4090909090928, 1203.7636363636361, 1255.6272727272762, 1218.2409090909077, 1186.913636363639, 1165.0909090909067, 1189.054545454548]
+                "iterations": 25,
+                "median": 1189.047999999998,
+                "samples": [1124.7640000000001, 1149.2920000000004, 1151.2800000000016, 1211.0719999999992, 1189.047999999998, 1350.7679999999982, 1147.4479999999994, 1216.54, 1215.1719999999978]
               }
             ]
           },
@@ -5127,21 +5144,21 @@
             "measurements": [
               {
                 "name": "artemis",
-                "iterations": 1875,
-                "median": 0.3486933333332369,
-                "samples": [0.4437866666667105, 0.3486933333332369, 0.3115733333333386, 0.35375999999996566, 0.35546666666668897, 0.3021333333332829, 0.3297600000000481, 0.3121066666666593, 0.35951999999997497]
+                "iterations": 4263,
+                "median": 0.27370396434435057,
+                "samples": [0.32927515833921456, 0.30863241848466016, 0.33019000703729817, 0.272343420126685, 0.27370396434435057, 0.27044334975370515, 0.2745953553835678, 0.2709828759090194, 0.2696223316913005]
               },
               {
                 "name": "kit",
-                "iterations": 8633,
-                "median": 0.5715278582184604,
-                "samples": [0.690397312637552, 0.6837599907332381, 0.5715278582184604, 0.6272906289817981, 0.5805166222634129, 0.510610448279842, 0.5476890999652514, 0.5083400903509814, 0.5293293177342768]
+                "iterations": 7595,
+                "median": 0.5765371955233648,
+                "samples": [0.680144832126401, 0.6572613561553636, 0.5765371955233648, 0.5983146807110001, 0.5838183015141467, 0.49003291639236735, 0.5014088215931458, 0.4922580645161133, 0.48667544437130544]
               },
               {
                 "name": "artemis, with every table's state",
                 "iterations": 10000,
-                "median": 0.40790999999999256,
-                "samples": [0.5577799999999797, 0.5224099999999907, 0.40790999999999256, 0.4406300000000101, 0.4212099999999964, 0.405379999999991, 0.4051099999999906, 0.4009999999999991, 0.40497999999997775]
+                "median": 0.36350999999999656,
+                "samples": [0.39512999999999465, 0.3982300000000009, 0.36350999999999656, 0.38255999999998946, 0.3703899999999976, 0.36307999999999085, 0.35054999999999836, 0.3522500000000036, 0.35458000000000994]
               }
             ]
           },
@@ -5150,21 +5167,21 @@
             "measurements": [
               {
                 "name": "artemis",
-                "iterations": 4589,
-                "median": 1.609217694486781,
-                "samples": [1.5364785356287172, 3.834757027674882, 3.055720200479404, 1.6191327086511251, 1.50516452386143, 1.609217694486781, 1.7599477010242206, 1.5101547178034513, 1.4900196121159384]
+                "iterations": 3915,
+                "median": 1.4004086845466277,
+                "samples": [1.4393103448275903, 1.4004086845466277, 1.4586462324393068, 1.3876117496806872, 1.588965517241393, 1.4687867177522158, 1.3992848020434265, 1.3969348659003962, 1.343320561941249]
               },
               {
                 "name": "kit",
-                "iterations": 2807,
-                "median": 8.097256857855378,
-                "samples": [8.097256857855378, 12.341182757392199, 8.55233345208407, 8.012397577484872, 8.140007125044509, 7.860349127182073, 7.738154613466335, 7.496651229070215, 8.810438190238695]
+                "iterations": 2874,
+                "median": 7.89759916492691,
+                "samples": [7.842727905358373, 7.959951287404308, 8.013952679192728, 7.89759916492691, 7.9403270702853295, 7.995963813500399, 7.599652052887969, 7.614752957550388, 7.371990257480819]
               },
               {
                 "name": "artemis, with every table's state",
-                "iterations": 5839,
-                "median": 2.3401267340297975,
-                "samples": [2.3248501455728494, 2.359239595821192, 2.399486213392716, 2.4197807843809054, 2.281520808357585, 2.4174344922075544, 2.285031683507454, 2.277187874636094, 2.3401267340297975]
+                "iterations": 10000,
+                "median": 2.1823200000000043,
+                "samples": [2.136259999999993, 2.1377900000000185, 2.1823200000000043, 2.2709499999999934, 2.1976899999999886, 2.3250999999999977, 2.1338199999999916, 2.1296100000000022, 2.567650000000003]
               }
             ]
           }

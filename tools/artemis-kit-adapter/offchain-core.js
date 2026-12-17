@@ -1,6 +1,6 @@
 "use strict";
 
-const { decodeArtemisAddress, encodeArtemisAddress } = require("./address-core.js");
+const { decodeArtemisAddress, encodeArtemisAddress, tryDecodeArtemisAddress } = require("./address-core.js");
 const { verifyArtemisSignature } = require("./keys-core.js");
 const { createArtemisTextCodec } = require("./text-core.js");
 
@@ -33,11 +33,8 @@ function abortReason(signal) {
 }
 
 function keyOf(address, reason, what) {
-    try {
-        return decodeArtemisAddress(address);
-    } catch {
-        return fail(reason, what + " must be a 32-byte Base58 address");
-    }
+    const key = tryDecodeArtemisAddress(address);
+    return key === null ? fail(reason, what + " must be a 32-byte Base58 address") : key;
 }
 function compareKeys(a, b) {
     for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i];

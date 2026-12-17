@@ -145,6 +145,94 @@ test("Base58 of any bounded length matches a bigint reference and leaves a desti
     assert.throws(()=>create("base58",{oddHex:"reject"}),RangeError);
 });
 
+// Thirty-two bytes take the conversion written for addresses. Text of 32 to 44 digits is tried
+// there first, and whatever it refuses is read by the general conversion, which decides.
+test("Base58 of 32 bytes and of text as long as an address agrees with the bigint reference",()=>{
+    const {createArtemisTextCodec:create}=api;
+    const codec=create("base58"),digits="123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    const reference=bytes=>{
+        let zeros=0;while(zeros<bytes.length&&bytes[zeros]===0)zeros++;
+        let n=0n;for(const b of bytes)n=n*256n+BigInt(b);
+        let out="";while(n>0n){out=digits[Number(n%58n)]+out;n/=58n;}
+        return "1".repeat(zeros)+out;
+    };
+    // What a string of digits stands for, by bigint: its leading '1' digits are zero bytes.
+    const bytesOf=text=>{
+        let ones=0;while(ones<text.length&&text[ones]==="1")ones++;
+        let n=0n;for(const c of text)n=n*58n+BigInt(digits.indexOf(c));
+        const out=[];while(n>0n){out.unshift(Number(n&255n));n>>=8n;}
+        return Uint8Array.from([...new Array(ones).fill(0),...out]);
+    };
+    let state=0x32b58;
+    const next=()=>{state^=state<<13;state^=state>>>17;state^=state<<5;state>>>=0;return state>>>8;};
+    for(let i=0;i<6000;i++){
+        // Whole keys, keys with zero bytes in front, and keys of a few distinct bytes.
+        const bytes=Uint8Array.from({length:32},()=>i%5===4?(next()&1?255:0):next()&255);
+        if(i%3===1)bytes.fill(0,0,next()%33);
+        const text=reference(bytes),copy=bytes.slice();
+        assert.equal(codec.decode(bytes),text);
+        assert.deepEqual(codec.encode(text),bytes);
+        assert.deepEqual(bytes,copy);
+        if(i%8===0){
+            // The same 32 bytes inside a longer array, by offset and by range, and as a Buffer.
+            const wide=new Uint8Array(41).fill(i&255);wide.set(bytes,5);
+            assert.equal(codec.readRange(wide,5,37),text);
+            assert.equal(codec.decode(wide.subarray(5,37)),text);
+            assert.equal(codec.decode(wide,9),reference(wide.subarray(9)));
+            assert.equal(codec.decode(Buffer.from(bytes)),text);
+            assert.equal(codec.getSizeFromValue(text),32);
+            const out=new Uint8Array(36).fill(17);
+            assert.equal(codec.write(text,out,2),34);
+            assert.deepEqual(out.subarray(2,34),bytes);
+            assert.deepEqual([out[0],out[1],out[34],out[35]],[17,17,17,17]);
+        }
+    }
+    // What decoding returns is the caller's own, apart from anything decoded later.
+    const one=codec.encode(reference(new Uint8Array(32).fill(7))),two=codec.encode(reference(new Uint8Array(32).fill(7)));
+    one.fill(0);
+    assert.deepEqual(two,new Uint8Array(32).fill(7));
+    // Text of 32 to 44 digits that is not 32 bytes: shorter values, longer ones, and digits in any order.
+    for(let i=0;i<6000;i++){
+        let text="";const length=30+next()%17;
+        for(let k=0;k<length;k++)text+=digits[k<i%9?0:next()%58];
+        const bytes=bytesOf(text);
+        assert.equal(reference(bytes),text);
+        assert.deepEqual(codec.encode(text),bytes,text);
+        assert.equal(codec.getSizeFromValue(text),bytes.length);
+        assert.equal(codec.decode(bytes),text);
+    }
+    for(const length of [22,23,24,25,30,31,33,34]){
+        const bytes=Uint8Array.from({length},(_, i)=>251-i),text=reference(bytes);
+        assert.deepEqual(codec.encode(text),bytes);
+        assert.equal(codec.decode(bytes),text);
+    }
+    const past=reference(Uint8Array.of(1,...new Uint8Array(32)));
+    assert.equal(past.length,44);
+    assert.deepEqual(codec.encode(past),Uint8Array.of(1,...new Uint8Array(32)));
+    assert.deepEqual(codec.encode("1".repeat(33)),new Uint8Array(33));
+    assert.deepEqual(codec.encode("1".repeat(31)+"2"),Uint8Array.of(...new Uint8Array(31),1));
+    assert.deepEqual(codec.encode("1".repeat(44)),new Uint8Array(44));
+    // A codec bounded below 32 bytes refuses an address, and one bounded at 32 takes nothing longer.
+    const key=reference(new Uint8Array(32).fill(200)),short=reference(new Uint8Array(31).fill(200));
+    assert.throws(()=>create("base58",{maxBytes:31}).encode(key),/Base58 exceeds byte bound/);
+    assert.throws(()=>create("base58",{maxBytes:31}).encode("1".repeat(32)),/Base58 exceeds byte bound/);
+    assert.deepEqual(create("base58",{maxBytes:31}).encode(short),new Uint8Array(31).fill(200));
+    assert.throws(()=>create("base58",{maxBytes:31}).decode(new Uint8Array(32)),RangeError);
+    const exact=create("base58",{maxBytes:32});
+    assert.deepEqual(exact.encode(key),new Uint8Array(32).fill(200));
+    assert.equal(exact.decode(new Uint8Array(32).fill(200)),key);
+    assert.throws(()=>exact.encode(past),/Base58 exceeds byte bound/);
+    assert.throws(()=>exact.encode("1".repeat(33)),/Base58 exceeds byte bound/);
+    // What is not Base58 is refused in this codec's own words at any length.
+    for(const at of [0,16,31,43]){
+        for(const bad of ["0","O","I","l"," ","\u00e9","\u0131","\ud83d"]){
+            const chars="2".repeat(44).split("");chars[at]=bad;
+            assert.throws(()=>codec.encode(chars.join("")),error=>error instanceof RangeError&&error.message==="Invalid Base58 digit");
+            assert.throws(()=>codec.encode(chars.slice(0,32).join("")+(at>31?bad:"")),error=>error instanceof RangeError&&error.message==="Invalid Base58 digit");
+        }
+    }
+});
+
 test("UTF-8 is strict in both directions and the same on the portable and platform paths",()=>{
     const {createArtemisTextCodec:create}=api;
     const codecs=[create("utf8"),create("utf8",{backend:"portable"})];

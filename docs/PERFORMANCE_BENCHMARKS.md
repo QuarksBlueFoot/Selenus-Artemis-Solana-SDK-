@@ -67,14 +67,14 @@ These are desktop Node results for the staged JavaScript packages. They do not f
 | Program client | Build System `transferSol`; read a Token `transferChecked` back; identify and read 27 Token instructions; decode a token account | 1.51 / 2.67 µs; 0.55 / 1.80 µs; 14.0 / 268 µs; 1.10 / 14.1 µs | Node 26.15.0 |
 | Transaction planning | 200 token transfers in order; 1,000 in any order; 1,000 in any order in V1 messages; 100,000 bytes through a packer | 0.086 / 53.1 ms; 1.12 / 15,858 ms; 2.14 / 1,346 ms; 0.168 / 14.0 ms | Node 26.15.0 |
 | Reading a landed transaction | `getTransaction` response to walked instructions: legacy transfer from base64; V0 swap with 12 invoked instructions from base64; the same from json; V1 swap from base64 | 4.11 / 47.9 µs; 21.8 / 280 µs; 12.9 / 56.0 µs; 28.2 / 195 µs | Node 26.15.0 |
-| Lookup tables | Decode a table of 256 addresses from its 8,248 bytes, against Kit's codecs; read 30 fetched tables from a parsed answer; read 3 | 93.6 / 1,194 µs; 1.61 / 8.10 µs; 0.35 / 0.57 µs | Node 26.15.0 |
+| Lookup tables | Decode a table of 256 addresses from its 8,248 bytes, against Kit's codecs; read 30 fetched tables from a parsed answer; read 3 | 86.6 / 1,190 µs; 1.40 / 7.90 µs; 0.27 / 0.58 µs | Node 26.15.0 |
 | ML-DSA-44 for the proposed typed signers, against `@noble/post-quantum` 0.8.0 and Node's OpenSSL, not Kit, which has none | Key pair from a seed; sign 256 bytes; verify from the public key; verify with a prepared key | 96.2 / 110 / 60.5 µs; 194 / 339 / 265 µs; 94.0 / 108 / 67.1 µs; 22.5 / none / 60.7 µs | Node 26.15.0 |
 | Reactive stores | 1,000 values: publish to one subscriber; a stream store; an account tracked by slot; read with `for await` | 8.8 / 54.5 µs; 63.5 / 88.3 µs; 83.0 / 113 µs; 96.8 / 177 µs | Node 26.15.0 |
 | Amounts | 200 values: SOL from text; 99.5% of an amount; the total; a u64 amount from bytes | 17.5 / 40.9 µs; 7.31 / 20.8 µs; 1.28 / 9.89 µs; 8.15 / 67.4 µs | Node 26.15.0 |
 | Errors and clients | A failed preflight with 20 log lines read into a coded error; a client from five plugins with cleanups, made and disposed; twelve account sizes priced, in requests to the node | 6.26 / 9.75 µs; 6.67 / 15.6 µs; 2 / 12 requests | Node 26.15.0 |
 | JSON parse | Four RPC responses, 124 to 46,415 bytes | 3.5 to 7.5 times faster | Node 22.16.0 and 26.15.0 |
 | JSON encode | Same responses | 1.06 to 2.2 times faster; the two narrowest margins are a tie | Node 22.16.0 and 26.15.0 |
-| Base58 | 32, 64, 1232 and 4096 bytes, both directions | 3.9 to 38 times faster | Node 22.16.0 and 26.15.0 |
+| Base58 | 32, 64, 1232 and 4096 bytes, both directions | 1.8 to 41 times faster | Node 22.16.0 and 26.15.0 |
 | Subscriptions | 1,024 loopback notifications to 1, 16 and 64 consumers | 1.9 to 4.2 times faster; 1.25 to 5.0 times with Kit's API on top | Node 22.16.0 and 26.15.0 |
 
 Conditions and limits:
@@ -98,28 +98,30 @@ Acceptable wording from these results: "faster than Kit 8.6.0 in these desktop N
 
 ## Recorded results on a device: Hermes on a Solana Seeker
 
-The same JavaScript benchmarks, run on December 14, 2026 on a Solana Mobile Seeker (MediaTek MT6878, Android 16) on the Hermes library React Native 0.86.3 ships (250829098.0.17), from bytecode built the way a React Native release build builds it. Kit is 8.6.0's React Native build with the `TextDecoder` polyfill it needs there. Both sides returned equal results before timing.
+The same JavaScript benchmarks, run on December 14, 2026 and, for the transaction, Base58, layout, RPC, landed-transaction and lookup table rows, again on December 16 and 17 after the 32-byte address conversion was rewritten for this engine, on a Solana Mobile Seeker (MediaTek MT6878, Android 16) on the Hermes library React Native 0.86.3 ships (250829098.0.17), from bytecode built the way a React Native release build builds it. Kit is 8.6.0's React Native build with the `TextDecoder` polyfill it needs there. Both sides returned equal results before timing.
 
 | Area | Workload | Artemis | Kit 8.6.0 | Kit / Artemis |
 | --- | --- | ---: | ---: | ---: |
-| Transactions | Compile a legacy transfer | 52.0 µs | 1.91 ms | 36.7 |
-| | Compile a V0 swap with three lookup tables | 236 µs | 9.16 ms | 38.8 |
-| | Compile a twelve-instruction V1 batch | 694 µs | 24.8 ms | 35.7 |
-| | Measure the same V1 batch | 48.8 µs | 24.8 ms | 507 |
-| | Decode a V0 swap | 16.0 µs | 3.02 ms | 189 |
-| Base58 | 64-byte signature to text | 60.2 µs | 1.24 ms | 20.6 |
-| | 1,232-byte transaction to text | 11.9 ms | 3.51 s | 294 |
-| | 4,096-byte transaction to text | 128 ms | 124 s | 973 |
-| Account layouts | Decode a 165-byte token account | 46.7 µs | 923 µs | 19.8 |
-| | Encode the same account with raw keys | 7.95 µs | 11.9 µs | 1.50 |
-| RPC API | `getBalance` | 38.5 µs | 75.7 µs | 2.0 |
-| | `getProgramAccounts`, 1,000 parsed token accounts | 74.5 ms | 2.45 s | 32.8 |
-| | `getSignaturesForAddress`, 1,000 signatures | 29.2 ms | 608 ms | 20.8 |
+| Transactions | Compile a legacy transfer | 22.1 µs | 1.93 ms | 87.2 |
+| | Compile a V0 swap with three lookup tables | 112 µs | 9.18 ms | 81.8 |
+| | Compile a twelve-instruction V1 batch | 303 µs | 24.8 ms | 82.1 |
+| | Measure the same V1 batch | 48.2 µs | 24.9 ms | 517 |
+| | Decode a V0 swap | 6.56 µs | 3.03 ms | 462 |
+| Base58 | 32-byte key to text | 4.54 µs | 302 µs | 66.5 |
+| | 64-byte signature to text | 60.7 µs | 1.24 ms | 20.4 |
+| | 1,232-byte transaction to text | 12.0 ms | 3.53 s | 295 |
+| | 4,096-byte transaction to text | 127 ms | 124 s | 981 |
+| Account layouts | Decode a 165-byte token account | 17.8 µs | 925 µs | 52.1 |
+| | Encode the same account with raw keys | 7.75 µs | 11.8 µs | 1.52 |
+| RPC API | `getBalance` | 38.7 µs | 76.1 µs | 1.97 |
+| | `getProgramAccounts`, 1,000 parsed token accounts | 73.7 ms | 2.51 s | 34.1 |
+| | `getSignaturesForAddress`, 1,000 signatures | 28.8 ms | 605 ms | 21.0 |
 | Transaction plans | 200 token transfers in order | 0.93 ms | 1.80 s | 1,941 |
-| Reading a landed transaction | V0 swap with 12 invoked instructions, from base64 | 720 µs | 14.6 ms | 20.2 |
-| | The same swap from json | 487 µs | 1.85 ms | 3.8 |
-| Lookup tables | Decode a table of 256 addresses from its bytes | 3.61 ms | 77.5 ms | 21.5 |
-| | Read 30 fetched tables from a parsed answer | 57.5 µs | 77.0 µs | 1.34 |
+| Reading a landed transaction | V0 swap with 12 invoked instructions, from base64 | 496 µs | 14.6 ms | 29.5 |
+| | The same swap from json | 278 µs | 1.88 ms | 6.7 |
+| Lookup tables | Decode a table of 256 addresses from its bytes | 1.24 ms | 77.3 ms | 62.5 |
+| | Read 30 fetched tables from a parsed answer | 51.4 µs | 76.9 µs | 1.50 |
+| | Read 3 fetched tables from a parsed answer | 12.0 µs | 17.0 µs | 1.42 |
 | ML-DSA-44, against `@noble/post-quantum` 0.8.0 (December 16, 2026) | Key pair from a 32-byte seed | 6.90 ms | 8.91 ms | 1.29 |
 | | Sign 256 bytes | 13.0 ms | 29.6 ms | 2.27 |
 | | Verify from the public key's bytes | 6.92 ms | 9.44 ms | 1.36 |
@@ -140,8 +142,9 @@ The same JavaScript benchmarks, run on December 14, 2026 on a Solana Mobile Seek
 What these rows do and do not show:
 
 - They do not fill the table of required baselines above. The process is a shell process running the Hermes library, not a release application: no startup, no React Native bridge, no UI thread, no wallet, no network. Those rows stay `TBD`.
-- One device and one run of each benchmark, the transaction and Base58 benchmarks twice with figures within one percent of each other. The battery reported 26 to 31 °C, on USB power. Medians of 15 samples, except Base58 (seven, and three for the two transaction sizes, where one Kit conversion is one sample) and plans (five, one Kit plan per sample).
-- The layout rows are from a second run. In the first, Kit was faster on one kind of row: encoding a record that holds raw keys, 11.9 µs against 13.6 µs, and 10.7 µs against 13.9 µs into a caller's buffer. The layout engine checked a value in one walk and wrote it in a second, and read each field's property descriptor in both. A layout of one width is now checked and written in a single walk, and the same rows measure 7.95 µs against 11.9 µs and 7.74 µs against 10.6 µs.
+- The transaction, Base58, layout, landed-transaction and lookup table rows were taken again after the 32-byte address conversion was written out as fixed sums for this engine, where it had looped over tables of constants: 13.4 µs became 4.2 µs to decode an address and 13.5 µs became 4.4 µs to encode one. Before that the same rows read 52.0 µs, 236 µs and 694 µs for the three compiles, 16.0 µs to decode the V0 swap, 46.7 µs to decode the token account, 720 µs and 487 µs for the landed swap, and 3.61 ms and 57.5 µs for the lookup tables, which also gained a fetch that is one request and one step. Kit's medians moved by less than three percent in the transaction, Base58, layout, landed-transaction and lookup table runs.
+- One device and one run of each benchmark, the transaction and Base58 benchmarks twice on December 14 with figures within one percent of each other. The battery reported 26 to 31 °C, on USB power. Medians of 15 samples, except Base58 (seven, and three for the two transaction sizes, where one Kit conversion is one sample) and plans (five, one Kit plan per sample).
+- The layout rows with raw keys were first taken twice. In the first run, Kit was faster on one kind of row: encoding a record that holds raw keys, 11.9 µs against 13.6 µs, and 10.7 µs against 13.9 µs into a caller's buffer. The layout engine checked a value in one walk and wrote it in a second, and read each field's property descriptor in both. A layout of one width is now checked and written in a single walk, and the same rows measured 7.95 µs against 11.9 µs and 7.74 µs against 10.6 µs in the second.
 - The errors and clients rows are from a second version of the code. In the first, measured the same day against Kit's development build, Kit was faster on the failed preflight, 44.5 µs against 46.2 µs, and Artemis was ahead on the other rows by less than it is now. Most of an error's time on Hermes was its message: the iterators behind `for...of` and destructuring, property descriptors, and a sentence worked out of the code's name for every error. Against Kit's development build the four rows now measure 8.08 / 21.5, 21.7 / 45.2, 23.0 / 57.7 and 44.3 / 87.8 µs. Hermes has no `Symbol.dispose`; the benchmark installs it for both libraries, because without it Kit files a client's cleanup under the text key `undefined`. The battery reported 23 to 26 °C during these runs.
 - Kit's Base58 codec goes through `BigInt`, which is slow on Hermes; that is most of its cost in the Base58, token account and RPC rows with many addresses.
 - Three of the six plan workloads were not measured, because Kit's side did not finish within 40 minutes with all six.

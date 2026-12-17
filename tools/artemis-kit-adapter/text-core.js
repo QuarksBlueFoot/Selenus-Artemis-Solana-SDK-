@@ -1,5 +1,7 @@
 "use strict";
 
+const { encodeArtemisAddress, tryDecodeArtemisAddress } = require("./address-core.js");
+
 const HEX = "0123456789abcdef";
 const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const BASE64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -15,6 +17,9 @@ const B58_STEP = 6, B58_RADIX = 58 ** B58_STEP, B58_INVERSE = 1 / B58_RADIX;
 // the platform's encoder.
 const NATIVE_UTF8 = 64;
 const hexPairs = Array.from({length:256},(_,i)=>HEX[i>>>4]+HEX[i&15]);
+
+// Base58 digits for each byte: log(256)/log(58).
+const B58_PER_BYTE = 1.3656582373097596;
 
 function digitTable(alphabet) {
     const table = new Int8Array(128).fill(-1);
@@ -86,6 +91,20 @@ function fromBase58(value,maxBytes){
     const length=value.length;
     let zeros=0;
     while(zeros<length&&value.charCodeAt(zeros)===49)zeros++;
+    // Most Base58 text is an address, a blockhash or another 32-byte value, and those have a
+    // conversion with every step written out. It answers null for whatever is not exactly 32
+    // canonical bytes, and the general conversion below then says what the text is. Nothing is
+    // thrown on the way, and it is not asked at all unless the count of digits is one that 32
+    // bytes can have: after z leading '1' digits, a value of 32-z bytes has more than
+    // (31-z)*log58(256) digits and fewer than (32-z)*log58(256)+1. Instruction data is often
+    // 32 to 44 digits of some other length, and this tells nearly all of it apart at once.
+    if(length>=32&&length<=44&&maxBytes>=32){
+        const digits=length-zeros,bytes=32-zeros;
+        if(digits>(bytes-1)*B58_PER_BYTE&&digits<bytes*B58_PER_BYTE+1){
+            const key=tryDecodeArtemisAddress(value);
+            if(key!==null)return key;
+        }
+    }
     if(zeros>maxBytes)fail("Base58 exceeds byte bound");
     // Little-endian 16-bit limbs; only the limbs in use are visited.
     const limbs=new Uint16Array(Math.ceil((length-zeros)*0.3662)+2);
@@ -118,6 +137,7 @@ function fromBase58(value,maxBytes){
     return out;
 }
 function toBase58(bytes,start,end){
+    if(end-start===32)return encodeArtemisAddress(start===0&&bytes.length===32?bytes:bytes.subarray(start,end));
     let zeros=start;
     while(zeros<end&&bytes[zeros]===0)zeros++;
     const count=end-zeros;

@@ -151,7 +151,8 @@ function layoutsWith(globals){
         vm.runInNewContext(fs.readFileSync(require.resolve(file),"utf8"),sandbox);
         return sandbox.module.exports;
     };
-    const text=load("./text-core.js",()=>assert.fail("The text surface builds on nothing"));
+    // The text surface builds on the 32-byte address conversion and on nothing else.
+    const text=load("./text-core.js",name=>name==="./address-core.js"?require(name):assert.fail(name));
     return load("./binary-core.js",name=>name==="./text-core.js"?text:name==="./address-core.js"?require(name):assert.fail(name));
 }
 

@@ -268,36 +268,61 @@ class FetchedLookupTables {
  * bytes, a transaction holding them, or a compiled message object. When the
  * source references the tables, every index it asks for must be in its table.
  */
-async function fetchArtemisLookupTables(rpc, source, config) {
-    if (!isObject(rpc) || typeof rpc.getMultipleAccounts !== "function") throw new TypeError("Expected an RPC object with getMultipleAccounts");
-    if (config !== undefined && !isObject(config)) throw new TypeError("Expected a configuration object");
-    const { abortSignal, ...rest } = config ?? {};
-    const { addresses, lookups } = wanted(source);
-    if (abortSignal?.aborted) throw abortReason(abortSignal);
-    const count = addresses.length, answered = new Array(count);
-    let lowest;
-    const take = (start, chunk, response) => {
-        if (!isObject(response) || !Array.isArray(response.value) || response.value.length !== chunk.length) throw new Error("The node answered a different number of accounts than were asked for");
-        const slot = slotOf(response.context?.slot, "context slot", chunk[0]), value = response.value;
-        for (let i = 0; i < chunk.length; i++) answered[start + i] = read(chunk[i], value[i], slot);
-        if (lowest === undefined || slot < lowest) lowest = slot;
-        return slot;
-    };
-    if (count > 0) {
-        // A node answers at most 100 accounts at once. The first answer fixes a
-        // slot that the others must have reached, so no table is older than it.
-        const head = count > MAX_PER_REQUEST ? addresses.slice(0, MAX_PER_REQUEST) : addresses;
-        const first = take(0, head, await send(rpc.getMultipleAccounts(head, { ...rest, encoding: "jsonParsed" }), abortSignal));
-        if (count > MAX_PER_REQUEST) {
-            const floor = rest.minContextSlot !== undefined && rest.minContextSlot > first ? rest.minContextSlot : big(first);
-            const more = [];
-            for (let start = MAX_PER_REQUEST; start < count; start += MAX_PER_REQUEST) {
-                const chunk = addresses.slice(start, start + MAX_PER_REQUEST);
-                more.push(send(rpc.getMultipleAccounts(chunk, { ...rest, encoding: "jsonParsed", minContextSlot: floor }), abortSignal).then(response => take(start, chunk, response)));
-            }
-            await Promise.all(more);
-        }
+function fetchArtemisLookupTables(rpc, source, config) {
+    // One batch, which is nearly every message, is one request and one step after it. Without
+    // a compiler an async function costs more than that step, so this is a plain function that
+    // answers a promise, and what it refuses it refuses through that promise.
+    try {
+        if (!isObject(rpc) || typeof rpc.getMultipleAccounts !== "function") throw new TypeError("Expected an RPC object with getMultipleAccounts");
+        if (config !== undefined && !isObject(config)) throw new TypeError("Expected a configuration object");
+        let abortSignal, rest = null;
+        if (config != null) ({ abortSignal, ...rest } = config);
+        const asked = wanted(source), addresses = asked.addresses, count = addresses.length;
+        if (abortSignal?.aborted) throw abortReason(abortSignal);
+        if (count === 0) return Promise.resolve(gathered(EMPTY, undefined, asked.lookups));
+        if (count > MAX_PER_REQUEST) return fetchInBatches(rpc, addresses, asked.lookups, abortSignal, rest ?? {});
+        const sent = send(rpc.getMultipleAccounts(addresses, rest === null ? PARSED : { ...rest, encoding: "jsonParsed" }), abortSignal);
+        return (sent instanceof Promise ? sent : Promise.resolve(sent)).then(response => {
+            const answered = new Array(count);
+            return gathered(answered, taken(answered, 0, addresses, response), asked.lookups);
+        });
+    } catch (error) {
+        return thrown(error);
     }
+}
+// The request for one batch when the caller gave no configuration. It is never changed here.
+const PARSED = Object.freeze({ encoding: "jsonParsed" });
+const thrown = error => Promise.reject(error);
+
+// One answer into its places in `answered`. Returns the slot the node answered at.
+function taken(answered, start, chunk, response) {
+    if (!isObject(response) || !Array.isArray(response.value) || response.value.length !== chunk.length) throw new Error("The node answered a different number of accounts than were asked for");
+    const slot = slotOf(response.context?.slot, "context slot", chunk[0]), value = response.value;
+    for (let i = 0; i < chunk.length; i++) answered[start + i] = read(chunk[i], value[i], slot);
+    return slot;
+}
+
+// A node answers at most 100 accounts at once. The first answer fixes a
+// slot that the others must have reached, so no table is older than it.
+async function fetchInBatches(rpc, addresses, lookups, abortSignal, rest) {
+    const count = addresses.length, answered = new Array(count), head = addresses.slice(0, MAX_PER_REQUEST);
+    const first = taken(answered, 0, head, await send(rpc.getMultipleAccounts(head, { ...rest, encoding: "jsonParsed" }), abortSignal));
+    let lowest = first;
+    const floor = rest.minContextSlot !== undefined && rest.minContextSlot > first ? rest.minContextSlot : big(first);
+    const more = [];
+    for (let start = MAX_PER_REQUEST; start < count; start += MAX_PER_REQUEST) {
+        const chunk = addresses.slice(start, start + MAX_PER_REQUEST);
+        more.push(send(rpc.getMultipleAccounts(chunk, { ...rest, encoding: "jsonParsed", minContextSlot: floor }), abortSignal).then(response => {
+            const slot = taken(answered, start, chunk, response);
+            if (slot < lowest) lowest = slot;
+        }));
+    }
+    await Promise.all(more);
+    return gathered(answered, lowest, lookups);
+}
+
+function gathered(answered, lowest, lookups) {
+    const count = answered.length;
     // One walk builds Kit's map, and the usable one only from the first table that is
     // not wholly loadable: until then the two are the same map. A table asked for
     // twice was answered twice and is kept once.

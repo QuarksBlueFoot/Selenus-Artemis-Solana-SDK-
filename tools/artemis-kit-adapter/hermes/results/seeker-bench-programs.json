@@ -1,0 +1,348 @@
+{
+  "node": "Hermes 250829098.0.17 bytecode 98",
+  "platform": "android",
+  "arch": "arm64",
+  "cpu": "Solana Mobile Inc. Seeker, Mediatek MT6878, Android 16",
+  "rounds": 15,
+  "unit": "microseconds per call",
+  "results": [
+    {
+      "operation": "build System transferSol",
+      "workload": "two accounts, twelve bytes of data",
+      "measurements": [
+        {
+          "name": "artemis",
+          "median": 5.57,
+          "iterations": 10472,
+          "samples": [
+            5.584,
+            5.57,
+            5.595,
+            5.588,
+            5.563,
+            5.526,
+            5.589,
+            5.582,
+            5.547,
+            5.502,
+            5.588,
+            5.585,
+            5.57,
+            5.497,
+            5.569
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "build Token transferChecked",
+      "workload": "four accounts and two multisig signers",
+      "measurements": [
+        {
+          "name": "artemis",
+          "median": 8.786,
+          "iterations": 6899,
+          "samples": [
+            8.787,
+            8.85,
+            8.806,
+            8.735,
+            8.805,
+            8.722,
+            8.786,
+            8.779,
+            8.713,
+            8.797,
+            8.742,
+            8.792,
+            8.801,
+            8.763,
+            8.778
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "build createAssociatedTokenIdempotent",
+      "workload": "derives the token account address, then six accounts",
+      "measurements": [
+        {
+          "name": "artemis",
+          "median": 516.047,
+          "iterations": 117,
+          "samples": [
+            515.387,
+            517.89,
+            518.043,
+            517.694,
+            517.781,
+            524.712,
+            513.607,
+            513.223,
+            514.093,
+            513.233,
+            515.035,
+            516.047,
+            517.247,
+            516.802,
+            515.75
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "read Token transferChecked back",
+      "workload": "accounts by name and decoded arguments",
+      "measurements": [
+        {
+          "name": "artemis",
+          "median": 3.96,
+          "iterations": 15111,
+          "samples": [
+            3.96,
+            3.956,
+            3.969,
+            3.97,
+            3.963,
+            3.954,
+            3.955,
+            3.949,
+            3.948,
+            3.946,
+            3.959,
+            3.964,
+            3.971,
+            3.964,
+            3.966
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "identify 27 Token instructions",
+      "workload": "one of each kind",
+      "measurements": [
+        {
+          "name": "artemis",
+          "median": 28.437,
+          "iterations": 2111,
+          "samples": [
+            28.383,
+            28.38,
+            28.426,
+            28.437,
+            28.453,
+            28.387,
+            28.336,
+            28.45,
+            28.439,
+            28.375,
+            28.42,
+            28.444,
+            28.542,
+            28.5,
+            28.533
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "identify and read 27 Token instructions",
+      "workload": "one of each kind, name not known in advance",
+      "measurements": [
+        {
+          "name": "artemis",
+          "median": 161.804,
+          "iterations": 366,
+          "samples": [
+            161.804,
+            161.513,
+            161.714,
+            161.708,
+            162.381,
+            161.977,
+            164.592,
+            162.654,
+            162.694,
+            161.517,
+            161.555,
+            161.63,
+            161.504,
+            162.698,
+            162.978
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "decode a token account",
+      "workload": "165 bytes",
+      "measurements": [
+        {
+          "name": "artemis",
+          "median": 13.329,
+          "iterations": 4319,
+          "samples": [
+            13.308,
+            13.283,
+            13.363,
+            13.38,
+            13.294,
+            13.376,
+            13.698,
+            13.44,
+            13.418,
+            13.378,
+            13.329,
+            13.306,
+            13.325,
+            13.328,
+            13.308
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "compile the Token client from its definition",
+      "workload": "28 instructions, 3 account types, 20 errors; paid once per program",
+      "measurements": [
+        {
+          "name": "artemis",
+          "median": 1098.559,
+          "iterations": 53,
+          "samples": [
+            1101.985,
+            1100.604,
+            1096.225,
+            1097.649,
+            1102.589,
+            1102.752,
+            1099.425,
+            1096.807,
+            1096.686,
+            1091.061,
+            1099.17,
+            1106.414,
+            1095.192,
+            1098.559,
+            1097.972
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "decode a Token-2022 mint",
+      "workload": "396 bytes, metadata pointer and two metadata entries",
+      "measurements": [
+        {
+          "name": "artemis",
+          "median": 61.961,
+          "iterations": 998,
+          "samples": [
+            61.961,
+            61.948,
+            60.115,
+            62.101,
+            62.01,
+            61.873,
+            61.9,
+            62.048,
+            61.924,
+            62.132,
+            60.206,
+            61.961,
+            62.077,
+            62.016,
+            61.955
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "read the Token-2022 metadata pointer",
+      "workload": "396 bytes, metadata pointer and two metadata entries, readExtension vs full decode and find",
+      "measurements": [
+        {
+          "name": "artemis",
+          "median": 20.691,
+          "iterations": 2966,
+          "samples": [
+            20.702,
+            20.695,
+            20.249,
+            20.7,
+            20.714,
+            20.642,
+            20.182,
+            20.659,
+            20.651,
+            20.655,
+            20.732,
+            20.293,
+            20.708,
+            20.709,
+            20.691
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "size a Token-2022 mint for rent",
+      "workload": "396 bytes, metadata pointer and two metadata entries",
+      "measurements": [
+        {
+          "name": "artemis",
+          "median": 39.02,
+          "iterations": 1561,
+          "samples": [
+            39.028,
+            38.93,
+            38.577,
+            39.11,
+            39.16,
+            38.99,
+            38.993,
+            38.373,
+            38.953,
+            39.056,
+            39.023,
+            39.02,
+            38.559,
+            39.024,
+            39.068
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "encode a Token-2022 mint",
+      "workload": "396 bytes, metadata pointer and two metadata entries",
+      "measurements": [
+        {
+          "name": "artemis",
+          "median": 82.097,
+          "iterations": 728,
+          "samples": [
+            80.984,
+            82.736,
+            82.278,
+            81.03,
+            82.908,
+            81.136,
+            82.531,
+            82.097,
+            80.498,
+            82.277,
+            82.059,
+            81.423,
+            82.525,
+            80.998,
+            82.643
+          ]
+        }
+      ]
+    }
+  ],
+  "sizes": [],
+  "sink": true
+}

@@ -63,7 +63,7 @@ Solana's [upgrade tracker](https://solana.com/upgrades) distinguishes active 409
 | Public key type | Yes | Yes | via app-side SDK | `Pubkey` and compat aliases | Verified |
 | Keypair generation | Yes | Yes | N/A | `Keypair` | Verified |
 | Ed25519 signing | Yes | Yes | N/A | `Crypto` | Verified |
-| Base58 encode/decode | Yes | Yes | via `multimult` in some examples | `Base58`, `artemis-multimult-compat`; staged JS `/address` fixed 32-byte codec | Native prior fixture evidence; JS isolated 20,000 bigint-reference comparisons passed; the table-driven JS codec matched its predecessor on 800,000 inputs |
+| Base58 encode/decode | Yes | Yes | via `multimult` in some examples | `Base58`, `artemis-multimult-compat`; staged JS `/address` fixed 32-byte codec | Native prior fixture evidence; JS isolated 20,000 bigint-reference comparisons passed; the JS codec with its sums written out matched the table-driven one before it on 1,200,000 inputs, bytes and error messages alike |
 | PDA derivation | Yes | Partial | via app-side SDK | `Pda.find()` | Verified |
 | Base64 URL/session helpers | Partial | Partial | MWA protocol requirement | `PlatformBase64`, MWA protocol helpers | Verified |
 
@@ -202,7 +202,7 @@ The same surface adds bounded Base58 for signatures and whole transactions (at m
 
 The same surface adds strict UTF-8, used by every `utf8` layout field. It maps to Kit's `getUtf8Codec` for well-formed text without NUL, where the two agree byte for byte, and differs by design elsewhere: a lone surrogate and malformed bytes are refused where Kit writes or returns U+FFFD, and a NUL character and a leading byte order mark are kept where Kit drops them. The platform's encoder and decoder are used only when present and strict, so Hermes (no `TextDecoder`), React Native's lenient decoder polyfill and Node 26.15.0 (an `encodeInto` that stops short) give the same results as Node 22. The pinned Kit script checks the agreement and each difference.
 
-On December 16, 2026 the JavaScript test files that do not need Node itself, 32 files and 266 tests, passed on Hermes 250829098.0.17 on a Solana Mobile Seeker, using the React Native 0.86.3 release bytecode settings, with the cancellation tests run against the `abort-controller` package React Native installs. That is one device, outside an application; signing through a wallet, the React Native bridge, a browser and iOS remain unqualified. Benchmarks from the same run are in [the benchmark record](PERFORMANCE_BENCHMARKS.md#recorded-results-on-a-device-hermes-on-a-solana-seeker).
+On December 17, 2026 the JavaScript test files that do not need Node itself, 32 files and 269 tests of which one is skipped there, passed on Hermes 250829098.0.17 on a Solana Mobile Seeker, using the React Native 0.86.3 release bytecode settings, with the cancellation tests run against the `abort-controller` package React Native installs. That is one device, outside an application; signing through a wallet, the React Native bridge, a browser and iOS remain unqualified. Benchmarks from the same run are in [the benchmark record](PERFORMANCE_BENCHMARKS.md#recorded-results-on-a-device-hermes-on-a-solana-seeker).
 
 ## V1 wire inspection and future policy
 
