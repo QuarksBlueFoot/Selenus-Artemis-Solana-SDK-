@@ -5,15 +5,23 @@
 // plugins and disposed, and twelve account sizes priced. Both sides must give
 // the same code, context or result before anything is timed. Kit's messages
 // come from a table in a development build and are left out of a production
-// one, so run this once as it is and once with NODE_ENV=production.
+// one, so run this once as it is and once with NODE_ENV=production, or with
+// --production after the other arguments where the environment cannot be
+// set from outside, as on a device.
 const assert = require("node:assert/strict");
 const { performance } = require("node:perf_hooks");
 const { createRequire } = require("node:module");
 const { resolve } = require("node:path");
-const e = require("./errors-core.js");
-const c = require("./client-core.js");
+if (process.argv.includes("--production")) process.env.NODE_ENV = "production";
 
 const kit = process.argv[2] === "--kit" ? createRequire(resolve(process.argv[3], "package.json"))("@solana/kit") : null;
+// Hermes has no Symbol.dispose. Kit's withCleanup then files its method under the text "undefined", which is
+// recorded here before the symbol an application would install for it is installed for both sides.
+const engineDisposes = typeof Symbol.dispose === "symbol";
+const kitKeysWithoutTheSymbol = engineDisposes || !kit ? null : Object.keys(kit.withCleanup(kit.createClient(), () => {})).filter(key => key !== "use" && !key.startsWith("__PRIVATE__"));
+if (!engineDisposes) Object.defineProperty(Symbol, "dispose", { value: Symbol.for("Symbol.dispose") });
+const e = require("./errors-core.js");
+const c = require("./client-core.js");
 const rounds = 9;
 
 const custom = { InstructionError: [1, { Custom: 6001 }] };
@@ -126,7 +134,8 @@ async function measure(name, sides) {
         results.push(await measure(name, sides));
     }
     console.log(JSON.stringify({
-        node: process.version, kitMessages: process.env.NODE_ENV === "production" ? "production" : "development",
-        rounds, unit: "microseconds per call", requestsForTwelveSizes: requests, results
+        node: process.version, device: globalThis.__device, kitMessages: process.env.NODE_ENV === "production" ? "production" : "development",
+        rounds, unit: "microseconds per call", requestsForTwelveSizes: requests,
+        symbolDispose: engineDisposes ? "the engine's" : "installed by this benchmark", ...(kitKeysWithoutTheSymbol && { kitCleanupKeysWithoutIt: kitKeysWithoutTheSymbol }), results
     }, null, 2));
-})().catch(error => { console.error(error); process.exit(1); });
+})().catch(error => { console.error(error && error.stack || error); process.exit(1); });

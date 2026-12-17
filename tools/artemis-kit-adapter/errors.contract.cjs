@@ -257,6 +257,24 @@ test("a JSON-RPC error is read into its code, with the node's words or its data"
     }
     // A cause among a node's data is data, not this error's cause.
     assert.equal(artemisErrorFromJsonRpcError({ code: -32005, message: "m", data: { cause: "x", numSlotsBehind: 1 } }).cause, undefined);
+    // The names this package keeps for itself are not a node's to set: the code stays the code, the cause stays
+    // apart, and a key that could be taken for the prototype reaches neither the context nor anything it inherits.
+    for (const code of [-32005, -32002, -32099]) {
+        const odd = artemisErrorFromJsonRpcError({ code, message: "m", data: JSON.parse('{"__code": 1, "cause": "x", "__proto__": {"polluted": true}, "kept": 2}') });
+        assert.deepEqual(Object.keys(odd.context), code === -32099 ? ["__code", "kept", "__serverMessage"] : ["__code", "kept"]);
+        assert.deepEqual([odd.context.__code, odd.context.kept, odd.cause, odd.context.polluted], [code, 2, undefined, undefined]);
+        assert.equal(Object.getPrototypeOf(odd.context), Object.prototype);
+        assert.ok(Object.isFrozen(odd.context));
+    }
+    assert.equal({}.polluted, undefined);
+    // An error made from a node's answer leaves nothing behind for the next error made by hand.
+    assert.throws(() => artemisErrorFromJsonRpcError({ code: -32002, message: "m", data: { err: 5, logs: ["kept back"] } }), TypeError);
+    const after = new ArtemisSolanaError(5, { a: 1 });
+    assert.deepEqual([{ ...after.context }, after.cause], [{ __code: 5, a: 1 }, undefined]);
+    assert.deepEqual({ ...new ArtemisSolanaError(6).context }, { __code: 6 });
+    // A sentence worked out once is the same sentence the second time, whatever the context was the first.
+    assert.equal(artemisErrorFromJsonRpcError({ code: -32005, message: "m", data: { numSlotsBehind: 7 } }).message, "JSON RPC: server error node unhealthy (numSlotsBehind: 7) [#-32005]");
+    assert.equal(artemisErrorFromJsonRpcError({ code: -32005, message: "m" }).message, "JSON RPC: server error node unhealthy [#-32005]");
 });
 
 test("the failure inside a failed simulation is unwrapped, and nothing else is", () => {

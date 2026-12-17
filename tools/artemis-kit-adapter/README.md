@@ -578,7 +578,7 @@ The polyfill supplies five methods and no `digest`, and its Ed25519 hashes throu
 
 A seeded-fault check outside the repository changed one operator, constant or statement of the source at a time, 515 times, on Node 26. The tests failed for 434 and did not finish for 4. Of the 77 that passed, 19 change the wording of an error message; 20 are in the Base64url code and cannot matter for a key of exactly 32 bytes, the only length it is given; 12 change or remove the clearing of a temporary copy of key bytes, which no caller can observe; 10 change when a remembered key gets its table, which changes time and no answer; and 16 leave every outcome as it was: a check whose failure the next statement reports with the same error, a comparison that runs past the last byte, a letter no algorithm name contains. All 77 were read. The first pass of the same check is why shared memory is refused: the tests did not notice that it was accepted, and the host refuses it. That pass also found a dozen places the tests did not reach, among them a JSON Web Key whose public half is wrong in its first byte, the first Ed25519 call to a host that has not yet been asked, and a second `uninstall()` after another install; each now has a test.
 
-It has not been run on Hermes on a device. The test file was bundled and compiled to Hermes bytecode the way the device tests are, and the same bundle passes on Node with `crypto`, `DOMException` and `SharedArrayBuffer` removed, which is the nearest desk check.
+On Hermes on the Seeker its 15 tests pass (December 16, 2026). Its benchmark has not been run there.
 
 ### SubtleCrypto benchmark against Kit's polyfill
 
@@ -1522,9 +1522,9 @@ What this does not do: the messages are not Kit's sentences, so code that matche
 
 ### Evidence
 
-`errors.contract.cjs` needs nothing from Node and runs on any engine: the table and its digest, the error's shape, recognition across realms and of Kit-shaped objects, messages with long, nested and hostile values, every instruction and transaction name, JSON-RPC errors with and without data, malformed input of every type, conversion of real `ArtemisRpcError` and `ArtemisConfirmationError` objects, and the production encoding and its reading. The pinned script makes the comparisons above against Kit 8.6.0, passes errors between the two libraries' checks, including Kit's `isProgramError`, and runs Kit's own command-line decoder on a context written here. `consumer.ts` requires the 340 codes to be the numbers Kit's constants have, as types. A seeded-fault check outside the repository changed the source in 380 places, one operator, constant or statement at a time, and the tests failed for all of them.
+`errors.contract.cjs` needs nothing from Node and runs on any engine: the table and its digest, the error's shape, recognition across realms and of Kit-shaped objects, messages with long, nested and hostile values, every instruction and transaction name, JSON-RPC errors with and without data, malformed input of every type, conversion of real `ArtemisRpcError` and `ArtemisConfirmationError` objects, and the production encoding and its reading. The pinned script makes the comparisons above against Kit 8.6.0, passes errors between the two libraries' checks, including Kit's `isProgramError`, and runs Kit's own command-line decoder on a context written here. `consumer.ts` requires the 340 codes to be the numbers Kit's constants have, as types. A seeded-fault check outside the repository changed the source in 432 places, one operator, constant or statement at a time, and the tests failed for all of them.
 
-It has not been run on Hermes on a device. The test file was bundled and compiled to Hermes bytecode the way the device tests are, and the same bundle passes on Node with `crypto`, `EventTarget`, `AbortController`, `TextEncoder`, `TextDecoder`, `Buffer`, `structuredClone` and `setImmediate` removed, which is the nearest desk check.
+On Hermes on the Seeker its 11 tests pass (December 16, 2026), and the benchmark below was run there against both builds of Kit: [Errors and clients on Hermes](#errors-and-clients-on-hermes).
 
 ### Errors benchmark against Kit
 
@@ -1532,13 +1532,13 @@ It has not been run on Hermes on a device. The test file was bundled and compile
 
 | Work | Node 26.15.0, development | Node 26.15.0, production | Node 22.16.0, development | Node 22.16.0, production |
 | --- | ---: | ---: | ---: | ---: |
-| A failed transaction: an instruction's custom error | 4.49 / 5.57 | 4.11 / 3.91 | 17.9 / 16.3 | 16.8 / 20.5 |
-| A failed transaction: insufficient funds for rent | 4.05 / 6.37 | 5.01 / 4.58 | 13.6 / 14.9 | 14.6 / 15.7 |
-| A JSON-RPC error: the node is behind | 3.90 / 4.38 | 3.34 / 2.82 | 12.6 / 17.0 | 10.8 / 13.7 |
-| A JSON-RPC error: a failed preflight with 20 log lines | 12.1 / 12.2 | 8.37 / 12.6 | 31.8 / 34.8 | 29.5 / 42.4 |
-| Recognise an error among eight codes | 0.127 / 0.094 | 0.111 / 0.093 | 0.124 / 0.128 | 0.105 / 0.105 |
+| A failed transaction: an instruction's custom error | 2.73 / 3.88 | 2.66 / 4.92 | 14.4 / 16.0 | 13.8 / 19.6 |
+| A failed transaction: insufficient funds for rent | 2.93 / 4.47 | 2.44 / 4.33 | 18.7 / 17.0 | 14.2 / 17.4 |
+| A JSON-RPC error: the node is behind | 2.55 / 3.89 | 2.51 / 3.36 | 15.3 / 14.7 | 12.5 / 12.5 |
+| A JSON-RPC error: a failed preflight with 20 log lines | 6.26 / 9.75 | 7.04 / 14.8 | 35.2 / 39.8 | 27.0 / 36.3 |
+| Recognise an error among eight codes | 0.147 / 0.118 | 0.204 / 0.187 | 0.098 / 0.118 | 0.148 / 0.134 |
 
-Most of the cost of making an error on either side is the stack trace the engine captures, so these are near parity by nature: Artemis is ahead in most cells and Kit in some, among them recognising an error on Node 26 and three of the conversions against its production build there. An error is not a hot path, and none of these is a reason to choose a library. The difference that matters is in size and in what is installed: the source of /errors is 31 KB (9.5 KB gzipped) against 133 KB (25 KB gzipped) for the Node build of `@solana/errors` 8.6.0, neither minified, and it brings no `chalk` and no `commander`. One run per Node version; not a device or a browser. [Raw samples](bench-kit-results.json).
+On Node most of the cost of making an error, on either side, is the engine: making the `Error`, and capturing its stack trace a second time to leave the library's own frames out. The samples of one row spread by a third or more around these medians. On Node 26.15.0 Artemis is ahead in every conversion against both builds of Kit. On Node 22.16.0 the conversions are not told apart by this run: Kit's median is the lower in two cells and equal in one. Recognising an error by its code is level, with Kit's median the lower in three cells of four. An error is not a hot path, and none of these is a reason to choose a library. The difference that matters on a desktop is in size and in what is installed: the source of /errors is 34 KB (10 KB gzipped) against 133 KB (25 KB gzipped) for the Node build of `@solana/errors` 8.6.0, neither minified, and it brings no `chalk` and no `commander`. One run per Node version. These figures are from after the messages were rewritten for Hermes, where the difference is larger: [Errors and clients on Hermes](#errors-and-clients-on-hermes). [Raw samples](bench-kit-results.json).
 
 ## Clients grown from plugins
 
@@ -1584,14 +1584,15 @@ The rule is tested against each answer and not assumed. Two answers that do not 
 | A plugin fails after two others opened something | No client is returned, so nothing can be disposed and both stay open | The same with a chain of `use`. With `buildArtemisClient` both are closed, newest first, for plugins of either library |
 | `fetchAccounts` with 250 addresses | One `getMultipleAccounts` request, which the node refuses | Three requests, read at one slot or later, one list back |
 | `getMinimumBalance` for twelve sizes | 12 requests | 2 |
+| A cleanup on an engine with no `Symbol.dispose`, as Hermes 250829098.0.17 | The method is filed under the text key `undefined` and listed among the client's keys, until the application installs the symbol | Filed under `Symbol.for('Symbol.dispose')`; `disposeArtemisClient` runs it with or without the symbol |
 
 A client that mixes cleanups registered through both libraries disposes them newest first and each once, whichever library's client holds them.
 
 ### Evidence
 
-`client.contract.cjs` needs nothing from Node: growth by plugins, what extending keeps and replaces, clients that are awaited, the order of cleanups for chains, siblings and copies, cleanups that throw, disposal written by someone else, the list form with plugins that fail, at once and after a wait, and the pricing with counted requests through odd answers, expiry to the millisecond and requests in flight across it. The pinned script runs the same three plugins through all four pairings of client and helper, asserts each difference in the table, and compares `fetchAccounts` field for field. `consumer.ts` assigns the interfaces to Kit's types. A seeded-fault check outside the repository changed the source in 239 places; the tests failed for 200 and did not finish for one. The 38 that passed were read: the wording of errors; argument checks whose changed form still throws a `TypeError`; the fallback for a host with no `SuppressedError`, which gives the same error either way; starting values that are overwritten before they are read; a fast path whose slow path gives the same object; and guards the code behind them makes again. The first pass of that check is why a node whose first two answers disagree is now distrusted for five minutes and not for as long as the client lives.
+`client.contract.cjs` needs nothing from Node: growth by plugins, what extending keeps and replaces, clients that are awaited, the order of cleanups for chains, siblings and copies, cleanups that throw, disposal written by someone else, the list form with plugins that fail, at once and after a wait, and the pricing with counted requests through odd answers, expiry to the millisecond and requests in flight across it. The pinned script runs the same three plugins through all four pairings of client and helper, asserts each difference in the table, and compares `fetchAccounts` field for field. `consumer.ts` assigns the interfaces to Kit's types. A seeded-fault check outside the repository changed the source in 261 places; the tests failed for 213 and did not finish for one. The 47 that passed were read: the wording of errors; argument checks whose changed form still throws a `TypeError`; the fallback for a host with no `SuppressedError`, which gives the same error either way; starting values that are overwritten before they are read; fast paths whose slow path gives the same object, among them the record of which clients can be copied by a spread, where each change that passed made a copy slower and none made one differ; and guards the code behind them makes again. The first pass of that check is why a node whose first two answers disagree is now distrusted for five minutes and not for as long as the client lives.
 
-Making a client from five plugins, each with a cleanup, and disposing it took 6.86 µs against 15.1 µs for Kit on Node 26.15.0 and 12.6 µs against 27.9 µs on Node 22.16.0 in the same benchmark; a client is made once, so that is not a figure to choose a library by. Not run on Hermes on a device; the bundle check above applies to this test file as well.
+Making a client from five plugins, each with a cleanup, and disposing it took 6.67 µs against 15.6 µs for Kit on Node 26.15.0 and 11.5 µs against 33.8 µs on Node 22.16.0 in the same benchmark, and pricing twelve sizes from a new client, with a node that answers on the next turn of the event loop, 3.41 µs against 9.13 µs and 4.60 µs against 14.1 µs. A client is made once, so the first is not a figure to choose a library by. On Hermes on the Seeker its 11 tests pass (December 16, 2026); the figures there are under [Errors and clients on Hermes](#errors-and-clients-on-hermes).
 
 ## Measured on a phone: Hermes on a Solana Seeker
 
@@ -1601,7 +1602,7 @@ Each file is prepared the way a React Native release build prepares it: one bund
 
 ### Tests
 
-29 test files run on the phone and all 221 tests in them pass (December 16, 2026), including the Kit transaction fixtures, the planner, the confirmation tracker, the subscription session, the program clients and `keys-engine`, whose digest over keys, signatures, curve answers, derived addresses and signed transfers equals the one computed on Node. The cancellation tests run there against the real `abort-controller` package, which is React Native's `AbortController`. Test files that need Node itself (its crypto as the reference, its `vm`, the packaging checks) stay on the desk.
+32 test files run on the phone and all 266 tests in them pass (December 16, 2026), including the Kit transaction fixtures, the planner, the confirmation tracker, the subscription session, the program clients and `keys-engine`, whose digest over keys, signatures, curve answers, derived addresses and signed transfers equals the one computed on Node. The cancellation tests run there against the real `abort-controller` package, which is React Native's `AbortController`. Test files that need Node itself (its crypto as the reference, its `vm`, the packaging checks) stay on the desk.
 
 The phone found three faults that no desktop run had, all fixed before these numbers were taken: `utf8` layout fields threw because Hermes has no `TextDecoder`; cancellation relied on `signal.reason` and `throwIfAborted`, which React Native's signal does not have; and the Fetch RPC host refused every response because React Native's `fetch` has no response stream. They are described under [strict UTF-8](#strict-utf-8) and [Fetch without response streams](#fetch-without-response-streams-react-native).
 
@@ -1797,9 +1798,31 @@ The same benchmark on the Seeker on December 16, 2026, nine warmed samples a row
 
 On this engine most of the time is Keccak, where the two libraries are within a few percent of each other; a key pair and a first verification each expand the matrix through about eighty permutations. A key pair here keeps its matrix, so its signatures do not pay for it again, where the other library signs from the private key's bytes and expands the matrix for every signature; the rest of the difference is the work that is not Keccak. A prepared key removes the matrix from every verification after the first.
 
+### Errors and clients on Hermes
+
+`bench-errors.cjs` on the Seeker on December 16, 2026: nine warmed samples a row with the order of the libraries alternating, both giving the same code, context, client or prices first. Microseconds per call. Kit was run as both of its builds: the development build writes a sentence for each error, and the production build, which a release application runs, writes a number and the context encoded. Artemis is the same code beside both. Raw samples: [development](hermes/results/seeker-bench-errors.json), [production](hermes/results/seeker-bench-errors-production.json)
+
+| Work on the Seeker | Artemis (µs) | Kit 8.6.0, development (µs) | Kit / Artemis | Artemis (µs) | Kit 8.6.0, production (µs) | Kit / Artemis |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A failed transaction: an instruction's custom error | 8.08 | 21.5 | 2.66 | 7.80 | 12.6 | 1.62 |
+| A failed transaction: insufficient funds for rent | 6.68 | 38.4 | 5.74 | 6.49 | 10.6 | 1.64 |
+| A JSON-RPC error: the node is behind | 6.99 | 34.0 | 4.86 | 6.94 | 11.1 | 1.60 |
+| A JSON-RPC error: a failed preflight with 20 log lines | 21.7 | 45.2 | 2.09 | 21.6 | 57.7 | 2.67 |
+| Recognise an error among eight codes | 2.01 | 2.39 | 1.19 | 2.02 | 2.40 | 1.19 |
+| A client from five plugins, each with a cleanup, then disposed | 23.0 | 57.7 | 2.51 | 23.5 | 57.2 | 2.43 |
+| Twelve account sizes priced from a new client | 44.3 | 87.8 | 1.98 | 43.5 | 89.2 | 2.05 |
+
+The twelve sizes are 12 requests from Kit's client and 2 from this one. The node in the benchmark answers on the next turn of the loop, so the row measures the client and no network.
+
+These rows are from a second version of the code. The first, measured the same day against Kit's development build, was ahead by less (16.1 µs against 21.3 µs for the custom error, 49.3 µs against 56.3 µs for the client, 75.8 µs against 84.0 µs for the prices) and behind on the failed preflight, 46.2 µs against 44.5 µs. Timing the pieces on the phone, with a script that was not kept, showed where the time went. A bare subclass of `Error` cost 0.8 µs and a coded error with no context 6.5 µs, and the difference was the message: Hermes runs an iterator for each `for...of` loop and each destructured array, reading one property's descriptor cost 0.3 µs, and working a code's sentence out of its name cost 2.5 µs for every error. Awaiting an async function that returned another's promise cost 3.9 µs, against 1.5 µs for a promise already resolved. Now a code's sentence is worked out once; a context the module built itself is used as it is and read by index; a client that holds ordinary values is copied by a spread, 0.3 µs for five keys against 2.8 µs property by property; and a price that is known comes back as one resolved promise. No answer changed, and the desktop figures above moved with these.
+
+Hermes 250829098.0.17 has no `Symbol.dispose`. Kit's `withCleanup` takes its method's key from that symbol, so on this engine the method is filed under the text key `undefined`. The benchmark records that, as `kitCleanupKeysWithoutIt` in the raw samples, and then installs the symbol for both libraries, as an application that uses Kit's cleanups has to. Artemis files its method under `Symbol.for('Symbol.dispose')` where the engine has no symbol of its own.
+
+The first attempt at this benchmark stopped at that missing symbol, and the device script reported a success: the harness's `process.exit` threw inside a promise and the status was lost. The harness now keeps it.
+
 ### Limits of these numbers
 
-One device. The transaction, Base58, layout and resource benchmarks ran twice. The battery reported 25 to 31 °C throughout, on USB power. The process is a shell process running the Hermes library, not an application: no React Native bridge, no UI thread, and possibly different cores than a foreground app gets. The figures compare two libraries on the same engine, device and process. They do not predict an application's frame times, and they say nothing about signing through a wallet, the network, or iOS. The raw samples are in [hermes/results/](hermes/results/).
+One device. The transaction, Base58, layout and resource benchmarks ran twice. The battery reported 23 to 31 °C throughout, on USB power. The process is a shell process running the Hermes library, not an application: no React Native bridge, no UI thread, and possibly different cores than a foreground app gets. The figures compare two libraries on the same engine, device and process. They do not predict an application's frame times, and they say nothing about signing through a wallet, the network, or iOS. The raw samples are in [hermes/results/](hermes/results/).
 
 ## Upstream-neutral Artemis Core package
 

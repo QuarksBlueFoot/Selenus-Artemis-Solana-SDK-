@@ -75,32 +75,69 @@ function linkOf(client) {
 }
 
 const hasOwn = Object.prototype.hasOwnProperty;
-/** Put every own property of one object on another, getters as getters. Every caller freezes the result. */
-function put(out, from, over) {
+// The objects made and frozen here that hold ordinary values and nothing else. Such an object is copied by a
+// spread, which on Hermes takes about a tenth of the time of reading each property's descriptor.
+const PLAIN = new WeakSet();
+// Whether the copy last made holds ordinary values only, for done() to record. It is set as a copy is returned
+// and read at once, with nothing of a caller's run in between.
+let copiedPlain = false;
+/**
+ * Put every own property of one object on another, getters as getters, and say whether all were ordinary values.
+ * With `replace`, a key the other already has is defined over what is there and not assigned to it.
+ */
+function put(out, from, replace) {
     const keys = Reflect.ownKeys(from);
+    let plain = true;
     for (let i = 0; i < keys.length; i++) {
         const key = keys[i], descriptor = Object.getOwnPropertyDescriptor(from, key);
         // An ordinary value where nothing is yet is assigned, which makes the same property in a fraction of the time.
-        if (descriptor.enumerable === true && descriptor.get === undefined && descriptor.set === undefined && key !== "__proto__" && !(over && hasOwn.call(out, key))) {
+        if (descriptor.enumerable === true && descriptor.get === undefined && descriptor.set === undefined && key !== "__proto__" && !(replace && hasOwn.call(out, key))) {
             out[key] = descriptor.value;
             continue;
         }
+        if (descriptor.enumerable !== true || !("value" in descriptor)) plain = false;
         descriptor.configurable = true;
         Object.defineProperty(out, key, descriptor);
     }
+    return plain;
 }
 function copyOf(value, additions) {
-    const out = {};
-    put(out, value, false);
-    put(out, additions, true);
+    let out, plain = PLAIN.has(value);
+    if (plain) out = { ...value };
+    else {
+        out = {};
+        plain = put(out, value, false);
+    }
+    // Over ordinary values an addition is assigned. Over anything else it is defined, so that a getter is replaced and not called.
+    if (!put(out, additions, !plain)) plain = false;
+    copiedPlain = plain;
     return out;
+}
+/** A copy with one more value under a key of this module's choosing. */
+function copyWith(value, key, item) {
+    if (PLAIN.has(value)) {
+        const out = { ...value };
+        out[key] = item;
+        copiedPlain = true;
+        return out;
+    }
+    const out = {}, plain = put(out, value, false);
+    if (plain) out[key] = item;
+    else Object.defineProperty(out, key, { value: item, writable: true, enumerable: true, configurable: true });
+    copiedPlain = plain;
+    return out;
+}
+/** Freeze a copy, remembering it when it can be copied by a spread the next time. */
+function done(out) {
+    if (copiedPlain) PLAIN.add(out);
+    return Object.freeze(out);
 }
 /**
  * A frozen object with a client's properties and the additions over them.
  * Getters stay getters and symbol keys are kept. It is what a plugin returns.
  */
 function extendArtemisClient(client, additions) {
-    return Object.freeze(copyOf(requireClient(client, "a client"), requireClient(additions, "the additions")));
+    return done(copyOf(requireClient(client, "a client"), requireClient(additions, "the additions")));
 }
 
 function withUse(value) {
@@ -108,7 +145,7 @@ function withUse(value) {
         const result = requirePlugin(plugin)(value);
         return isThenable(result) ? pending(Promise.resolve(result).then(resultOf)) : withUse(resultOf(result));
     };
-    return Object.freeze(copyOf(value, { use }));
+    return done(copyWith(value, "use", use));
 }
 /** A client that is still being made: more plugins can be added, and awaiting it gives the client. */
 function pending(promise) {
@@ -144,11 +181,11 @@ function withArtemisCleanup(client, cleanup) {
     const link = { cleanup, under: linkOf(client), done: false };
     const dispose = () => runFrom(link);
     LINKS.set(dispose, link);
-    const out = copyOf(client, { [DISPOSE]: dispose });
+    const out = copyWith(client, DISPOSE, dispose);
     // Kit keeps its cleanups in a list under this name and adds to the list where it finds one. The list on a
     // client of Kit's is already one link of the chain; left here, a later cleanup of Kit's would run out of turn.
     delete out[KIT_STACK];
-    return Object.freeze(out);
+    return done(out);
 }
 /** Run a client's cleanups. For an engine with no `using` and no Symbol.dispose; a client with none is left alone. */
 function disposeArtemisClient(client) {
@@ -251,18 +288,31 @@ function createArtemisMinimumBalance(rpc, options) {
         flight.then(settle, settle);
         return flight;
     }
-    async function balanceFor(space) {
+    /** The price of a size that needs no request, or undefined. */
+    function known(space) {
         expire();
         if (perByte !== null) return perByte * (HEADER + space);
         if (seen !== null && seen.space === space) return seen.balance;
-        return ask(space);
+        return undefined;
     }
+    const same = balance => balance;
     return {
-        async getMinimumBalance(space, config) {
-            const bytes = wholeNumber(space, "the space");
-            // The price of the header alone is the price of 128 bytes, which is worked out where the price is known.
-            if (config !== undefined && config !== null && config.withoutHeader) return (await balanceFor(0n)) / HEADER * bytes;
-            return balanceFor(bytes);
+        // One promise for a price that is known. Written as an async function that returned another's promise,
+        // the same answer took more than twice as long on Hermes.
+        getMinimumBalance(space, config) {
+            try {
+                const bytes = wholeNumber(space, "the space");
+                // The price of the header alone is the price of 128 bytes, which is worked out where the price is known.
+                if (config !== undefined && config !== null && config.withoutHeader) {
+                    const header = known(0n);
+                    return header !== undefined ? Promise.resolve(header / HEADER * bytes) : ask(0n).then(balance => balance / HEADER * bytes);
+                }
+                const balance = known(bytes);
+                // A request is shared by the calls that wait for it; each gets a promise of its own to it.
+                return balance !== undefined ? Promise.resolve(balance) : ask(bytes).then(same);
+            } catch (error) {
+                return Promise.reject(error);
+            }
         }
     };
 }

@@ -88,6 +88,58 @@ test("extending keeps getters, symbols and hidden properties, and the additions 
     }
 });
 
+test("what a client holds is the same after any number of copies", () => {
+    const tag = Symbol("tag");
+    // Ordinary values: copied, replaced in place and added to, generation after generation.
+    let plain = createArtemisClient({ rpc: "r", payer: "p" });
+    for (let i = 0; i < 4; i++) plain = plain.use(client => extendArtemisClient(client, { ["step" + i]: i, payer: "p" + i, [tag]: i }));
+    assert.deepEqual(Object.keys(plain), ["rpc", "payer", "step0", "step1", "step2", "step3", "use"]);
+    assert.deepEqual([plain.rpc, plain.payer, plain.step0, plain.step3, plain[tag]], ["r", "p3", 0, 3, 3]);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(plain, "payer"), { value: "p3", writable: false, enumerable: true, configurable: false });
+    assert.ok(Object.isFrozen(plain));
+
+    // A getter added to a client of ordinary values stays a getter in every client grown from it, and is not called.
+    let reads = 0;
+    const computing = extendArtemisClient(plain, Object.defineProperty({}, "late", { get() { reads++; return "now"; }, enumerable: true }));
+    const grown = createArtemisClient(computing).use(client => extendArtemisClient(client, { more: 1 })).use(client => withArtemisCleanup(client, () => {}));
+    const again = extendArtemisClient(grown, { last: 2 });
+    assert.equal(reads, 0);
+    for (const client of [computing, grown, again]) assert.equal(typeof Object.getOwnPropertyDescriptor(client, "late").get, "function");
+    assert.deepEqual([again.late, again.more, again.last, again.step2, reads], ["now", 1, 2, 2, 1]);
+    // And a value that is not listed stays unlisted, and stays.
+    const quiet = extendArtemisClient(plain, Object.defineProperty({}, "hidden", { value: "h", enumerable: false }));
+    const later = extendArtemisClient(createArtemisClient(quiet).use(client => extendArtemisClient(client, { more: 1 })), { last: 2 });
+    assert.equal(later.hidden, "h");
+    assert.equal(Object.keys(later).includes("hidden"), false);
+    assert.equal(Object.getOwnPropertyDescriptor(later, "hidden").enumerable, false);
+    // Something that can only be set is carried over the same way.
+    let stored = 0;
+    const settable = extendArtemisClient(extendArtemisClient(plain, Object.defineProperty({}, "sink", { set(value) { stored = value; }, enumerable: true })), { more: 1 });
+    assert.equal(typeof Object.getOwnPropertyDescriptor(settable, "sink").set, "function");
+    settable.sink = 7;
+    assert.deepEqual([stored, settable.sink], [7, undefined]);
+    // A value that replaces the getter ends it, and the clients after that hold the value.
+    const settled = extendArtemisClient(extendArtemisClient(computing, { late: "fixed" }), { more: 1 });
+    assert.deepEqual([settled.late, reads], ["fixed", 1]);
+    assert.equal(Object.getOwnPropertyDescriptor(settled, "late").get, undefined);
+
+    // The client's own two names are listed like any other, on a client of getters as on one of values.
+    const disposable = withArtemisCleanup(createArtemisClient(computing), () => {});
+    assert.deepEqual(Object.getOwnPropertyDescriptor(disposable, "use"), { value: disposable.use, writable: false, enumerable: true, configurable: false });
+    assert.deepEqual(Object.getOwnPropertyDescriptor(disposable, DISPOSE), { value: disposable[DISPOSE], writable: false, enumerable: true, configurable: false });
+    assert.deepEqual(Object.getOwnPropertyDescriptor(withArtemisCleanup(plain, () => {}), DISPOSE).enumerable, true);
+    // A getter under one of those names is replaced by the client's own, and not called.
+    const trapped = Object.defineProperties({}, { use: { get() { reads++; return 1; }, enumerable: true }, [DISPOSE]: { get() { reads++; return undefined; }, enumerable: false } });
+    assert.equal(typeof createArtemisClient(trapped).use, "function");
+    assert.equal(reads, 1);
+
+    // A name that could be taken for the prototype is a property through every copy.
+    const named = createArtemisClient(JSON.parse('{"__proto__": {"polluted": true}, "a": 1}')).use(client => extendArtemisClient(client, { b: 2 })).use(client => extendArtemisClient(client, { c: 3 }));
+    assert.deepEqual(Object.keys(named), ["__proto__", "a", "b", "c", "use"]);
+    assert.deepEqual([Object.getPrototypeOf(named), named.polluted, {}.polluted], [Object.prototype, undefined, undefined]);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(named, "__proto__").value, { polluted: true });
+});
+
 test("a plugin that returns a promise makes a client that is awaited", async () => {
     const steps = [];
     const pending = createArtemisClient({ n: 1 })
@@ -277,7 +329,15 @@ test("the price of an account is learned from two answers and then worked out", 
     for (const space of [0, 1, 200, 3762, 10485760]) assert.equal(await getMinimumBalance(space), 6960n * (128n + BigInt(space)), String(space));
     assert.equal(await getMinimumBalance(1000, { withoutHeader: true }), 6960000n);
     assert.equal(await getMinimumBalance(0, { withoutHeader: true }), 0n);
+    assert.equal(await getMinimumBalance(1000, null), 6960n * 1128n);
+    assert.equal(await getMinimumBalance(1000, { withoutHeader: false }), 6960n * 1128n);
     assert.deepEqual(rpc.asked, [165n, 82n]);
+    // Every call gives a promise, a known price included, and a refusal is a rejection and never a throw.
+    assert.ok(getMinimumBalance(5) instanceof Promise);
+    assert.ok(getMinimumBalance(5, { withoutHeader: true }) instanceof Promise);
+    const refused = getMinimumBalance(5, { get withoutHeader() { throw new RangeError("no"); } });
+    assert.ok(refused instanceof Promise);
+    await assert.rejects(refused, RangeError);
 
     // Without the header and with nothing learned: the price of the header alone is asked for, as Kit does, and counts as an answer.
     const fresh = pricedRpc();

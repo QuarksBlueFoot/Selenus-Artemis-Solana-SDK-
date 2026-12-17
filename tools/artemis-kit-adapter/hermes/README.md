@@ -30,7 +30,7 @@ bash hermes/device.sh clean                   # remove the folder from the devic
 
 `text` compares Base58 with a `BigInt` reference, and that reference takes about ten minutes on a phone. `SUITE_TIMEOUT` and `BENCH_TIMEOUT` set the limits in seconds.
 
-Arguments after the benchmark's name go to the benchmark; none may contain a comma. `bench-plans.cjs` needs `--only`: with all six workloads Kit's side did not finish in 40 minutes on the Seeker.
+Arguments after the benchmark's name go to the benchmark; none may contain a comma. `bench-errors.cjs` takes `--production` to run Kit as its production build, which is the one a release application runs. `bench-plans.cjs` needs `--only`: with all six workloads Kit's side did not finish in 40 minutes on the Seeker.
 
 ## Reading the results
 
@@ -40,4 +40,4 @@ A shell process is not an application. There is no React Native bridge, no UI th
 
 ## Recorded results
 
-`results/` holds the raw output of one run of each benchmark on December 14, 2026: a Solana Mobile Seeker (MediaTek MT6878, Android 16), Hermes 250829098.0.17, battery between 25 and 31 °C on USB power. `resources` uses a fixed in-memory simulation response on both sides to measure local processing. `rpc-api` needs `@solana/rpc-spec-types` beside Kit, which this harness bundles; `keys` has no Kit side, because Kit signs through WebCrypto and Hermes has none. The layout file is from a second run the same day, taken after layouts of one width gained a single-walk encode; the first run had Kit faster at encoding a record of raw keys. The figures are tabulated in the [adapter guide](../README.md#measured-on-a-phone-hermes-on-a-solana-seeker).
+`results/` holds the raw output of one run of each benchmark on December 14, 2026: a Solana Mobile Seeker (MediaTek MT6878, Android 16), Hermes 250829098.0.17, battery between 25 and 31 °C on USB power. `resources` uses a fixed in-memory simulation response on both sides to measure local processing. `rpc-api` needs `@solana/rpc-spec-types` beside Kit, which this harness bundles; `keys` has no Kit side, because Kit signs through WebCrypto and Hermes has none. The layout file is from a second run the same day, taken after layouts of one width gained a single-walk encode; the first run had Kit faster at encoding a record of raw keys. `seeker-bench-errors.json` and `seeker-bench-errors-production.json` are from December 16, 2026, with the battery at 23 to 26 °C: `bench-errors.cjs` beside Kit's development build and beside its production build. They too are a second run, taken after the first showed where an error's time went on this engine. The figures are tabulated in the [adapter guide](../README.md#measured-on-a-phone-hermes-on-a-solana-seeker).

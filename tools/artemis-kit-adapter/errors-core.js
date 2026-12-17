@@ -179,6 +179,9 @@ function artemisSolanaErrorName(code) {
 
 // ---- Messages --------------------------------------------------------------
 
+// The loops below count by index and nothing is taken apart into variables: on
+// Hermes a for-of loop and a destructured array each run an iterator, and
+// reading a property's descriptor costs several plain reads.
 const UPPER = new Set(["RPC", "JSON", "PDA", "HTTP", "UTF8", "ASCII", "ED25519", "BASE58", "API", "ID", "FS"]);
 const MOST_TEXT = 96, MOST_ITEMS = 8, MOST_DETAIL = 480;
 const words = text => text.split("_").map(word => UPPER.has(word) ? word : word.toLowerCase()).join(" ");
@@ -187,13 +190,17 @@ function sentenceOf(name) {
     const text = cut < 0 ? words(name) : words(name.slice(0, cut)) + ": " + words(name.slice(cut + 2));
     return text[0].toUpperCase() + text.slice(1);
 }
-const clip = text => text.length > MOST_TEXT ? text.slice(0, MOST_TEXT) + "..." : text;
-function listOf(items, show) {
-    const shown = [];
-    for (let i = 0; i < items.length && i < MOST_ITEMS; i++) shown.push(show(items[i]));
-    if (items.length > MOST_ITEMS) shown.push("and " + (items.length - MOST_ITEMS) + " more");
-    return shown.join(", ");
+// A code's sentence is worked out the first time an error with that code is made.
+const SENTENCES = new Map();
+function sentenceFor(code) {
+    let text = SENTENCES.get(code);
+    if (text !== undefined) return text;
+    const name = NAMES.get(code);
+    if (name === undefined) return "Solana error";
+    SENTENCES.set(code, text = sentenceOf(name));
+    return text;
 }
+const clip = text => text.length > MOST_TEXT ? text.slice(0, MOST_TEXT) + "..." : text;
 /** A value as a few words. Nothing is called on it but what reads its own data, so a value that would throw cannot. */
 function show(value, nested) {
     switch (typeof value) {
@@ -203,38 +210,51 @@ function show(value, nested) {
         case "function": return "function";
     }
     if (value === null) return "null";
-    if (Array.isArray(value)) return nested ? "[" + value.length + " items]" : "[" + listOf(value, item => show(item, true)) + "]";
+    if (Array.isArray(value)) {
+        if (nested) return "[" + value.length + " items]";
+        const most = value.length < MOST_ITEMS ? value.length : MOST_ITEMS;
+        let text = "[";
+        for (let i = 0; i < most; i++) text += (i === 0 ? "" : ", ") + show(value[i], true);
+        return text + (value.length > MOST_ITEMS ? ", and " + (value.length - MOST_ITEMS) + " more]" : "]");
+    }
     const tag = Object.prototype.toString.call(value).slice(8, -1);
     if (ArrayBuffer.isView(value)) return tag + "(" + (value.length ?? value.byteLength) + ")";
     if (tag === "Error") return clip(String(value.name) + ": " + String(value.message));
     const proto = Object.getPrototypeOf(value);
     if (proto !== null && proto !== Object.prototype) return tag;
     if (nested) return "{...}";
-    return "{" + listOf(dataOf(value), ([key, item]) => key + ": " + show(item, true)) + "}";
-}
-/** The enumerable values an object holds itself. What a getter would compute is left alone. */
-function dataOf(object) {
-    const entries = [];
-    for (const key of Object.keys(object)) {
-        const descriptor = Object.getOwnPropertyDescriptor(object, key);
-        if (descriptor !== undefined && "value" in descriptor) entries.push([key, descriptor.value]);
+    // The enumerable values the object holds itself. What a getter would compute is left alone.
+    const keys = Object.keys(value);
+    let text = "{", shown = 0, more = 0;
+    for (let i = 0; i < keys.length; i++) {
+        const descriptor = Object.getOwnPropertyDescriptor(value, keys[i]);
+        if (descriptor === undefined || !("value" in descriptor)) continue;
+        if (shown === MOST_ITEMS) { more++; continue; }
+        text += (shown === 0 ? "" : ", ") + keys[i] + ": " + show(descriptor.value, true);
+        shown++;
     }
-    return entries;
+    return text + (more !== 0 ? ", and " + more + " more}" : "}");
 }
-function describe(code, context) {
-    const name = NAMES.get(code);
-    let text = name === undefined ? "Solana error" : sentenceOf(name);
-    const details = [];
-    if (context !== undefined && context !== null) {
-        for (const [key, value] of dataOf(context)) {
-            if (key === "__code") continue;
-            if (key === "__serverMessage") { if (typeof value === "string" && value.length !== 0) text += ": " + value; continue; }
-            // A program's own error number is written in hexadecimal in its source and in the node's logs.
-            const hex = code === CUSTOM && key === "code" && typeof value === "number" && value >= 0 ? " (0x" + value.toString(16) + ")" : "";
-            details.push(key + ": " + show(value, false) + hex);
+/** The message for a code and its context. `plain` says the context holds values only, so each can be read as it is. */
+function describe(code, context, plain) {
+    let text = sentenceFor(code), detail = "";
+    const keys = Object.keys(context);
+    for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        if (key === "__code") continue;
+        let value;
+        if (plain) value = context[key];
+        else {
+            const descriptor = Object.getOwnPropertyDescriptor(context, key);
+            if (descriptor === undefined || !("value" in descriptor)) continue;
+            value = descriptor.value;
         }
+        if (key === "__serverMessage") { if (typeof value === "string" && value.length !== 0) text += ": " + value; continue; }
+        if (detail.length !== 0) detail += ", ";
+        detail += key + ": " + show(value, false);
+        // A program's own error number is written in hexadecimal in its source and in the node's logs.
+        if (code === CUSTOM && key === "code" && typeof value === "number" && value >= 0) detail += " (0x" + value.toString(16) + ")";
     }
-    let detail = details.join(", ");
     if (detail.length > MOST_DETAIL) detail = detail.slice(0, MOST_DETAIL) + "...";
     return text + (detail.length !== 0 ? " (" + detail + ")" : "") + " [#" + code + "]";
 }
@@ -245,6 +265,10 @@ function trim(error, from) {
     if (typeof Error.captureStackTrace === "function") Error.captureStackTrace(error, from);
     return error;
 }
+// A context this module built itself is handed to the constructor as it is, in place of being read property by
+// property and built again. READY in the context's place says one is waiting; nothing outside this file has it.
+const READY = {};
+let readyContext = null, readyCause;
 /**
  * An error with a code. Whatever is given beside the code becomes the
  * context, a frozen object that also holds the code as __code; a `cause`
@@ -253,21 +277,38 @@ function trim(error, from) {
 class ArtemisSolanaError extends Error {
     constructor(code, contextAndCause) {
         if (typeof code !== "number" || !Number.isSafeInteger(code)) throw new TypeError("Expected an error code as a whole number");
-        const context = { __code: code };
-        let cause;
-        if (contextAndCause !== undefined && contextAndCause !== null) {
-            if (typeof contextAndCause !== "object") throw new TypeError("Expected the context as an object");
-            for (const key of Object.getOwnPropertyNames(contextAndCause)) {
-                const descriptor = Object.getOwnPropertyDescriptor(contextAndCause, key);
-                if (key === "cause") cause = descriptor.value;
-                else if (key !== "__code") Object.defineProperty(context, key, descriptor);
+        let context, cause, plain = true;
+        if (contextAndCause === READY) {
+            context = readyContext; cause = readyCause;
+            readyContext = null; readyCause = undefined;
+        } else {
+            context = { __code: code };
+            if (contextAndCause !== undefined && contextAndCause !== null) {
+                if (typeof contextAndCause !== "object") throw new TypeError("Expected the context as an object");
+                const names = Object.getOwnPropertyNames(contextAndCause);
+                for (let i = 0; i < names.length; i++) {
+                    const key = names[i], descriptor = Object.getOwnPropertyDescriptor(contextAndCause, key);
+                    if (key === "cause") cause = descriptor.value;
+                    else if (key === "__code") continue;
+                    // An ordinary value is assigned, which makes the same property in a fraction of the time.
+                    else if (descriptor.enumerable === true && descriptor.writable === true && descriptor.configurable === true && key !== "__proto__") context[key] = descriptor.value;
+                    else {
+                        Object.defineProperty(context, key, descriptor);
+                        if (!("value" in descriptor)) plain = false;
+                    }
+                }
             }
         }
-        super(describe(code, context));
+        super(describe(code, context, plain));
         this.cause = cause;
         this.context = Object.freeze(context);
         this.name = "SolanaError";
     }
+}
+/** The error for a context made here: an object whose first key is __code and whose others were assigned. */
+function coded(code, context, cause, from) {
+    readyContext = context; readyCause = cause;
+    return trim(new ArtemisSolanaError(code, READY), from);
 }
 
 /**
@@ -283,38 +324,36 @@ function isArtemisSolanaError(value, code) {
 
 // ---- What a node reports ---------------------------------------------------
 
-let wire = null;
+let instructionCodes = null, transactionCodes = null;
 /** The node's names for the two kinds of failure, each with its code. */
 function wireNames() {
-    if (wire !== null) return wire;
-    wire = new Map();
+    instructionCodes = new Map(); transactionCodes = new Map();
     for (const [code, name] of NAMES) {
-        const kind = code > INSTRUCTION_ERRORS && code < INSTRUCTION_ERRORS + 1000 ? "i" : code > TRANSACTION_ERRORS && code < TRANSACTION_ERRORS + 1000 ? "t" : null;
-        if (kind === null) continue;
-        const pascal = name.slice(name.indexOf("__") + 2).split("_").map(word => word[0] + word.slice(1).toLowerCase()).join("");
-        wire.set(kind + pascal, code);
+        const codes = code > INSTRUCTION_ERRORS && code < INSTRUCTION_ERRORS + 1000 ? instructionCodes : code > TRANSACTION_ERRORS && code < TRANSACTION_ERRORS + 1000 ? transactionCodes : null;
+        if (codes === null) continue;
+        codes.set(name.slice(name.indexOf("__") + 2).split("_").map(word => word[0] + word.slice(1).toLowerCase()).join(""), code);
     }
-    return wire;
 }
-/** A failure as the node writes it: a name, or an object whose one key is the name and whose value is what goes with it. */
-function variantOf(value, what) {
-    if (typeof value === "string") return [value, undefined];
+/** The name in a failure as the node writes it: the name itself, or the one key of an object whose value is what goes with it. */
+function variantName(value, what) {
+    if (typeof value === "string") return value;
     if (value !== null && typeof value === "object" && !Array.isArray(value)) {
         const keys = Object.keys(value);
-        if (keys.length !== 0) return [keys[0], value[keys[0]]];
+        if (keys.length !== 0) return keys[0];
     }
     throw new TypeError("Expected " + what + " as a name or an object with one key");
 }
 const withDetail = (context, key, detail) => { if (detail !== undefined) context[key] = detail; return context; };
 
 function instructionError(index, error, from) {
-    const [name, detail] = variantOf(error, "an instruction error");
+    const name = variantName(error, "an instruction error"), detail = typeof error === "string" ? undefined : error[name];
     const position = Number(index);
-    const code = wireNames().get("i" + name) ?? INSTRUCTION_ERRORS;
-    const context = code === INSTRUCTION_ERRORS ? withDetail({ errorName: name, index: position }, "instructionErrorContext", detail)
-        : code === CUSTOM ? { code: Number(detail), index: position }
-            : { index: position };
-    return trim(new ArtemisSolanaError(code, context), from);
+    if (instructionCodes === null) wireNames();
+    const code = instructionCodes.get(name) ?? INSTRUCTION_ERRORS;
+    const context = code === INSTRUCTION_ERRORS ? withDetail({ __code: code, errorName: name, index: position }, "instructionErrorContext", detail)
+        : code === CUSTOM ? { __code: code, code: Number(detail), index: position }
+            : { __code: code, index: position };
+    return coded(code, context, undefined, from);
 }
 /**
  * The error for an instruction that failed, from its position in the
@@ -326,17 +365,18 @@ function artemisErrorFromInstructionError(index, error) {
     return instructionError(index, error, artemisErrorFromInstructionError);
 }
 function transactionError(error, from) {
-    const [name, detail] = variantOf(error, "a transaction error");
+    const name = variantName(error, "a transaction error"), detail = typeof error === "string" ? undefined : error[name];
     if (name === "InstructionError" && typeof error === "object") {
         if (!Array.isArray(detail) || detail.length !== 2) throw new TypeError("Expected an instruction error as [index, error]");
         return instructionError(detail[0], detail[1], from);
     }
-    const code = wireNames().get("t" + name) ?? TRANSACTION_ERRORS;
-    const context = code === TRANSACTION_ERRORS ? withDetail({ errorName: name }, "transactionErrorContext", detail)
-        : code === DUPLICATE_INSTRUCTION ? { index: Number(detail) }
-            : code === INSUFFICIENT_FUNDS_FOR_RENT || code === TEMPORARILY_RESTRICTED ? { accountIndex: Number(detail?.account_index) }
-                : undefined;
-    return trim(new ArtemisSolanaError(code, context), from);
+    if (transactionCodes === null) wireNames();
+    const code = transactionCodes.get(name) ?? TRANSACTION_ERRORS;
+    const context = code === TRANSACTION_ERRORS ? withDetail({ __code: code, errorName: name }, "transactionErrorContext", detail)
+        : code === DUPLICATE_INSTRUCTION ? { __code: code, index: Number(detail) }
+            : code === INSUFFICIENT_FUNDS_FOR_RENT || code === TEMPORARILY_RESTRICTED ? { __code: code, accountIndex: Number(detail?.account_index) }
+                : { __code: code };
+    return coded(code, context, undefined, from);
 }
 /**
  * The error for a transaction that failed, from the `err` a node reports in
@@ -347,6 +387,20 @@ function artemisErrorFromTransactionError(error) {
     return transactionError(error, artemisErrorFromTransactionError);
 }
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
+/**
+ * A context holding what a node sent beside an error. The code and the cause are this module's to set, and a key
+ * named __proto__ would be taken for the object's prototype, so those three names are left behind, with `skip`.
+ */
+function contextFrom(code, data, skip) {
+    const context = { __code: code };
+    if (!isRecord(data)) return context;
+    const keys = Object.keys(data);
+    for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        if (key !== "__code" && key !== "cause" && key !== "__proto__" && key !== skip) context[key] = data[key];
+    }
+    return context;
+}
 /**
  * The error for the `error` member of a JSON-RPC response. A failed
  * preflight carries the simulation in its context and the transaction's
@@ -362,16 +416,13 @@ function artemisErrorFromJsonRpcError(response) {
     }
     const code = Number(response.code), data = response.data;
     if (code === PREFLIGHT_FAILURE) {
-        const context = {};
-        if (isRecord(data)) for (const key of Object.keys(data)) if (key !== "err" && key !== "cause") context[key] = data[key];
-        if (isRecord(data) && data.err) context.cause = transactionError(data.err, from);
-        return trim(new ArtemisSolanaError(code, context), from);
+        const context = contextFrom(code, data, "err");
+        return coded(code, context, isRecord(data) && data.err ? transactionError(data.err, from) : undefined, from);
     }
-    if (SERVER_WORDED.has(code)) return trim(new ArtemisSolanaError(code, { __serverMessage: response.message }), from);
-    const context = {};
-    if (isRecord(data)) for (const key of Object.keys(data)) if (key !== "cause") context[key] = data[key];
+    if (SERVER_WORDED.has(code)) return coded(code, { __code: code, __serverMessage: response.message }, undefined, from);
+    const context = contextFrom(code, data, undefined);
     if (!NAMES.has(code)) context.__serverMessage = response.message;
-    return trim(new ArtemisSolanaError(code, context), from);
+    return coded(code, context, undefined, from);
 }
 /** The failure inside an error that reports a failed simulation, or the error itself when it reports anything else. */
 function unwrapArtemisSimulationError(error) {
@@ -467,7 +518,7 @@ function decodeArtemisSolanaErrorMessage(text) {
     const context = { __code: code };
     const decoded = match[2] === undefined ? null : decodeArtemisSolanaErrorContext(match[2]);
     if (decoded !== null) for (const key of Object.keys(decoded)) if (key !== "__code") context[key] = decoded[key];
-    return { code, name: NAMES.get(code), context: Object.freeze(context), message: describe(code, context) };
+    return { code, name: NAMES.get(code), context: Object.freeze(context), message: describe(code, context, true) };
 }
 
 module.exports = { ARTEMIS_SOLANA_ERROR_CODES, ArtemisSolanaError, isArtemisSolanaError, artemisSolanaErrorName, artemisErrorFromJsonRpcError, artemisErrorFromTransactionError, artemisErrorFromInstructionError, unwrapArtemisSimulationError, toArtemisSolanaError, encodeArtemisSolanaErrorContext, decodeArtemisSolanaErrorContext, decodeArtemisSolanaErrorMessage };

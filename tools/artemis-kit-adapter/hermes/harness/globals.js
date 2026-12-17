@@ -61,7 +61,8 @@ if (typeof globalThis.process === "undefined") {
     const properties = typeof HermesInternal === "object" && HermesInternal.getRuntimeProperties ? HermesInternal.getRuntimeProperties() : {};
     globalThis.process = { env: {}, argv: ["hermes", "bundle", ...(globalThis.__argv || [])], platform: "android",
         version: "Hermes " + (properties["OSS Release Version"] || "") + " bytecode " + (properties["Bytecode Version"] || ""), versions: {},
-        exit(code) { if (code) throw new Error("exit " + code); } };
+        // The status is kept as well as thrown: a caller that exits from a promise's catch would otherwise end as a success.
+        exit(code) { if (code) { globalThis.__exitCode = code; throw new Error("exit " + code); } } };
 }
 if (typeof globalThis.gc === "undefined" && typeof globalThis.__gc === "function") globalThis.gc = globalThis.__gc;
 // The AbortController React Native installs, by the path React Native imports it from. Tests that ask how
