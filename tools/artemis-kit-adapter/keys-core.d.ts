@@ -69,6 +69,18 @@ export function createArtemisAddressWithSeed(input: { readonly baseAddress: stri
 export function encodeArtemisSignature(signature: Uint8Array): string;
 /** Canonical Base58 text as the 64 signature bytes it stands for. */
 export function decodeArtemisSignature(signature: string): Uint8Array;
+/**
+ * A secret key as the file `solana-keygen` writes and reads: its 64 bytes as a JSON array of numbers. The file
+ * is returned as bytes and never passes through a string, which could not be cleared; fill the result with
+ * zeros once it is written. Takes the 64 bytes, or a key pair made extractable.
+ */
+export function encodeArtemisKeyFile(secret: Uint8Array | Pick<ArtemisKeyPair, "secretKey">): Uint8Array;
+/**
+ * The 64 secret key bytes in a key file, given as the file's bytes or as text. Exactly 64 whole numbers from 0
+ * to 255 in one JSON array are accepted, and the public half has to belong to the secret half. A `SyntaxError`
+ * says where the file went wrong and never what it held.
+ */
+export function decodeArtemisKeyFile(file: Uint8Array | string): Uint8Array;
 
 export interface ArtemisGrindOptions extends ArtemisKeyGenerationOptions {
     readonly matches: RegExp | ((address: string) => boolean);

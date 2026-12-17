@@ -654,3 +654,94 @@ void [subtleServer, subtleRound, subtleInstalled.ready(), subtleInstalled.uninst
 subtleOwn.importKey("raw", "key", "Ed25519", true, ["verify"]);
 // @ts-expect-error a usage is one SubtleCrypto names
 subtleOwn.generateKey("Ed25519", true, ["seal"]);
+
+import {
+    ARTEMIS_SOLANA_ERROR_CODES, ArtemisSolanaError, isArtemisSolanaError, artemisSolanaErrorName, artemisErrorFromJsonRpcError, artemisErrorFromTransactionError,
+    artemisErrorFromInstructionError, unwrapArtemisSimulationError, toArtemisSolanaError, encodeArtemisSolanaErrorContext, decodeArtemisSolanaErrorContext,
+    decodeArtemisSolanaErrorMessage, type ArtemisSolanaErrorCode, type ArtemisSolanaErrorContext, type ArtemisSolanaErrorName, type ArtemisInstructionErrorCode
+} from "@selenus/artemis-core/errors";
+// A code is its literal number, and a check with a code tells the compiler what the context holds.
+const codedBlockhash: 7050008 = ARTEMIS_SOLANA_ERROR_CODES.TRANSACTION_ERROR__BLOCKHASH_NOT_FOUND;
+const codedAny: ArtemisSolanaErrorCode = ARTEMIS_SOLANA_ERROR_CODES.JSON_RPC__PARSE_ERROR;
+const codedMade: ArtemisSolanaError<1> = new ArtemisSolanaError(ARTEMIS_SOLANA_ERROR_CODES.BLOCK_HEIGHT_EXCEEDED, { currentBlockHeight: 2n, lastValidBlockHeight: 1n, cause: new Error("why") });
+const codedHeight: bigint = codedMade.context.currentBlockHeight;
+const codedNamed: "SolanaError" = codedMade.name;
+function codedRead(error: unknown): string {
+    if (isArtemisSolanaError(error, ARTEMIS_SOLANA_ERROR_CODES.INSTRUCTION_ERROR__CUSTOM)) return "program error " + error.context.code.toString(16) + " in instruction " + error.context.index;
+    if (isArtemisSolanaError(error, ARTEMIS_SOLANA_ERROR_CODES.TRANSACTION_ERROR__DUPLICATE_INSTRUCTION)) return "instruction " + error.context.index.toFixed(0);
+    if (isArtemisSolanaError(error, ARTEMIS_SOLANA_ERROR_CODES.INVALID_NONCE)) return error.context.actualNonceValue;
+    if (isArtemisSolanaError(error)) return artemisSolanaErrorName(error.context.__code) ?? String(error.context.__code);
+    return "not coded";
+}
+const codedFromNode: ArtemisSolanaError = artemisErrorFromJsonRpcError({ code: -32002, message: "Transaction simulation failed", data: { err: "BlockhashNotFound", logs: [] } });
+const codedCause: unknown = unwrapArtemisSimulationError(codedFromNode);
+const codedInstruction: ArtemisSolanaError<ArtemisInstructionErrorCode> = artemisErrorFromInstructionError(0, { Custom: 1 });
+const codedContext: ArtemisSolanaErrorContext<4615026> = { __code: 4615026, code: 1, index: 0 };
+const codedText: string = encodeArtemisSolanaErrorContext(artemisErrorFromTransactionError({ DuplicateInstruction: 3 }).context);
+const codedBack: { [key: string]: string } | null = decodeArtemisSolanaErrorContext(codedText);
+const codedMessage = decodeArtemisSolanaErrorMessage("Solana error #7050008");
+const codedMessageName: ArtemisSolanaErrorName | undefined = codedMessage?.name;
+const codedOther: Error | ArtemisSolanaError = toArtemisSolanaError(new Error("x"));
+void [codedBlockhash, codedAny, codedHeight, codedNamed, codedRead, codedCause, codedInstruction, codedContext, codedBack, codedMessageName, codedOther];
+// @ts-expect-error the context of this code has no such member
+codedMade.context.slot;
+// @ts-expect-error a context is frozen
+codedMade.context.currentBlockHeight = 3n;
+// @ts-expect-error the literal is this code's number and no other
+const codedWrong: 7050009 = ARTEMIS_SOLANA_ERROR_CODES.TRANSACTION_ERROR__BLOCKHASH_NOT_FOUND;
+void codedWrong;
+
+import {
+    createArtemisClient, extendArtemisClient, withArtemisCleanup, disposeArtemisClient, buildArtemisClient, createArtemisRpcInterfaces, createArtemisMinimumBalance,
+    type ArtemisClient, type ArtemisClientAccount, type ArtemisClientPlugin
+} from "@selenus/artemis-core/client";
+import { createArtemisRpc as createClientRpc } from "@selenus/artemis-core/rpc-api";
+const clientRpc = createClientRpc("http://127.0.0.1:8899");
+const withRpc: ArtemisClientPlugin<{}, { readonly rpc: typeof clientRpc }> = value => extendArtemisClient(value, { rpc: clientRpc });
+const clientBuilt = createArtemisClient().use(withRpc).use(value => extendArtemisClient(value, createArtemisRpcInterfaces(value.rpc, { maxAgeMs: 60000 })))
+    .use(value => withArtemisCleanup(value, () => {}));
+const clientHeld: ArtemisClient<{ readonly rpc: typeof clientRpc }> = createArtemisClient().use(withRpc);
+// Lamports and addresses are an ordinary bigint and string to code that does not use Kit.
+const clientBalance: Promise<bigint> = clientBuilt.getMinimumBalance(165);
+const clientAccounts: Promise<ArtemisClientAccount[]> = clientBuilt.fetchAccounts(["11111111111111111111111111111111"]);
+async function clientOwner(): Promise<string | undefined> {
+    const [first] = await clientBuilt.fetchAccounts(["11111111111111111111111111111111"]);
+    return first !== undefined && first.exists ? first.programAddress + first.data.length + first.lamports : first?.address;
+}
+const clientDisposable: Disposable = clientBuilt;
+const clientPending: PromiseLike<ArtemisClient<{ readonly late: number }>> = createArtemisClient().use(async value => extendArtemisClient(value, { late: 1 }));
+const clientListed = buildArtemisClient([withRpc, (value: { readonly rpc: typeof clientRpc }) => extendArtemisClient(value, createArtemisMinimumBalance(value.rpc))]);
+const clientListedBalance: Promise<bigint> = clientListed.getMinimumBalance(0, { withoutHeader: true });
+disposeArtemisClient(clientBuilt);
+void [clientHeld, clientBalance, clientAccounts, clientOwner, clientDisposable, clientPending, clientListedBalance];
+// @ts-expect-error the space is a number of bytes
+clientBuilt.getMinimumBalance("165");
+// @ts-expect-error a cleanup is a function
+withArtemisCleanup(clientBuilt, "close");
+
+import { encodeArtemisKeyFile, decodeArtemisKeyFile, createArtemisKeyPair as createFileKeyPair } from "@selenus/artemis-core/keys";
+import { writeArtemisKeyFile, readArtemisKeyFile, type ArtemisKeyFileRead, type ArtemisKeyFileWritten } from "@selenus/artemis-core/key-files";
+import { iterateArtemisSlotTracked, type ArtemisSlotted as SlotTrackedItem } from "@selenus/artemis-core/reactive";
+const fileBytes: Uint8Array = encodeArtemisKeyFile(createFileKeyPair(new Uint8Array(32), { extractable: true }));
+const fileSecret: Uint8Array = decodeArtemisKeyFile(fileBytes);
+async function fileRound(): Promise<string> {
+    const written: ArtemisKeyFileWritten = await writeArtemisKeyFile("id.json", fileSecret, { replaceExisting: false });
+    const read: ArtemisKeyFileRead = await readArtemisKeyFile(written.path);
+    return read.keyPair.address + String(read.ownerOnly) + String(written.ownerOnly);
+}
+async function slotTrackedRound(signal: AbortSignal): Promise<SlotTrackedItem<string>[]> {
+    const seen: SlotTrackedItem<string>[] = [];
+    for await (const item of iterateArtemisSlotTracked({
+        abortSignal: signal,
+        rpcRequest: clientRpc.getBalance("11111111111111111111111111111111"),
+        rpcValueMapper: (lamports: bigint) => lamports.toString(),
+        rpcSubscriptionRequest: { subscribe: async () => (async function* () { yield { context: { slot: 1n }, value: 5 }; })() },
+        rpcSubscriptionValueMapper: (lamports: number) => lamports.toFixed(0)
+    })) seen.push(item);
+    return seen;
+}
+void [fileRound, slotTrackedRound];
+// @ts-expect-error a key file is bytes or text
+decodeArtemisKeyFile(5);
+// @ts-expect-error both mappers give the same kind of value
+iterateArtemisSlotTracked({ abortSignal: new AbortController().signal, rpcRequest: clientRpc.getBalance("x"), rpcValueMapper: (v: bigint) => v, rpcSubscriptionRequest: { subscribe: async () => (async function* () { yield { context: { slot: 1n }, value: 5 }; })() }, rpcSubscriptionValueMapper: (v: number) => String(v) }).next().then((step: IteratorResult<SlotTrackedItem<bigint>>) => step);

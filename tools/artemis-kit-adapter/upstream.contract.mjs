@@ -4176,3 +4176,512 @@ test("with random bytes and no SubtleCrypto, Kit's polyfill cannot sign or deriv
     } finally { Object.defineProperty(globalThis, 'crypto', whole); }
     // The same runtime with this module in the polyfill's place is the second case of the first test above.
 });
+
+import * as kitGaps from '@solana/kit';
+import * as errorsNs from '@selenus/artemis-kit-adapter/errors';
+import * as clientNs from '@selenus/artemis-kit-adapter/client';
+import { iterateArtemisSlotTracked } from '@selenus/artemis-kit-adapter/reactive';
+import { writeArtemisKeyFile, readArtemisKeyFile } from '@selenus/artemis-kit-adapter/key-files';
+import { createArtemisRpc as createCodedRpc } from '@selenus/artemis-kit-adapter/rpc-api';
+import { execFileSync as runDecoder } from 'node:child_process';
+import { createServer as serveErrors } from 'node:http';
+import { fileURLToPath as pathOfUrl } from 'node:url';
+import { mkdtempSync as makeScratch, rmSync as removeScratch, readFileSync as readScratch, statSync as statScratch, readdirSync as listScratch } from 'node:fs';
+import { tmpdir as scratchRoot } from 'node:os';
+import { join as joinPath } from 'node:path';
+
+test("coded errors carry Kit's numbers and contexts, each side reads the other's, and a provider's own code is no longer a TypeError", async () => {
+    const k = kitGaps, e = errorsNs, CODES = e.ARTEMIS_SOLANA_ERROR_CODES;
+    // The whole table, both ways: every code Kit exports is here under the same number, and nothing else is.
+    const theirs = Object.fromEntries(Object.entries(k).filter(([name, value]) => name.startsWith('SOLANA_ERROR__') && typeof value === 'number')
+        .map(([name, value]) => [name.slice('SOLANA_ERROR__'.length), value]));
+    assert.equal(Object.keys(theirs).length, 340);
+    assert.deepEqual({ ...CODES }, theirs);
+
+    const shape = error => error === undefined ? undefined : { name: error.name, context: { ...error.context }, cause: shape(error.cause) };
+    const attempt = make => { try { return shape(make()); } catch (thrown) { return 'throws ' + thrown.name; } };
+    const pascal = name => name.split('_').map(word => word[0] + word.slice(1).toLowerCase()).join('');
+    const under = prefix => Object.keys(CODES).filter(name => name.startsWith(prefix)).map(name => pascal(name.slice(prefix.length)));
+    const text = value => JSON.stringify(value, (_, item) => typeof item === 'bigint' ? item + 'n' : item);
+    /** Compare one conversion. Where Kit throws, this package has to answer; how often that is, is counted. */
+    let same = 0, kitThrew = 0;
+    const compare = (kit, artemis, label) => {
+        const expected = attempt(kit), actual = attempt(artemis);
+        if (typeof expected === 'string') {
+            kitThrew++;
+            assert.equal(typeof actual, 'object', label + ': ' + actual);
+            return null;
+        }
+        assert.deepEqual(actual, expected, label);
+        same++;
+        return actual;
+    };
+
+    // What a node reports for a transaction, by every name either side knows and some neither does.
+    const details = [null, 3, 3n, 'words', { account_index: 2 }, { account_index: 2n }, [1, 2], { a: { b: 1 } }];
+    const variants = name => [name, ...details.map(detail => ({ [name]: detail }))];
+    for (const name of [...under('TRANSACTION_ERROR__'), 'SomethingNew', 'toString', '']) {
+        for (const reported of variants(name)) {
+            compare(() => k.getSolanaErrorFromTransactionError(reported), () => e.artemisErrorFromTransactionError(reported), text(reported));
+        }
+    }
+    const transactionCounts = [same, kitThrew];
+    for (const name of [...under('INSTRUCTION_ERROR__'), 'SomethingNew', 'constructor']) {
+        for (const reported of variants(name)) {
+            for (const index of [0, 5, 7n]) {
+                const label = index + ' ' + text(reported);
+                compare(() => k.getSolanaErrorFromInstructionError(index, reported), () => e.artemisErrorFromInstructionError(index, reported), label);
+                compare(() => k.getSolanaErrorFromTransactionError({ InstructionError: [index, reported] }),
+                    () => e.artemisErrorFromTransactionError({ InstructionError: [index, reported] }), 'in a transaction: ' + label);
+            }
+        }
+    }
+    // Kit reads `account_index` of whatever came with two of the names, and throws for the bare name and for null: four of 360.
+    assert.deepEqual({ transactions: transactionCounts, all: [same, kitThrew] }, { transactions: [356, 4], all: [3434, 4] });
+
+    // JSON-RPC answers: every listed code, with and without data, and a failed preflight in its forms.
+    same = 0; kitThrew = 0;
+    const rpcCodes = Object.keys(CODES).filter(name => name.startsWith('JSON_RPC__')).map(name => CODES[name]);
+    assert.equal(rpcCodes.length, 26);
+    const PREFLIGHT = CODES.JSON_RPC__SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE;
+    const simulation = { accounts: null, err: { InstructionError: [1, { Custom: 6001 }] }, logs: ['Program log: no'], unitsConsumed: 5000n };
+    for (const code of rpcCodes) {
+        const datas = code === PREFLIGHT ? [simulation, { ...simulation, err: 'BlockhashNotFound' }, { ...simulation, err: null }, { logs: [] }, {}]
+            : [undefined, null, { numSlotsBehind: 42 }, { contextSlot: 9n }, [1], 'words', 5, {}];
+        for (const data of datas) {
+            for (const rawCode of [code, BigInt(code)]) {
+                const response = data === undefined ? { code: rawCode, message: 'What the node said' } : { code: rawCode, message: 'What the node said', data };
+                compare(() => k.getSolanaErrorFromJsonRpcError(response), () => e.artemisErrorFromJsonRpcError(response), code + ' ' + text(data));
+            }
+        }
+    }
+    assert.deepEqual([same, kitThrew], [410, 0]);
+    // A code from another part of the table arriving as an RPC error is carried the same way.
+    compare(() => k.getSolanaErrorFromJsonRpcError({ code: 7050008, message: 'm', data: { a: 1 } }), () => e.artemisErrorFromJsonRpcError({ code: 7050008, message: 'm', data: { a: 1 } }), 'another code');
+    // What is not a JSON-RPC error at all.
+    for (const value of [undefined, null, 'oops', 5, [], {}, { code: -32004 }, { message: 'only words' }, { code: '-32004', message: 'm' }, { code: -32004, message: 5 }]) {
+        assert.notEqual(compare(() => k.getSolanaErrorFromJsonRpcError(value), () => e.artemisErrorFromJsonRpcError(value), 'malformed ' + text(value)), null);
+    }
+
+    // Where the two part. A failed preflight that came with no data: Kit throws a TypeError from inside the conversion.
+    assert.equal(attempt(() => k.getSolanaErrorFromJsonRpcError({ code: PREFLIGHT, message: 'm' })), 'throws TypeError');
+    assert.deepEqual(attempt(() => e.artemisErrorFromJsonRpcError({ code: PREFLIGHT, message: 'm' })), { name: 'SolanaError', context: { __code: PREFLIGHT }, cause: undefined });
+    // A code Kit has no entry for, as a provider's rate limit: Kit throws a TypeError while writing the message; here the code and the words are kept.
+    for (const code of [-32099, -32429, 429, 0, -1]) {
+        const response = { code, message: 'rate limited', data: { retryAfterMs: 500 } };
+        assert.equal(attempt(() => k.getSolanaErrorFromJsonRpcError(response)), 'throws TypeError');
+        assert.deepEqual(attempt(() => e.artemisErrorFromJsonRpcError(response)),
+            { name: 'SolanaError', context: { __code: code, retryAfterMs: 500, __serverMessage: 'rate limited' }, cause: undefined });
+    }
+    // The same through each RPC client: a caller of Kit's sees the TypeError in place of the node's answer.
+    const answering = error => ({ jsonrpc: '2.0', error });
+    const kitRpc = k.createSolanaRpcFromTransport(async ({ payload }) => ({ ...answering({ code: -32429, message: 'rate limited' }), id: payload.id }));
+    const kitFailure = await kitRpc.getSlot().send().then(() => null, error => error);
+    assert.ok(kitFailure instanceof TypeError);
+    assert.match(kitFailure.message, /Cannot read properties of undefined/);
+    const ourRpc = createCodedRpc({ request: async body => JSON.stringify({ ...answering({ code: -32429, message: 'rate limited' }), id: JSON.parse(body).id }) });
+    const ourFailure = e.toArtemisSolanaError(await ourRpc.getSlot().send().then(() => null, error => error));
+    assert.deepEqual(shape(ourFailure), { name: 'SolanaError', context: { __code: -32429, __serverMessage: 'rate limited' }, cause: undefined });
+    assert.equal(ourFailure.message, 'Solana error: rate limited [#-32429]');
+    // Over HTTP, each client with its own transport: for the codes Kit lists, the error this one gives once it has its code is
+    // Kit's, down to which numbers in the data are bigints.
+    const answers = [
+        { code: -32005, message: 'Node is behind by 42 slots', data: { numSlotsBehind: 42 } },
+        { code: -32016, message: 'Minimum context slot has not been reached', data: { contextSlot: 123456789 } },
+        { code: -32004, message: 'Block not available for slot 5' },
+        { code: -32002, message: 'Transaction simulation failed', data: { accounts: null, err: { InstructionError: [1, { Custom: 6001 }] }, innerInstructions: null,
+            loadedAccountsDataSize: 99, logs: ['Program log: no'], replacementBlockhash: null, returnData: null, unitsConsumed: 5000 } },
+        { code: -32002, message: 'Transaction simulation failed', data: { err: { InsufficientFundsForRent: { account_index: 2 } }, logs: [], unitsConsumed: 0 } },
+        { code: -32002, message: 'Transaction simulation failed', data: { err: { DuplicateInstruction: 3 }, logs: [], unitsConsumed: 0 } },
+        { code: -32002, message: 'Transaction simulation failed', data: { err: 'BlockhashNotFound', logs: [], unitsConsumed: 0 } }
+    ];
+    let answer = 0;
+    const server = serveErrors(async (request, response) => {
+        const chunks = [];
+        for await (const chunk of request) chunks.push(chunk);
+        response.setHeader('Content-Type', 'application/json');
+        response.end(JSON.stringify({ jsonrpc: '2.0', id: JSON.parse(Buffer.concat(chunks).toString('utf8')).id, error: answers[answer] }));
+    });
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+    try {
+        const endpoint = 'http://127.0.0.1:' + server.address().port;
+        for (answer = 0; answer < answers.length; answer++) {
+            const kitError = await k.createSolanaRpc(endpoint).getSlot().send().then(() => null, error => error);
+            const ourError = e.toArtemisSolanaError(await createCodedRpc(endpoint).getSlot().send().then(() => null, error => error));
+            assert.equal(k.isSolanaError(kitError, answers[answer].code), true);
+            assert.deepEqual(shape(ourError), shape(kitError), text(answers[answer]));
+            assert.deepEqual(shape(e.unwrapArtemisSimulationError(ourError)), shape(k.unwrapSimulationError(kitError)));
+        }
+    } finally {
+        server.closeAllConnections();
+        await new Promise(resolve => server.close(resolve));
+    }
+
+    // Each side reads the other's errors.
+    const ours = e.artemisErrorFromJsonRpcError({ code: PREFLIGHT, message: 'm', data: simulation });
+    const kits = k.getSolanaErrorFromJsonRpcError({ code: PREFLIGHT, message: 'm', data: simulation });
+    assert.equal(k.isSolanaError(ours), true);
+    assert.equal(k.isSolanaError(ours, k.SOLANA_ERROR__JSON_RPC__SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE), true);
+    assert.equal(k.isSolanaError(ours, k.SOLANA_ERROR__BLOCK_HEIGHT_EXCEEDED), false);
+    assert.equal(k.isSolanaError(ours.cause, k.SOLANA_ERROR__INSTRUCTION_ERROR__CUSTOM), true);
+    assert.equal(k.unwrapSimulationError(ours), ours.cause);
+    assert.equal(e.isArtemisSolanaError(kits, PREFLIGHT), true);
+    assert.equal(e.isArtemisSolanaError(kits, CODES.BLOCK_HEIGHT_EXCEEDED), false);
+    assert.equal(e.isArtemisSolanaError(kits.cause, CODES.INSTRUCTION_ERROR__CUSTOM), true);
+    assert.equal(e.unwrapArtemisSimulationError(kits), kits.cause);
+    assert.equal(e.toArtemisSolanaError(kits), kits);
+    // Kit's check for a program's own error reads one made here.
+    assert.equal(k.isProgramError(ours.cause, { instructions: [{}, { programAddress: account }] }, account, 6001), true);
+    assert.equal(k.isProgramError(ours.cause, { instructions: [{}, { programAddress: account }] }, account, 6002), false);
+    // It is not an instance of Kit's class, which is why the check is by shape.
+    assert.equal(ours instanceof k.SolanaError, false);
+    assert.equal(ours instanceof Error, true);
+    // An error that has only the name: Kit's check throws when asked for a code, this one answers.
+    const named = Object.assign(new Error('x'), { name: 'SolanaError' });
+    assert.throws(() => k.isSolanaError(named, 1), TypeError);
+    assert.equal(e.isArtemisSolanaError(named, 1), false);
+
+    // A production build of Kit writes a number and a command. The context in it is written here byte for byte,
+    // and its message is read back here into the code, the name and words.
+    const before = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+        const contexts = [
+            [CODES.TRANSACTION_ERROR__INSUFFICIENT_FUNDS_FOR_RENT, { accountIndex: 2 }],
+            [CODES.ADDRESSES__INVALID_BYTE_LENGTH, { actualLength: 31, list: [1, 'a b', 2n, [3, 4]], big: 7n, obj: { a: 1 }, nul: null, und: undefined, s: 'a&b=c d%', bare: Object.create(null) }],
+            [CODES.JSON_RPC__INVALID_PARAMS, { __serverMessage: 'Invalid param: café 中文 😀 + / = #' }],
+            [CODES.INSTRUCTION_ERROR__CUSTOM, { code: 6001, index: 1 }],
+            [CODES.BLOCK_HEIGHT_EXCEEDED, { currentBlockHeight: 10n, lastValidBlockHeight: 9n }],
+            [CODES.TRANSACTION_ERROR__BLOCKHASH_NOT_FOUND, undefined]
+        ];
+        for (const [code, context] of contexts) {
+            const message = new k.SolanaError(code, context).message;
+            assert.match(message, /^Solana error #-?\d+; Decode this error by running `npx @solana\/errors decode -- /);
+            const encoded = /'([^']*)'`$/.exec(message)?.[1];
+            if (context === undefined) assert.equal(encoded, undefined);
+            else assert.equal(e.encodeArtemisSolanaErrorContext({ __code: code, ...context }), encoded);
+            const read = e.decodeArtemisSolanaErrorMessage('E/ReactNativeJS: ' + message + '\n    at anonymous');
+            assert.equal(read.code, code);
+            assert.equal(read.name, e.artemisSolanaErrorName(code));
+            assert.equal(k['SOLANA_ERROR__' + read.name], code);
+            assert.deepEqual(Object.keys(read.context), ['__code', ...Object.keys(context ?? {})]);
+            assert.equal(read.context.__code, code);
+        }
+        assert.equal(e.decodeArtemisSolanaErrorMessage(new k.SolanaError(CODES.INSTRUCTION_ERROR__CUSTOM, { code: 6001, index: 1 }).message).message,
+            'Instruction error: custom (code: 6001, index: 1) [#4615026]');
+        // Text holding half of a surrogate pair: Kit cannot make the error at all in a production build.
+        assert.throws(() => new k.SolanaError(CODES.CODECS__INVALID_STRING_FOR_BASE, { alphabet: 'abc', base: 3, value: 'bad\ud83d' }), URIError);
+        assert.equal(typeof e.encodeArtemisSolanaErrorContext({ alphabet: 'abc', base: 3, value: 'bad\ud83d' }), 'string');
+    } finally {
+        if (before === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = before;
+    }
+    // Kit's own decoder, the command its production message names, reads a context written here.
+    const cli = pathOfUrl(new URL('./node_modules/@solana/errors/bin/cli.mjs', import.meta.url));
+    const rent = CODES.TRANSACTION_ERROR__INSUFFICIENT_FUNDS_FOR_RENT;
+    const decoded = runDecoder(process.execPath, [cli, 'decode', '--', String(rent), e.encodeArtemisSolanaErrorContext({ __code: rent, accountIndex: 2 })],
+        { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' } });
+    assert.ok(decoded.includes(new k.SolanaError(rent, { accountIndex: 2 }).message), decoded);
+    assert.ok(decoded.includes('"accountIndex": "2"'), decoded);
+});
+
+test("clients take each other's plugins; a sibling's cleanup and a half-built client are where they differ from Kit's", async () => {
+    const k = kitGaps, c = clientNs;
+    const libraries = { kit: { create: k.createClient, extend: k.extendClient, cleanup: k.withCleanup }, artemis: { create: c.createArtemisClient, extend: c.extendArtemisClient, cleanup: c.withArtemisCleanup } };
+    // The same three plugins, written with either library's helpers, through either library's client.
+    const described = [];
+    for (const [host, { create }] of Object.entries(libraries)) {
+        for (const [helper, { extend }] of Object.entries(libraries)) {
+            const tag = Symbol.for('tag');
+            const client = await create({ start: 0 })
+                .use(value => extend(value, { rpc: 'r', [tag]: 't' }))
+                .use(async value => extend(value, { payer: 'p' }))
+                .use(value => extend(value, { get both() { return value.rpc + value.payer; }, rpc: 'r2' }));
+            described.push(JSON.stringify({ keys: Object.keys(client), values: [client.start, client.rpc, client.payer, client.both, client[tag]], frozen: Object.isFrozen(client),
+                getter: typeof Object.getOwnPropertyDescriptor(client, 'both').get, use: Object.getOwnPropertyDescriptor(client, 'use').enumerable }));
+            assert.equal(typeof client.use, 'function', host + '/' + helper);
+        }
+    }
+    assert.equal(new Set(described).size, 1, described.join('\n'));
+    assert.equal(described[0], '{"keys":["start","rpc","payer","both","use"],"values":[0,"r2","p","rp","t"],"frozen":true,"getter":"function","use":true}');
+
+    // Cleanups registered through both libraries in one client run newest first, each once, whichever client holds them.
+    for (const [host, { create }] of Object.entries(libraries)) {
+        const log = [];
+        const client = create()
+            .use(value => k.withCleanup(value, () => log.push('kit 1')))
+            .use(value => c.withArtemisCleanup(value, () => log.push('artemis 2')))
+            .use(value => k.withCleanup(value, () => log.push('kit 3')))
+            .use(value => k.withCleanup(value, () => log.push('kit 4')))
+            .use(value => c.withArtemisCleanup(value, () => log.push('artemis 5')));
+        client[Symbol.dispose]();
+        assert.deepEqual(log, ['artemis 5', 'kit 4', 'kit 3', 'artemis 2', 'kit 1'], host);
+        client[Symbol.dispose]();
+        c.disposeArtemisClient(client);
+        assert.equal(log.length, 5, host);
+    }
+
+    // Two clients grown from one base. Kit keeps one list for all three, so disposing one runs the other's cleanup.
+    const branches = ({ create, cleanup }) => {
+        const log = [];
+        const base = create().use(value => cleanup(value, () => log.push('base')));
+        const left = base.use(value => cleanup(value, () => log.push('left'))), right = base.use(value => cleanup(value, () => log.push('right')));
+        left[Symbol.dispose]();
+        const afterLeft = log.slice();
+        right[Symbol.dispose]();
+        return { afterLeft, afterBoth: log };
+    };
+    assert.deepEqual(branches(libraries.kit), { afterLeft: ['right', 'left', 'base'], afterBoth: ['right', 'left', 'base'] });
+    assert.deepEqual(branches(libraries.artemis), { afterLeft: ['left', 'base'], afterBoth: ['left', 'base', 'right'] });
+
+    // A plugin fails after two others opened something. No client is returned, so with a chain of use nothing is closed;
+    // the list form closes both. Kit's plugins are closed the same way when they are the ones in the list.
+    const failure = new Error('no payer');
+    for (const { create, cleanup } of Object.values(libraries)) {
+        const log = [];
+        assert.throws(() => create().use(value => cleanup(value, () => log.push('a'))).use(value => cleanup(value, () => log.push('b'))).use(() => { throw failure; }), error => error === failure);
+        assert.deepEqual(log, []);
+        const pendingLog = [];
+        const pending = create().use(value => cleanup(value, () => pendingLog.push('a'))).use(async value => cleanup(value, () => pendingLog.push('b'))).use(() => { throw failure; });
+        assert.equal(await Promise.resolve(pending).then(() => null, error => error), failure);
+        assert.deepEqual(pendingLog, []);
+        const listed = [];
+        assert.throws(() => c.buildArtemisClient([value => cleanup(value, () => listed.push('a')), value => cleanup(value, () => listed.push('b')), () => { throw failure; }]), error => error === failure);
+        assert.deepEqual(listed, ['b', 'a']);
+        const awaited = [];
+        assert.equal(await c.buildArtemisClient([value => cleanup(value, () => awaited.push('a')), async value => cleanup(value, () => awaited.push('b')), async () => { throw failure; }]).then(() => null, error => error), failure);
+        assert.deepEqual(awaited, ['b', 'a']);
+    }
+
+    // The two things a program client asks for, over one RPC of Kit's whose node prices by the rule and answers at most 100 accounts.
+    const requests = [];
+    const held = { data: ['AQID', 'base64'], executable: false, lamports: 5, owner: '11111111111111111111111111111111', rentEpoch: 0, space: 3 };
+    const absent = '1111111111111111111111111111111A';
+    const rpc = k.createSolanaRpcFromTransport(async ({ payload }) => {
+        const { method, params, id } = payload;
+        requests.push(method);
+        if (method === 'getMinimumBalanceForRentExemption') return { jsonrpc: '2.0', id, result: 6960 * (128 + Number(params[0])) };
+        if (method === 'getAccountInfo') return { jsonrpc: '2.0', id, result: { context: { slot: 9 }, value: params[0] === absent ? null : held } };
+        if (method === 'getMultipleAccounts') {
+            if (params[0].length > 100) return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Too many inputs provided; max 100' } };
+            return { jsonrpc: '2.0', id, result: { context: { slot: 9 }, value: params[0].map(each => each === absent ? null : held) } };
+        }
+        throw new Error('Unexpected ' + method);
+    });
+    const count = async work => { const from = requests.length; const result = await work(); return [result, requests.length - from]; };
+    const kitClient = k.createClientWithInterfacesFromRpc(rpc), ourClient = c.createArtemisRpcInterfaces(rpc);
+    const sizes = [165, 82, 0, 200, 165, 3762, 1, 82, 10485760, 44, 165, 2000];
+    const [kitBalances, kitAsked] = await count(async () => { const out = []; for (const size of sizes) out.push(await kitClient.getMinimumBalance(size)); return out; });
+    const [ourBalances, ourAsked] = await count(async () => { const out = []; for (const size of sizes) out.push(await ourClient.getMinimumBalance(size)); return out; });
+    assert.deepEqual(ourBalances, kitBalances);
+    // Kit asks the node every time; here two answers fix the price and the rest are worked out.
+    assert.deepEqual([kitAsked, ourAsked], [12, 2]);
+    const [kitBytes, kitBytesAsked] = await count(() => Promise.all([0, 1, 165, 5000].map(size => kitClient.getMinimumBalance(size, { withoutHeader: true }))));
+    const [ourBytes, ourBytesAsked] = await count(() => Promise.all([0, 1, 165, 5000].map(size => ourClient.getMinimumBalance(size, { withoutHeader: true }))));
+    assert.deepEqual(ourBytes, kitBytes);
+    assert.deepEqual([kitBytesAsked, ourBytesAsked], [4, 0]);
+    // With remembering off the requests are Kit's, one for one.
+    const plain = c.createArtemisMinimumBalance(rpc, { maxAgeMs: 0 });
+    assert.equal((await count(async () => { for (const size of sizes) await plain.getMinimumBalance(size); }))[1], 12);
+
+    const some = ['11111111111111111111111111111112', absent, '11111111111111111111111111111113'].map(k.address);
+    for (const addresses of [[], [some[0]], [some[1]], some]) {
+        assert.deepEqual(await ourClient.fetchAccounts(addresses), await kitClient.fetchAccounts(addresses));
+    }
+    // More than a node answers at once: Kit asks for all of them in one request and is refused.
+    const many = Array.from({ length: 250 }, (_, i) => some[i % 3]);
+    const refusedMany = await kitClient.fetchAccounts(many).then(() => null, error => error);
+    assert.equal(k.isSolanaError(refusedMany, k.SOLANA_ERROR__JSON_RPC__INVALID_PARAMS), true);
+    const [fetched, fetchRequests] = await count(() => ourClient.fetchAccounts(many));
+    assert.equal(fetchRequests, 3);
+    assert.deepEqual(fetched.map(each => each.exists), many.map(each => each !== absent));
+    assert.deepEqual(fetched[0], (await kitClient.fetchAccounts([some[0]]))[0]);
+    // As plugins of Kit's client, with Kit's own helper.
+    const full = k.createClient({ rpc }).use(value => k.extendClient(value, c.createArtemisRpcInterfaces(value.rpc)));
+    assert.equal(await full.getMinimumBalance(165), 2039280n);
+    assert.equal((await full.fetchAccounts([some[0]]))[0].exists, true);
+});
+
+test('devnet prices accounts by the rule the client learns', { skip: !live }, async () => {
+    const endpoint = process.env.ARTEMIS_DEVNET_RPC || 'https://api.devnet.solana.com';
+    const rpc = kitGaps.createSolanaRpc(endpoint);
+    let asked = 0;
+    const counted = { getMinimumBalanceForRentExemption: space => ({ send: () => { asked++; return rpc.getMinimumBalanceForRentExemption(space).send(); } }) };
+    const learned = clientNs.createArtemisMinimumBalance(counted);
+    const sizes = [165, 82, 0, 200, 3762, 1, 44, 10485760];
+    const worked = [];
+    for (const size of sizes) worked.push(await learned.getMinimumBalance(size));
+    assert.equal(asked, 2);
+    // Each size is then asked of the node itself, one at a time, and has to be what was worked out.
+    for (let i = 0; i < sizes.length; i++) {
+        assert.equal(worked[i], await rpc.getMinimumBalanceForRentExemption(BigInt(sizes[i])).send(), String(sizes[i]));
+    }
+    assert.equal(await learned.getMinimumBalance(1000, { withoutHeader: true }), worked[2] / 128n * 1000n);
+});
+
+test("key files are the ones Kit writes, and each side loads the other's", async t => {
+    const k = kitGaps;
+    const directory = makeScratch(joinPath(scratchRoot(), 'artemis-kit-key-files-'));
+    t.after(() => removeScratch(directory, { recursive: true, force: true }));
+    const seed = Uint8Array.from({ length: 32 }, (_, i) => (i * 13 + 5) & 255);
+    const signer = await k.createKeyPairSignerFromPrivateKeyBytes(seed, true);
+    const bytes = Uint8Array.of(...seed, ...k.getAddressEncoder().encode(signer.address));
+    // The same key written by each is the same file, byte for byte.
+    const kitFile = joinPath(directory, 'kit', 'id.json'), ourFile = joinPath(directory, 'artemis', 'id.json');
+    await k.writeKeyPair(signer.keyPair, kitFile);
+    const written = await writeArtemisKeyFile(ourFile, bytes);
+    assert.equal(written.address, signer.address);
+    assert.deepEqual(readScratch(ourFile), readScratch(kitFile));
+    // Kit's CryptoKey pair and Kit's signer are written as they are.
+    for (const [name, key] of [['pair.json', signer.keyPair], ['signer.json', signer]]) {
+        assert.equal((await writeArtemisKeyFile(joinPath(directory, name), key)).address, signer.address);
+        assert.deepEqual(readScratch(joinPath(directory, name)), readScratch(kitFile));
+    }
+    // Each reads the other's: Kit has no reader, so its own recipe is the JSON parsed and handed to createKeyPairFromBytes.
+    const read = await readArtemisKeyFile(kitFile, { extractable: true });
+    assert.equal(read.address, signer.address);
+    assert.deepEqual(read.keyPair.secretKey(), bytes);
+    const loaded = await k.createKeyPairFromBytes(Uint8Array.from(JSON.parse(readScratch(ourFile, 'utf8'))));
+    assert.equal(await k.getAddressFromPublicKey(loaded.publicKey), signer.address);
+    const message = Uint8Array.of(1, 2, 3);
+    assert.deepEqual(read.keyPair.sign(message), new Uint8Array(await k.signBytes(loaded.privateKey, message)));
+    // Neither replaces a file that is there, and each replaces it when told to.
+    const other = await k.createKeyPairSignerFromPrivateKeyBytes(seed.map(byte => byte ^ 1), true);
+    assert.equal((await k.writeKeyPair(other.keyPair, ourFile).then(() => null, error => error)).code, 'EEXIST');
+    assert.equal((await writeArtemisKeyFile(kitFile, other).then(() => null, error => error)).code, 'EEXIST');
+    assert.equal((await readArtemisKeyFile(kitFile)).address, signer.address);
+    await writeArtemisKeyFile(kitFile, other, { replaceExisting: true });
+    await k.writeKeyPair(signer.keyPair, ourFile, { unsafelyOverwriteExistingKeyPair: true });
+    assert.equal((await readArtemisKeyFile(kitFile)).address, other.address);
+    assert.equal((await readArtemisKeyFile(ourFile)).address, signer.address);
+    assert.deepEqual(listScratch(joinPath(directory, 'kit')), ['id.json']);
+    // Where a file system has modes: both write the file for its owner alone; the directory Kit makes is open to others to list.
+    if (process.platform !== 'win32') {
+        await k.writeKeyPair(signer.keyPair, joinPath(directory, 'made-by-kit', 'id.json'));
+        await writeArtemisKeyFile(joinPath(directory, 'made-here', 'id.json'), bytes);
+        const mode = file => statScratch(joinPath(directory, file)).mode & 0o777;
+        assert.deepEqual([mode('made-by-kit/id.json'), mode('made-here/id.json')], [0o600, 0o600]);
+        assert.equal(mode('made-here'), 0o700);
+        assert.equal(mode('made-by-kit'), 0o777 & ~process.umask());
+    }
+});
+
+test("a request and a subscription as one iterable: Kit's order, and the values before a failure are kept", async () => {
+    const k = kitGaps, tick = () => new Promise(resolve => setTimeout(resolve, 0));
+    const makers = {
+        kit: input => k.createAsyncGeneratorWithInitialValueAndSlotTracking(input),
+        artemis: input => iterateArtemisSlotTracked(input)
+    };
+    /** A request and a subscription fed by hand; the subscription ends when its signal aborts, as Kit's do. */
+    function sources() {
+        const waiting = [], items = [];
+        let ended = false, failure = null, answer, refuse;
+        const request = new Promise((resolve, reject) => { answer = resolve; refuse = reject; });
+        request.catch(() => {});
+        const finish = () => { ended = true; while (waiting.length) waiting.shift().resolve({ done: true, value: undefined }); };
+        const iterator = {
+            next() {
+                if (items.length) return Promise.resolve({ done: false, value: items.shift() });
+                if (failure) return Promise.reject(failure.error);
+                if (ended) return Promise.resolve({ done: true, value: undefined });
+                return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
+            },
+            return() { finish(); return Promise.resolve({ done: true, value: undefined }); },
+            [Symbol.asyncIterator]() { return this; }
+        };
+        return {
+            answer: (slot, value) => answer({ context: { slot }, value }), refuse,
+            notify(slot, value) { const item = { context: { slot }, value }; if (waiting.length) waiting.shift().resolve({ done: false, value: item }); else items.push(item); },
+            end: finish,
+            fail(error) { failure = { error }; while (waiting.length) waiting.shift().reject(error); },
+            input: abortSignal => ({
+                abortSignal,
+                rpcRequest: { send: ({ abortSignal: signal }) => { signal.addEventListener('abort', () => refuse(signal.reason)); return request; } },
+                rpcValueMapper: value => 'read:' + value,
+                rpcSubscriptionRequest: { subscribe: async ({ abortSignal: signal }) => { signal.addEventListener('abort', finish); return iterator; } },
+                rpcSubscriptionValueMapper: value => 'told:' + value
+            })
+        };
+    }
+    const show = step => step.then(({ done, value }) => done ? 'done' : value.context.slot + ' ' + value.value, error => 'error ' + error.message);
+    const runs = {};
+    for (const [name, make] of Object.entries(makers)) {
+        const log = runs[name] = {};
+        // Order: a late request with an older slot is dropped, an equal slot is taken, and both sources done is the end.
+        {
+            const source = sources(), values = make(source.input(new AbortController().signal));
+            const first = show(values.next());
+            await tick();
+            source.notify(7n, 'a');
+            const out = [await first];
+            source.answer(5n, 'old');
+            source.notify(7n, 'b'); source.notify(6n, 'stale'); source.notify(9n, 'c');
+            await tick();
+            out.push(await show(values.next()), await show(values.next()));
+            const last = show(values.next());
+            source.end();
+            out.push(await last, await show(values.next()));
+            log.order = out;
+        }
+        // The request first.
+        {
+            const source = sources(), values = make(source.input(new AbortController().signal));
+            const first = show(values.next());
+            await tick();
+            source.answer(5n, 'now');
+            const out = [await first];
+            source.notify(4n, 'before'); source.notify(5n, 'same');
+            await tick();
+            out.push(await show(values.next()));
+            const last = show(values.next());
+            source.end();
+            out.push(await last);
+            log.requestFirst = out;
+        }
+        // Aborting with a value unread, and before the first read.
+        {
+            const source = sources(), controller = new AbortController(), values = make(source.input(controller.signal));
+            const first = show(values.next());
+            await tick();
+            source.notify(1n, 'a'); source.notify(2n, 'b');
+            const out = [await first];
+            await tick();
+            controller.abort(new Error('left'));
+            out.push(await show(values.next()), await show(values.next()), await show(values.next()));
+            log.abort = out;
+            const gone = new AbortController();
+            gone.abort();
+            log.aborted = [await show(make(sources().input(gone.signal)).next())];
+        }
+        // The request fails while a read waits.
+        {
+            const source = sources(), values = make(source.input(new AbortController().signal));
+            const first = show(values.next());
+            await tick();
+            source.refuse(new Error('429'));
+            log.requestFails = [await first, await show(values.next())];
+        }
+        // The subscription fails with two values unread.
+        {
+            const source = sources(), values = make(source.input(new AbortController().signal));
+            const first = show(values.next());
+            await tick();
+            source.notify(1n, 'a');
+            const out = [await first];
+            source.notify(2n, 'b'); source.notify(3n, 'c');
+            await tick();
+            source.fail(new Error('socket closed'));
+            await tick();
+            out.push(await show(values.next()), await show(values.next()), await show(values.next()), await show(values.next()));
+            log.failure = out;
+        }
+    }
+    for (const part of ['order', 'requestFirst', 'abort', 'aborted', 'requestFails']) assert.deepEqual(runs.artemis[part], runs.kit[part], part);
+    assert.deepEqual(runs.kit.order, ['7 told:a', '7 told:b', '9 told:c', 'done', 'done']);
+    assert.deepEqual(runs.kit.requestFirst, ['5 read:now', '5 told:same', 'done']);
+    assert.deepEqual(runs.kit.abort, ['1 told:a', '2 told:b', 'done', 'done']);
+    assert.deepEqual(runs.kit.aborted, ['done']);
+    assert.deepEqual(runs.kit.requestFails, ['error 429', 'done']);
+    // Kit throws the failure at once and the two values that arrived before it are never read; here they are read first.
+    assert.deepEqual(runs.kit.failure, ['1 told:a', 'error socket closed', 'done', 'done', 'done']);
+    assert.deepEqual(runs.artemis.failure, ['1 told:a', '2 told:b', '3 told:c', 'error socket closed', 'done']);
+});

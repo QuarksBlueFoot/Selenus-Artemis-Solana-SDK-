@@ -709,3 +709,106 @@ void [webServers, webWithKit, webInstalled.uninstall];
 webInstall({ ed25519: "host" });
 // @ts-expect-error a JSON Web Key is exported as an object, not as bytes
 webCrypto.exportKey("jwk", {} as WebKey).then((bytes: ArrayBuffer) => bytes);
+
+// Coded errors beside Kit's. The two tables are the same names with the same numbers, checked here for all of them at once:
+// each is assignable to the other only if no name is missing on either side and every number is the same literal.
+import * as gapKit from "@solana/kit";
+import {
+    ARTEMIS_SOLANA_ERROR_CODES as gapCodes, ArtemisSolanaError as GapError, isArtemisSolanaError as gapIsError, artemisSolanaErrorName as gapNameOf,
+    artemisErrorFromJsonRpcError as gapFromRpc, artemisErrorFromTransactionError as gapFromTransaction, artemisErrorFromInstructionError as gapFromInstruction,
+    unwrapArtemisSimulationError as gapUnwrap, toArtemisSolanaError as gapToCoded, decodeArtemisSolanaErrorMessage as gapDecode,
+    encodeArtemisSolanaErrorContext as gapEncode, type ArtemisSolanaErrorName as GapName, type ArtemisSolanaErrorCode as GapCode
+} from "@selenus/artemis-kit-adapter/errors";
+type GapKitCodes = { [K in keyof typeof gapKit as K extends `SOLANA_ERROR__${infer TRest}` ? TRest : never]: (typeof gapKit)[K] };
+const gapEveryKitCode: GapKitCodes = gapCodes;
+const gapEveryCodeHere: typeof gapCodes = null! as GapKitCodes;
+const gapKitCode: gapKit.SolanaErrorCode = null! as GapCode;
+const gapCoded: GapError = gapFromRpc({ code: -32005, message: "Node is behind by 42 slots", data: { numSlotsBehind: 42 } });
+// Kit's check reads an error made here, by a code from either table, and this one reads Kit's.
+const gapKitReads: boolean = gapKit.isSolanaError(gapCoded, gapCodes.JSON_RPC__SERVER_ERROR_NODE_UNHEALTHY) && gapKit.isSolanaError(gapCoded, gapKit.SOLANA_ERROR__BLOCK_HEIGHT_EXCEEDED);
+const gapKitMade = new gapKit.SolanaError(gapKit.SOLANA_ERROR__BLOCK_HEIGHT_EXCEEDED, { currentBlockHeight: 2n, lastValidBlockHeight: 1n });
+const gapReadsKit: boolean = gapIsError(gapKitMade, gapKit.SOLANA_ERROR__BLOCK_HEIGHT_EXCEEDED);
+function gapContexts(error: unknown): bigint | number | string | undefined {
+    if (gapIsError(error, gapCodes.BLOCK_HEIGHT_EXCEEDED)) return error.context.lastValidBlockHeight - error.context.currentBlockHeight;
+    if (gapIsError(error, gapCodes.INSTRUCTION_ERROR__CUSTOM)) return error.context.code + error.context.index;
+    if (gapIsError(error, gapCodes.INSTRUCTION_ERROR__INVALID_ACCOUNT_DATA)) return error.context.index;
+    if (gapIsError(error, gapCodes.JSON_RPC__SERVER_ERROR_BLOCK_NOT_AVAILABLE)) return error.context.__serverMessage;
+    if (gapIsError(error, gapCodes.TRANSACTION_ERROR__INSUFFICIENT_FUNDS_FOR_RENT)) return error.context.accountIndex;
+    if (gapIsError(error)) return error.context.__code;
+    return undefined;
+}
+const gapFailed: GapError = gapFromTransaction({ InstructionError: [1, { Custom: 6001 }] });
+const gapStep = gapFromInstruction(1n, "InvalidAccountData");
+const gapStepIndex: number = gapStep.context.index;
+const gapUnwrapped: unknown = gapKit.unwrapSimulationError(gapUnwrap(gapCoded));
+const gapThrown: unknown = gapToCoded(new Error("x"));
+const gapRead = gapDecode("Solana error #1; Decode this error by running `npx @solana/errors decode -- 1`");
+const gapReadName: GapName | undefined = gapRead?.name ?? gapNameOf(1);
+const gapWritten: string = gapEncode({ accountIndex: 2 });
+void [gapEveryKitCode, gapEveryCodeHere, gapKitCode, gapKitReads, gapReadsKit, gapContexts, gapFailed, gapStepIndex, gapUnwrapped, gapThrown, gapReadName, gapWritten];
+// @ts-expect-error there is no such code
+gapCodes.NOT_A_CODE;
+// @ts-expect-error a code is a number, not its name
+new GapError("BLOCK_HEIGHT_EXCEEDED");
+// @ts-expect-error a custom program error's own code is a number
+gapFromInstruction(0, { Custom: 1 }).context.index.toUpperCase();
+
+// Clients: Kit's helpers inside this client and these inside Kit's, and what the RPC interfaces return is what Kit's interfaces declare.
+import {
+    createArtemisClient as gapClient, extendArtemisClient as gapExtend, withArtemisCleanup as gapCleanup, disposeArtemisClient as gapDispose, buildArtemisClient as gapBuild,
+    createArtemisRpcInterfaces as gapInterfaces, createArtemisMinimumBalance as gapMinimumBalance, createArtemisAccountFetching as gapFetching
+} from "@selenus/artemis-kit-adapter/client";
+const gapRpc = gapKit.createSolanaRpc("http://127.0.0.1:8899");
+const gapAsKit: gapKit.ClientWithGetMinimumBalance & gapKit.ClientWithFetchAccounts = gapInterfaces(gapRpc);
+const gapBalanceOnly: gapKit.ClientWithGetMinimumBalance = gapMinimumBalance(gapRpc, { maxAgeMs: 60000 });
+const gapFetchOnly: gapKit.ClientWithFetchAccounts = gapFetching(gapRpc);
+const gapMixed = gapClient({ cluster: "devnet" as const })
+    .use(value => gapKit.extendClient(value, { rpc: gapRpc }))
+    .use(value => gapExtend(value, gapInterfaces(value.rpc)))
+    .use(value => gapCleanup(value, () => {}));
+const gapMixedCluster: "devnet" = gapMixed.cluster;
+const gapMixedBalance: Promise<gapKit.Lamports> = gapMixed.getMinimumBalance(165, { withoutHeader: true });
+const gapMixedAccounts: Promise<gapKit.MaybeEncodedAccount[]> = gapMixed.fetchAccounts([gapKit.address("11111111111111111111111111111111")]);
+const gapInKit = gapKit.createClient({ rpc: gapRpc }).use(value => gapExtend(value, gapInterfaces(value.rpc))).use(value => gapCleanup(value, () => {}));
+const gapInKitBalance: Promise<gapKit.Lamports> = gapInKit.getMinimumBalance(82);
+const gapLater = gapClient().use(async value => gapExtend(value, { payer: "p" })).use(value => gapExtend(value, { late: 1 }));
+const gapLaterPayer: PromiseLike<string> = gapLater.then(client => client.payer + client.late);
+const gapListed = gapBuild([(value: {}) => gapExtend(value, { rpc: gapRpc }), (value: { rpc: typeof gapRpc }) => gapExtend(value, gapInterfaces(value.rpc))]);
+const gapListedBalance: Promise<bigint> = gapListed.getMinimumBalance(0);
+const gapListedLater: Promise<{ readonly n: number }> = gapBuild([async (value: {}) => gapExtend(value, { n: 1 })]);
+gapDispose(gapMixed);
+void [gapAsKit, gapBalanceOnly, gapFetchOnly, gapMixedCluster, gapMixedBalance, gapMixedAccounts, gapInKitBalance, gapLaterPayer, gapListedBalance, gapListedLater];
+// @ts-expect-error a plugin is a function
+gapClient().use({ rpc: gapRpc });
+// @ts-expect-error what an earlier plugin did not add is not there
+gapClient().use(value => gapExtend(value, { a: 1 })).b;
+
+// Key files and the slot-tracked iterable take Kit's own objects as they are.
+import { writeArtemisKeyFile as gapWriteKey, readArtemisKeyFile as gapReadKey } from "@selenus/artemis-kit-adapter/key-files";
+import { encodeArtemisKeyFile as gapKeyText, decodeArtemisKeyFile as gapKeyBytes } from "@selenus/artemis-kit-adapter/keys";
+import { iterateArtemisSlotTracked as gapSlotTracked } from "@selenus/artemis-kit-adapter/reactive";
+async function gapFiles(signer: gapKit.KeyPairSigner, pair: CryptoKeyPair): Promise<gapKit.Address> {
+    const written = await gapWriteKey("id.json", signer);
+    await gapWriteKey("pair.json", pair, { replaceExisting: true, subtle: globalThis.crypto.subtle });
+    const read = await gapReadKey(written.path, { extractable: true, requireOwnerOnly: true });
+    const ownerOnly: boolean | null = read.ownerOnly;
+    const loaded: CryptoKeyPair = await gapKit.createKeyPairFromBytes(gapKeyBytes(gapKeyText(read.keyPair)));
+    void [ownerOnly, loaded];
+    return gapKit.address(read.address);
+}
+async function gapWatch(rpcSubscriptions: gapKit.RpcSubscriptions<gapKit.SolanaRpcSubscriptionsApi>, signal: AbortSignal): Promise<bigint> {
+    const watched = gapKit.address("11111111111111111111111111111111");
+    let lamports = 0n;
+    for await (const update of gapSlotTracked({
+        abortSignal: signal,
+        rpcRequest: gapRpc.getBalance(watched),
+        rpcValueMapper: (balance: gapKit.Lamports) => BigInt(balance),
+        rpcSubscriptionRequest: rpcSubscriptions.accountNotifications(watched),
+        rpcSubscriptionValueMapper: account => BigInt(account.lamports),
+        maxBacklog: 64
+    })) lamports = update.value + BigInt(update.context.slot);
+    return lamports;
+}
+void [gapFiles, gapWatch];
+// @ts-expect-error a key file is written from a key, not from an address
+gapWriteKey("id.json", "11111111111111111111111111111111");

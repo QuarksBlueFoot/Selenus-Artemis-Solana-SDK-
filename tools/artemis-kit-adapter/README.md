@@ -392,7 +392,7 @@ A string seed is UTF-8, as in Kit, with one difference: a lone surrogate is refu
 
 Field arithmetic uses fifteen 17-bit limbs held in doubles and scalar arithmetic thirteen 21-bit limbs, so signing and derivation involve no bigint. The fixed-base multiplication reads its table through masks, never by a secret index, and takes the same steps for every scalar. That is care, not a guarantee: JavaScript engines make no constant-time promise, and this code has had no independent audit. Keep user funds behind a wallet, Seed Vault or a hardware signer; use these keys for servers, tests, session keys and verification.
 
-Not covered: writing key files and Kit's error codes. Kit's own functions take `CryptoKey` objects; the /webcrypto entry point, below, makes them from this code.
+Kit's own functions take `CryptoKey` objects; the /webcrypto entry point, below, makes them from this code. Key files are the next section but one, and Kit's error codes are the /errors entry point.
 
 Evidence: `keys.contract.cjs` compares hashes with Node's at every length across the block boundaries, runs the RFC 8032 vectors, compares 1,200 generated keys and signatures with Node's Ed25519, checks the curve test against a bigint reference on generated and special encodings, compares 1,500 derivations with an independent one, compares a prepared verifier with the plain check and with signatures made by Node at both sizes of its table, on the twelve published edge cases, on S + L, on small-order keys and on a key that is not a point, and loads the source with its internals visible to test field products at their stated bound (limbs of ±2^20) and scalar reduction at every boundary of the group order against bigint, and to compare the walk's squares and inverses with bigint powers on values near zero, near the prime, around every power of two and with limbs at their bound, then again with the walk cut to three turns so that the squarings answer. The pinned script compares keys, signatures, derived addresses and signature text with Kit 8.6.0. A seeded-fault check outside the repository changed the source in 60 places; the tests failed for 59 of them. The one that passed compares 31 of the 32 bytes of R; it changes no reachable outcome, because R is hashed into the challenge and a changed R gives a different point. For the curve test, the open inverse, the tables and the prepared verifier, changing one operator or constant at a time made 923 faulty copies of the source, and the tests fail on 808. The 115 that pass were read: buffers one element longer than needed and loops that run over an element that is always zero, signed and unsigned shifts of values that are never negative, other valid choices of the walk's step rule and its limit, values the squarings answer identically when the walk hands over, work that is done and not needed (a coordinate computed and unused, a chain one step longer, an inverse nobody reads), and the comparison of R again.
 
@@ -423,6 +423,36 @@ Run `node bench-grind.cjs <directory-with-kit-installed> [candidates]` to compar
 
 Kit is faster for an extractable key, by 2.4 times on Node 22 and 4.2 times on Node 26: there each candidate is a key pair from the platform's native Ed25519 against one from JavaScript. A single run on one machine; samples are in `bench-grind-results.json`.
 Use trusted patterns. Only simple literal patterns are checked for invalid Base58 characters. Regex state stays local to the search.
+
+### Key files
+
+A key file is the JSON array of 64 numbers that `solana-keygen` writes: the 32-byte seed, then the public key. Kit writes one with `writeKeyPair` and has no function that reads one. The text form here belongs to /keys and runs on any engine. The file itself is `./key-files`, which is exported for Node only.
+
+```js
+import { writeArtemisKeyFile, readArtemisKeyFile } from "@selenus/artemis-kit-adapter/key-files";
+
+const written = await writeArtemisKeyFile("keys/payer.json", signer);   // { path, address, ownerOnly }
+const { keyPair, address } = await readArtemisKeyFile("keys/payer.json", { requireOwnerOnly: true });
+```
+
+| Export | What it gives |
+| --- | --- |
+| `encodeArtemisKeyFile(secret)` in /keys | The file's bytes for 64 secret key bytes or an extractable key pair. Bytes and never a string, so that they can be cleared once written |
+| `decodeArtemisKeyFile(file)` in /keys | The 64 bytes from a file's bytes or text: one JSON array of exactly 64 whole numbers from 0 to 255, with the white space JSON allows. An error gives the position where the file went wrong and never what it held |
+| `writeArtemisKeyFile(path, key, options?)` | Writes 64 bytes, an extractable Artemis key pair, a `CryptoKey` pair or a Kit signer holding one. Returns `{ path, address, ownerOnly }` |
+| `readArtemisKeyFile(path, options?)` | Returns `{ path, address, keyPair, ownerOnly }`. `requireOwnerOnly` refuses, with code `EACCES`, a file that others than its owner can read; `extractable` lets the pair give its bytes back |
+
+The same key written by Kit and written here is the same file, byte for byte, and each side loads the other's. Where they part:
+
+- A file is whole or absent. The bytes go to a temporary file beside the destination, are flushed to disk, and only then take the destination's name: by a hard link when the name has to be new, by a rename when `replaceExisting` is set. Kit writes into the destination itself, so a write that stops halfway leaves part of a key under the name, and with `unsafelyOverwriteExistingKeyPair` the old file is emptied before the new bytes go out, so a failure there leaves neither key.
+- The two halves are checked. The public key written is derived from the seed, and 64 bytes whose halves do not belong together are refused. Kit writes whatever public key the pair holds.
+- A directory that had to be made is made for its owner alone (mode 0700). Kit makes it with the process's default, which lets others list it. Both create the file with mode 0600.
+- The secret is not put in a string. Kit builds the text with `JSON.stringify`, and a string cannot be cleared. Here the text is written into a byte array, and that array and every copy of the secret made on the way are zeroed after the write.
+- There is a reader. It takes an ordinary file of at most 4,096 bytes and reports whether the file is closed to everyone but its owner.
+
+On Windows a file's mode says nothing about who may read it: `ownerOnly` is false from a write and null from a read, and `requireOwnerOnly` refuses every file. On a file system with no hard links the name is claimed by creating the destination exclusively, which is Kit's method, and a write that fails there removes what it started. Zeroing a byte array is care and not a guarantee, as under Keys: the engine may have copied it.
+
+Evidence: `keys-engine.contract.cjs` writes and reads the text on any engine, including a key found by search whose file has the greatest length a key file can have, a file of exactly 4,096 characters and one of 4,097, and malformed files of every kind, each refused at the position where it went wrong. `key-files.contract.cjs` runs on a real file system in a directory made for the test: modes of the file and of made directories, a name taken by another writer, four writers racing for one name, every kind of key, a disk that fills while writing, while replacing and on a file system without links, and writes that take several calls. It passes on Windows and, with the mode checks, on Linux under Node 22.24.0 and 26.15.0. The pinned script compares the file with the one Kit 8.6.0's `writeKeyPair` writes, loads each side's file with the other, and asserts the directory modes. A seeded-fault check outside the repository changed the text code in 143 places, one at a time, and the tests failed for 126; it changed the file code in 150 places on Linux and the tests failed for 107. The 16 and 40 that passed were read. They are the zeroing of buffers, which no caller can observe; the wording of errors; a buffer longer than it needs to be; a limit or refusal that a second check behind it makes again (the 4,096 bytes, a name that is taken, a key that is not extractable); and the name of the temporary file. The first pass of that check found two things untested, a failed write on a file system without links and a name taken between the look and the claim; both now have tests.
 
 ## Signers and transaction signing
 
@@ -834,6 +864,7 @@ const unsubscribe = lamports.subscribe(() => render(lamports.getState()));
 | `demultiplexDataPublisher` | `demultiplexArtemisDataPublisher` | The same routing, subscribed to its source only while it has subscribers |
 | `createAsyncIterableFromDataPublisher` | `iterateArtemisDataPublisher` | The same values, errors and endings for every reader. `maxBacklog` fails a reader that falls further behind than that, where Kit's queue grows without limit |
 | `bridgeStoreToAsyncIterable` | `iterateArtemisStore` | The same values: a slow reader gets the latest, not each one in between |
+| `createAsyncGeneratorWithInitialValueAndSlotTracking` | `iterateArtemisSlotTracked` | The same arguments and the same order of values: one request and one subscription read as a single async iterable, with an answer from an older slot dropped. Nothing is sent before the first read. `maxBacklog` bounds a reader that falls behind |
 | none | `selectArtemisStore` | Artemis only: one thing chosen from a store's state, as a store that notifies only when the chosen value changes |
 
 Where the two part:
@@ -842,10 +873,11 @@ Where the two part:
 - What the platform has to provide. Kit's helpers use `EventTarget`, `CustomEvent`, `AbortSignal.any` and `Promise.withResolvers`. Hermes as React Native 0.86.3 ships it has no `EventTarget`, and Kit's side of the benchmark did not start there. Artemis uses none of the four. The signal an action receives is the platform's own where there is an `AbortController`, so it can be passed to `fetch`, and an object with `aborted`, `reason`, `addEventListener`, `removeEventListener` and `throwIfAborted` where there is none. A caller's signal needs only `aborted`, `addEventListener` and `removeEventListener`; one that keeps no `reason`, as React Native's does not, gives an `AbortError`.
 - Subscriptions. The same function subscribed twice is two subscriptions here, each ended by its own function. Kit keeps listeners in a set, so the second subscription is the first, and ending either ends both.
 - An iterable that ends. A stream store reading `{ iterate }` goes to `error` with reason `closed-without-error` when its iterable finishes, since the value on screen is no longer being kept current.
+- A source that fails while values wait to be read. Kit's slot-tracked generator throws the failure at the reader's next step, and the values that arrived before it are never read. `iterateArtemisSlotTracked` gives those values first and the failure after them. The pinned script asserts both: two values lost on Kit's side, both read here.
 
-Not covered: Kit's `createAsyncGeneratorWithInitialValueAndSlotTracking`, and the `reactiveStore()` methods Kit puts on its pending requests and subscriptions; a store is made here by passing a function.
+Not covered: the `reactiveStore()` methods Kit puts on its pending requests and subscriptions; a store is made here by passing a function.
 
-Evidence: `reactive.contract.cjs` has 14 tests of every state sequence, cancellation by a newer call, by reset and by a signal, listeners that throw or subscribe and unsubscribe during a notification, backlogs, and a host with no `AbortController`. The pinned script drives both libraries through the same scripted sequences and requires the same states in the same order from each: an action store, a stream store, a publisher read by two readers through an error and through an abort, a demultiplexed publisher, and a slot-tracked store read as an async iterable. It then runs each library's helpers over the other's stores and publishers and requires the same again. A seeded-fault check outside the repository changed the source in 533 places, one at a time, and the tests failed for 422. The other 111 are of four kinds, and a sample of each was read: a guard repeated by the code it protects, the order of a list of cleanup functions that is always run in full, `null` in place of `undefined` where only one of them is ever assigned, and an argument check whose changed form still throws a `TypeError`.
+Evidence: `reactive.contract.cjs` has 18 tests of every state sequence, cancellation by a newer call, by reset and by a signal, listeners that throw or subscribe and unsubscribe during a notification, backlogs, a host with no `AbortController`, and the slot-tracked iterable through answers that come early and late, a subscription that ends before the request answers, aborts, a reader that leaves, a subscription that opens after the reader has left, and a failure of either source. The pinned script drives both libraries through the same scripted sequences and requires the same states in the same order from each: an action store, a stream store, a publisher read by two readers through an error and through an abort, a demultiplexed publisher, and a slot-tracked store read as an async iterable, and Kit's slot-tracked generator beside `iterateArtemisSlotTracked` over the same scripted request and subscription. It then runs each library's helpers over the other's stores and publishers and requires the same again. A seeded-fault check outside the repository changed the source in 533 places, one at a time, and the tests failed for 422. The other 111 are of four kinds, and a sample of each was read: a guard repeated by the code it protects, the order of a list of cleanup functions that is always run in full, `null` in place of `undefined` where only one of them is ever assigned, and an argument check whose changed form still throws a `TypeError`. The slot-tracked iterable was checked the same way on its own: 80 changes, and the tests failed for 62. The 18 that passed are argument checks whose changed form still throws a `TypeError`, starting values that are overwritten before they are read, and guards that the queue behind them makes again.
 
 ### Reactive stores benchmark against Kit
 
@@ -1427,6 +1459,140 @@ Thirty transfers were sent one at a time to the local validator through each of 
 
 Over HTTP alone the tracker reports a confirmation at its next status request, a median 160 ms after Kit's WebSocket did here. With a subscription it reported as soon as Kit. A validator on the same machine has no network delay and no load, so on a cluster every figure is larger, and the difference between polling and listening stays within one polling interval. One machine, one run, a local validator; not a measurement of any cluster.
 
+## Kit's error codes without the errors package
+
+Kit reports a failure as a `SolanaError`: a number, and a context that goes with the number. They come from `@solana/errors`, which holds 340 codes and a message for each, and depends on `chalk` and `commander` for the command that decodes a production build's message. The /errors entry point has the same 340 codes under the same numbers, turns what a node reports into the same code and context, and makes errors that Kit's `isSolanaError` reads. It has no dependency and no table of messages: a message is made from the code's name and the context.
+
+```js
+import { ARTEMIS_SOLANA_ERROR_CODES as CODES, isArtemisSolanaError, toArtemisSolanaError } from "@selenus/artemis-core/errors";
+
+try {
+    await rpc.sendTransaction(wire, { encoding: "base64" }).send();
+} catch (thrown) {
+    const error = toArtemisSolanaError(thrown);   // an ArtemisRpcError as the coded error
+    if (isArtemisSolanaError(error, CODES.JSON_RPC__SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE)) {
+        console.log(error.context.logs);          // the simulation's logs
+        console.log(error.cause.message);         // Instruction error: custom (code: 6001 (0x1771), index: 1) [#4615026]
+    }
+}
+```
+
+| Kit 8.6.0 | Artemis | Result |
+| --- | --- | --- |
+| The `SOLANA_ERROR__*` constants | `ARTEMIS_SOLANA_ERROR_CODES` | One frozen object of the 340 names without the prefix, each typed as its number. `artemisSolanaErrorName(code)` goes the other way |
+| `SolanaError` | `ArtemisSolanaError` | `name` is "SolanaError" and `context.__code` is the code, so each library's check reads the other's errors. The context is frozen and a `cause` is kept apart from it. It is not an instance of Kit's class |
+| `isSolanaError` | `isArtemisSolanaError` | Decides by shape, so it also reads an error from another realm, and it never throws |
+| `getSolanaErrorFromTransactionError` | `artemisErrorFromTransactionError` | The same code and context for every name the node has, and `TRANSACTION_ERROR__UNKNOWN` with the name for one it has not |
+| `getSolanaErrorFromInstructionError` | `artemisErrorFromInstructionError` | The same code and context, with the instruction's index and a custom program error's number |
+| `getSolanaErrorFromJsonRpcError` | `artemisErrorFromJsonRpcError` | The same code and context for every code Kit lists, the transaction's failure as the cause of a failed preflight, and an answer for every input: it never throws |
+| `unwrapSimulationError` | `unwrapArtemisSimulationError` | The transaction's failure inside a failed preflight; anything else as it was |
+| none | `toArtemisSolanaError` | The coded error for an `ArtemisRpcError` from /rpc-api, and for an `ArtemisConfirmationError` from /confirmation whose transaction failed, expired or found its nonce changed |
+| `npx @solana/errors decode` | `decodeArtemisSolanaErrorMessage`, `decodeArtemisSolanaErrorContext`, `encodeArtemisSolanaErrorContext` | A production build of Kit writes `Solana error #7050008; Decode this error by running ...`. The first reads that text wherever it appears, in a log line or a crash report, into the code, its name and its context; the other two read and write the context alone, in Kit's bytes |
+
+The table of codes is 29 rows in the source, one for each run of consecutive numbers, and the node's names for instruction and transaction failures are derived from the code names, so there is no second list to keep in step. A test holds a digest of all 340 names and numbers, and the pinned script compares the table with Kit's exports in both directions, so a code Kit adds fails a test here until it is added.
+
+Messages are one line and the same in every build:
+
+```text
+Transaction error: blockhash not found [#7050008]
+Transaction error: insufficient funds for rent (accountIndex: 2) [#7050031]
+Instruction error: custom (code: 6001 (0x1771), index: 1) [#4615026]
+JSON RPC: server error block not available: Block not available for slot 5 [#-32004]
+Solana error: rate limited [#-32429]
+```
+
+A context value is clipped at 96 characters and the detail at 480, a list at eight items, and a getter in a context is not called to write a message.
+
+### Differences from Kit's errors
+
+The pinned script puts 3,438 transaction and instruction failures and 410 JSON-RPC errors to both libraries. They agree on the code and the context of all but the cases below, each of which the script asserts.
+
+| Case | Kit 8.6.0 | Artemis |
+| --- | --- | --- |
+| A JSON-RPC code Kit has no entry for, as a provider's rate limit (-32429, -32099, 429) | In a development build, `TypeError: Cannot read properties of undefined (reading 'length')`, thrown while the message is written; a caller of `rpc.getSlot().send()` gets that in place of the node's answer. In a production build the error is made and the node's words are dropped | An error whose code is the node's number, with its words as `__serverMessage` |
+| A failed preflight that arrives with no `data` | `TypeError` from inside the conversion | The preflight code with an empty context and no cause |
+| `InsufficientFundsForRent` or `ProgramExecutionTemporarilyRestricted` with no detail, as a bare name or with `null` | `TypeError` reading `account_index` (4 of the 360 transaction cases) | The code, without `accountIndex` |
+| `isSolanaError(value, code)` for an error named SolanaError that has no context | `TypeError` | `false` |
+| A context holding half of a surrogate pair, in a production build | `URIError` from the constructor, in place of the error | The half is written as U+FFFD |
+| The message | A sentence from a table in a development build; a number and a command in a production build | One line from the code's name and the context, in every build |
+
+Over HTTP against a local server, with each library's own transport, the errors are the same down to which numbers in the data are bigints: `numSlotsBehind: 42n`, `unitsConsumed: 5000n`, `loadedAccountsDataSize: 99`.
+
+What this does not do: the messages are not Kit's sentences, so code that matches on message text has to match on the code instead. `instanceof SolanaError` is false for an error made here, which is why both checks go by shape. The context is typed for the codes this package makes itself (the node's failures, the preflight, expiry and nonce errors); for the rest it is an open record. And the other entry points of this package still throw their own error classes, which `toArtemisSolanaError` converts for RPC and confirmation only.
+
+### Evidence
+
+`errors.contract.cjs` needs nothing from Node and runs on any engine: the table and its digest, the error's shape, recognition across realms and of Kit-shaped objects, messages with long, nested and hostile values, every instruction and transaction name, JSON-RPC errors with and without data, malformed input of every type, conversion of real `ArtemisRpcError` and `ArtemisConfirmationError` objects, and the production encoding and its reading. The pinned script makes the comparisons above against Kit 8.6.0, passes errors between the two libraries' checks, including Kit's `isProgramError`, and runs Kit's own command-line decoder on a context written here. `consumer.ts` requires the 340 codes to be the numbers Kit's constants have, as types. A seeded-fault check outside the repository changed the source in 380 places, one operator, constant or statement at a time, and the tests failed for all of them.
+
+It has not been run on Hermes on a device. The test file was bundled and compiled to Hermes bytecode the way the device tests are, and the same bundle passes on Node with `crypto`, `EventTarget`, `AbortController`, `TextEncoder`, `TextDecoder`, `Buffer`, `structuredClone` and `setImmediate` removed, which is the nearest desk check.
+
+### Errors benchmark against Kit
+
+`bench-errors.cjs` requires the same code, context keys and cause from both libraries before timing nine alternating rounds. Microseconds per call, Artemis / Kit 8.6.0, on an Intel Core i9-13900K. The development columns are Kit as Node runs it unless `NODE_ENV` is `production`, with a sentence written for each error; the production columns are Kit with its sentences left out. Artemis is the same code in both:
+
+| Work | Node 26.15.0, development | Node 26.15.0, production | Node 22.16.0, development | Node 22.16.0, production |
+| --- | ---: | ---: | ---: | ---: |
+| A failed transaction: an instruction's custom error | 4.49 / 5.57 | 4.11 / 3.91 | 17.9 / 16.3 | 16.8 / 20.5 |
+| A failed transaction: insufficient funds for rent | 4.05 / 6.37 | 5.01 / 4.58 | 13.6 / 14.9 | 14.6 / 15.7 |
+| A JSON-RPC error: the node is behind | 3.90 / 4.38 | 3.34 / 2.82 | 12.6 / 17.0 | 10.8 / 13.7 |
+| A JSON-RPC error: a failed preflight with 20 log lines | 12.1 / 12.2 | 8.37 / 12.6 | 31.8 / 34.8 | 29.5 / 42.4 |
+| Recognise an error among eight codes | 0.127 / 0.094 | 0.111 / 0.093 | 0.124 / 0.128 | 0.105 / 0.105 |
+
+Most of the cost of making an error on either side is the stack trace the engine captures, so these are near parity by nature: Artemis is ahead in most cells and Kit in some, among them recognising an error on Node 26 and three of the conversions against its production build there. An error is not a hot path, and none of these is a reason to choose a library. The difference that matters is in size and in what is installed: the source of /errors is 31 KB (9.5 KB gzipped) against 133 KB (25 KB gzipped) for the Node build of `@solana/errors` 8.6.0, neither minified, and it brings no `chalk` and no `commander`. One run per Node version; not a device or a browser. [Raw samples](bench-kit-results.json).
+
+## Clients grown from plugins
+
+Kit's `@solana/plugin-core` makes a client by `createClient().use(plugin)`, and `@solana/plugin-interfaces` names what a generated program client may ask of one: `getMinimumBalance` and `fetchAccounts` among them. The /client entry point has both. A plugin is a function from one client's value to the next, which is Kit's plugin exactly, so Kit's plugins run in this client and these in Kit's.
+
+```ts
+import { createArtemisClient, createArtemisRpcInterfaces, extendArtemisClient, withArtemisCleanup } from '@selenus/artemis-core/client';
+
+const client = createArtemisClient({ rpc })
+    .use(value => extendArtemisClient(value, createArtemisRpcInterfaces(value.rpc)))
+    .use(value => {
+        const socket = openSocket();
+        return withArtemisCleanup(extendArtemisClient(value, { socket }), () => socket.close());
+    });
+
+const rent = await client.getMinimumBalance(165);      // asks the node
+const more = await client.getMinimumBalance(82);       // asks the node, and now knows the price of a byte
+const rest = await client.getMinimumBalance(3762);     // worked out, no request
+client[Symbol.dispose]();
+```
+
+| Kit 8.6.0 | Artemis | Result |
+| --- | --- | --- |
+| `createClient` | `createArtemisClient` | A frozen object with `use`. After a plugin that returns a promise, `use` goes on taking plugins and the result is awaited for the client |
+| `extendClient` | `extendArtemisClient` | A frozen object with the client's properties and the additions over them. Getters stay getters and symbol keys are kept |
+| `withCleanup` | `withArtemisCleanup`, `disposeArtemisClient` | Cleanups run newest first and each runs once, through `using`, `Symbol.dispose` or the function. Every one runs even when one throws |
+| none | `buildArtemisClient(plugins, value?)` | A list of plugins applied in order. When one fails, what the earlier ones opened is closed before the failure is passed on |
+| `createClientWithGetMinimumBalanceFromRpc` | `createArtemisMinimumBalance` | The same answers from far fewer requests, below |
+| `createClientWithFetchAccountsFromRpc` | `createArtemisAccountFetching` | The same accounts in the order asked, and more than 100 addresses in several requests |
+| `createClientWithInterfacesFromRpc` | `createArtemisRpcInterfaces` | Both, to spread into a client. The result is assignable to Kit's `ClientWithGetMinimumBalance & ClientWithFetchAccounts` without a cast |
+
+### The price of an account, learned
+
+A node prices an account at the price of one byte times its bytes and 128 more. Two answers for different sizes therefore fix the price, and when they agree with that rule every later size is worked out without a request. Kit asks the node every time. For twelve sizes the pinned script counts 12 requests from Kit's client and 2 from this one, and for four prices of bytes alone, without the header, 4 and 0.
+
+The rule is tested against each answer and not assumed. Two answers that do not fit it, from a node with a different header or a price that is not a line, mean every size is asked for, as with Kit. A learned price is asked for again after `maxAgeMs`, five minutes unless given, and an answer that was in flight across that moment is given to its caller and not learned from. `maxAgeMs: 0` makes every call a request, one for one with Kit. With `ARTEMIS_DEVNET_LIVE=1`, a devnet node (December 16, 2026) priced eight sizes from two requests, the largest 10 MB, and then each size was asked of the node itself: all eight agreed.
+
+### Differences from Kit's client
+
+| Case | Kit 8.6.0 | Artemis |
+| --- | --- | --- |
+| Two clients grown from one base, each with a cleanup, and one of them disposed | Kit keeps one list for all three, so the other client's cleanup runs too | Cleanups are a chain from each client back to its base: its own run, the base's run, the sibling's is left alone |
+| A plugin fails after two others opened something | No client is returned, so nothing can be disposed and both stay open | The same with a chain of `use`. With `buildArtemisClient` both are closed, newest first, for plugins of either library |
+| `fetchAccounts` with 250 addresses | One `getMultipleAccounts` request, which the node refuses | Three requests, read at one slot or later, one list back |
+| `getMinimumBalance` for twelve sizes | 12 requests | 2 |
+
+A client that mixes cleanups registered through both libraries disposes them newest first and each once, whichever library's client holds them.
+
+### Evidence
+
+`client.contract.cjs` needs nothing from Node: growth by plugins, what extending keeps and replaces, clients that are awaited, the order of cleanups for chains, siblings and copies, cleanups that throw, disposal written by someone else, the list form with plugins that fail, at once and after a wait, and the pricing with counted requests through odd answers, expiry to the millisecond and requests in flight across it. The pinned script runs the same three plugins through all four pairings of client and helper, asserts each difference in the table, and compares `fetchAccounts` field for field. `consumer.ts` assigns the interfaces to Kit's types. A seeded-fault check outside the repository changed the source in 239 places; the tests failed for 200 and did not finish for one. The 38 that passed were read: the wording of errors; argument checks whose changed form still throws a `TypeError`; the fallback for a host with no `SuppressedError`, which gives the same error either way; starting values that are overwritten before they are read; a fast path whose slow path gives the same object; and guards the code behind them makes again. The first pass of that check is why a node whose first two answers disagree is now distrusted for five minutes and not for as long as the client lives.
+
+Making a client from five plugins, each with a cleanup, and disposing it took 6.86 µs against 15.1 µs for Kit on Node 26.15.0 and 12.6 µs against 27.9 µs on Node 22.16.0 in the same benchmark; a client is made once, so that is not a figure to choose a library by. Not run on Hermes on a device; the bundle check above applies to this test file as well.
+
 ## Measured on a phone: Hermes on a Solana Seeker
 
 Everything above this section was measured on desktop Node. This section is the same test files and benchmarks on the engine a React Native application runs: Hermes, on a Solana Mobile Seeker (MediaTek MT6878, Android 16), on December 14, 2026. The harness is in [hermes/](hermes/README.md); `bash hermes/device.sh prepare`, `test` and `bench <name> --kit` reproduce it on any arm64 Android device.
@@ -1644,7 +1810,7 @@ node tools/artemis-kit-adapter/stage.cjs --core
 npm pack --dry-run ./build/artemis-core
 ```
 
-Both packages use identical implementations for the address, keys, legacy, transaction, signers, typed signers, V1, RPC, RPC API, accounts, programs, Codama, Solana programs, plans, confirmation, JSON and realtime subpaths. The standalone RPC transport exposes a neutral createArtemisRpcTransport spelling and returns a structural generic interface matching the Kit transport shape, without importing its types. The existing adapter retains its optional Kit peer for signer types and backward-compatible RPC spelling. The core omits the Kit signer adapter for the native bridge. Its own keys and signers are the /keys and /signers entry points described above.
+Both packages use identical implementations for the address, keys, legacy, transaction, signers, typed signers, V1, RPC, RPC API, accounts, programs, Codama, Solana programs, plans, confirmation, errors, client, JSON and realtime subpaths. The standalone RPC transport exposes a neutral createArtemisRpcTransport spelling and returns a structural generic interface matching the Kit transport shape, without importing its types. The existing adapter retains its optional Kit peer for signer types and backward-compatible RPC spelling. The core omits the Kit signer adapter for the native bridge. Its own keys and signers are the /keys and /signers entry points described above.
 
 The verification script stages both packages, checks their source equality, CJS/ESM exports and declaration boundaries, installs core into an empty offline consumer and type-checks it separately. The upstream type fixture remains isolated from this consumer. No publication or reduction to Kit's installed graph is implied: replacing Kit's implementation and requalifying its public exports is a separate step.
 

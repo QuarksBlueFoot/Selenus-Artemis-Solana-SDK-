@@ -615,7 +615,7 @@ The package remains private and unpublished. CommonJS and ESM entry points are g
 | Entry point | What it does |
 | --- | --- |
 | `/transaction` | Compile, measure, encode, decode, decompile and compress Kit transaction message objects; same results as Kit for legacy, V0 and V1 |
-| `/keys` | Ed25519 key pairs, signing, the validator's strict verification, SHA-256/512 and program-derived addresses, synchronous and without WebCrypto |
+| `/keys` | Ed25519 key pairs, signing, the validator's strict verification, SHA-256/512 and program-derived addresses, synchronous and without WebCrypto; key files as `solana-keygen` writes them, and from Node written whole or not at all |
 | `/webcrypto` | The SubtleCrypto methods Kit calls, served from `/keys`: installed where `crypto.subtle` is missing or has no Ed25519, in place of `@solana/webcrypto-ed25519-polyfill` and `@noble/ed25519` |
 | `/signers` | Kit-shaped signers, synchronous transaction signing, and verification of every signature against the message |
 | `/legacy`, `/v1` | Prepared wire compilers, packet inspection and lookup-table selection by wire cost |
@@ -634,6 +634,8 @@ The package remains private and unpublished. CommonJS and ESM entry points are g
 | `/typed-signers` | Proposed, not live: SIMD-0759 typed signers (status Idea). ML-DSA-44 key pairs, signatures and verification in plain JavaScript, typed signer addresses, and V2 transactions built, signed and verified, so a wallet can be tested before the network changes |
 | `/reactive` | Stores a user interface subscribes to, in the shape of Kit's: around an action, a stream, or one read and one subscription kept in order by slot, with a view that notifies only when its part changes. Runs on Hermes, where Kit's needs `EventTarget` |
 | `/amounts` | Amounts of SOL and tokens in Kit's fixed-point shape: exact text in and out, checked arithmetic, a share rounded once, a split that adds up exactly, and bytes at any width |
+| `/errors` | Kit's 340 error codes under the same numbers, in place of `@solana/errors` with its `chalk` and `commander`: a node's failures read into the same code and context, errors Kit's `isSolanaError` accepts, and an answer where Kit throws a `TypeError` for a provider's own code |
+| `/client` | Clients grown from plugins as Kit's are, and taking Kit's plugins: cleanups that leave a sibling client's alone, `getMinimumBalance` from 2 requests where Kit makes 12, and `fetchAccounts` past 100 addresses |
 | `/confirmation` | Send and confirm over HTTP alone: one status request for every pending transaction, resending while a transaction can land, expiry reported only once it cannot, and the function a plan executor runs for each transaction |
 | `/realtime` | Pooled WebSocket subscriptions with heartbeat, explicit gaps and a transport for Kit's subscriptions API |
 

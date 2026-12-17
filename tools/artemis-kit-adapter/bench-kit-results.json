@@ -38,7 +38,10 @@
     "typed-signers-core.js": "cc6fb257cb51eb4b2d7858882f98f3960099943c",
     "bench-typed-signers.cjs": "91e9e29dccf6a8e033619fe702191ef66746b402",
     "webcrypto-core.js": "c23fdcdbf23d158f353b43aa5fc2f75c6a4fa840",
-    "bench-webcrypto.cjs": "2ace4447803f88b3f8d513cac8bffa3d6e778f09"
+    "bench-webcrypto.cjs": "2ace4447803f88b3f8d513cac8bffa3d6e778f09",
+    "errors-core.js": "abe73dec4c65e21a85beecfc96c99a73438acb00",
+    "client-core.js": "c5daae13f568f0e93be51e8c8ca22ae4072adb7f",
+    "bench-errors.cjs": "46902f9c86c15e00bc78f411b0811864b7f98b30"
   },
   "cpu": "13th Gen Intel(R) Core(TM) i9-13900K",
   "platform": "win32",
@@ -55,7 +58,8 @@
     "The program client runs were taken later on the same machine with nothing else running, against @solana-program/system 0.16.0, token 0.18.0 and token-2022 0.20.2 on Kit 8.6.0. The Token-2022 client on the Artemis side is read from the published IDL at run time. Sizes are characters of unminified source for the program layer only. Samples for the two build rows sit at two levels about a factor of two apart on both sides; a repeat of the Node 26 run pinned to one core gave medians of 1.06 / 1.73 and 1.02 / 1.83 microseconds for them.",
     "The plan runs were taken later on the same machine with other programs running, against the planner of Kit 8.6.0, and the two transaction plans were deeply equal before timing. They used kit-transaction-core.js at blob 2b9662e50bf169db9c66956a00c1e5abd737b07b, which adds the running size to the source the transaction runs timed; the code those runs timed is unchanged. Kit's slowest rows are one plan per sample.",
     "Resource estimates use a fixed response without a network or validator. One run per Node version, nine samples each, with the order of the libraries alternating.",
-    "The SubtleCrypto runs were taken on December 16, 2026 on the same machine with nothing else running. Every row times a function of Kit 8.6.0; the columns differ only in what answers crypto.subtle: the host's own SubtleCrypto, @solana/webcrypto-ed25519-polyfill 8.6.0 (with @noble/ed25519 3.3.0) installed over a host made to refuse Ed25519, and Artemis installed to serve Ed25519 and the digests. All three produced the same address, signature, answers and signed transaction before timing. Eleven samples a row, with the order of the columns alternating. They used webcrypto-core.js at blob 874b682fa89906c5c4241695e5632287ea508894, which differs from the one recorded here by the wording of one comment."
+    "The SubtleCrypto runs were taken on December 16, 2026 on the same machine with nothing else running. Every row times a function of Kit 8.6.0; the columns differ only in what answers crypto.subtle: the host's own SubtleCrypto, @solana/webcrypto-ed25519-polyfill 8.6.0 (with @noble/ed25519 3.3.0) installed over a host made to refuse Ed25519, and Artemis installed to serve Ed25519 and the digests. All three produced the same address, signature, answers and signed transaction before timing. Eleven samples a row, with the order of the columns alternating. They used webcrypto-core.js at blob 874b682fa89906c5c4241695e5632287ea508894, which differs from the one recorded here by the wording of one comment.",
+    "The errors and clients runs were taken on December 16, 2026 on the same machine. Each row requires the same code, context keys and cause, or the same client and prices, from both libraries before nine alternating rounds are timed. Kit's messages come from a table in a development build and are left out of a production build, so each Node version was run both ways; Artemis is the same code in both. Making an error is mostly the engine capturing a stack trace, on either side. The pricing row uses a node that answers on the next turn of the event loop, and requestsForTwelveSizes counts what each client asked it."
   ],
   "runs": [
     {
@@ -2828,6 +2832,256 @@
                 "median": 173.958,
                 "iterations": 139,
                 "samples": [179.829, 177.69, 164.994, 164.83, 173.958, 174.553, 181.39, 164.589, 170.841, 189.798, 167.061]
+              }
+            ]
+          }
+        ]
+      },
+      "errors": {
+        "unit": "microseconds per call",
+        "rounds": 9,
+        "requestsForTwelveSizes": {
+          "artemis": 2,
+          "kit": 12
+        },
+        "kitDevelopmentBuild": [
+          {
+            "operation": "a failed transaction: an instruction's custom error",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 17.947,
+                "iterations": 1838,
+                "samples": [21.977, 16.964, 13.824, 16.06, 24.416, 15.62, 17.947, 20.669, 19.348]
+              },
+              {
+                "name": "kit",
+                "median": 16.296,
+                "iterations": 1049,
+                "samples": [8.359, 7.57, 16.996, 15.604, 24.306, 16.296, 15.957, 17.054, 17.224]
+              }
+            ]
+          },
+          {
+            "operation": "a failed transaction: insufficient funds for rent",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 13.611,
+                "iterations": 1864,
+                "samples": [12.622, 10.798, 12.332, 12.04, 14.041, 14.061, 13.611, 17.189, 18.266]
+              },
+              {
+                "name": "kit",
+                "median": 14.931,
+                "iterations": 1146,
+                "samples": [13.962, 13.774, 14.355, 14.613, 14.931, 15.192, 24.283, 14.933, 18.025]
+              }
+            ]
+          },
+          {
+            "operation": "a JSON-RPC error: node is behind",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 12.571,
+                "iterations": 3100,
+                "samples": [11.984, 18.71, 13.155, 13.287, 12.283, 12.584, 11.358, 12.571, 10.324]
+              },
+              {
+                "name": "kit",
+                "median": 17.028,
+                "iterations": 2520,
+                "samples": [20.982, 27.731, 17.029, 12.82, 17.028, 26.631, 15.068, 15.611, 14.168]
+              }
+            ]
+          },
+          {
+            "operation": "a JSON-RPC error: preflight failure with 20 log lines",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 31.832,
+                "iterations": 1000,
+                "samples": [26.294, 40.399, 31.832, 43.401, 35.435, 32.911, 29.894, 30.942, 30.279]
+              },
+              {
+                "name": "kit",
+                "median": 34.788,
+                "iterations": 1186,
+                "samples": [37.286, 36.919, 41.894, 33.462, 32.679, 32.318, 37.712, 34.788, 33.213]
+              }
+            ]
+          },
+          {
+            "operation": "recognise an error among eight codes",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.124,
+                "iterations": 65502,
+                "samples": [0.106, 0.124, 0.096, 0.103, 0.099, 0.153, 0.164, 0.2, 0.2]
+              },
+              {
+                "name": "kit",
+                "median": 0.128,
+                "iterations": 110294,
+                "samples": [0.099, 0.1, 0.128, 0.134, 0.106, 0.101, 0.209, 0.254, 0.207]
+              }
+            ]
+          },
+          {
+            "operation": "a client from five plugins, each with a cleanup, then disposed",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 12.582,
+                "iterations": 1508,
+                "samples": [21.456, 11.197, 12.597, 12.582, 11.242, 10.958, 11.573, 19.536, 13.963]
+              },
+              {
+                "name": "kit",
+                "median": 27.866,
+                "iterations": 503,
+                "samples": [54.558, 29.031, 26.273, 27.866, 26.976, 26.517, 29.15, 26.658, 28.573]
+              }
+            ]
+          },
+          {
+            "operation": "price twelve account sizes from a new client",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 5.177,
+                "iterations": 2679,
+                "samples": [5.177, 4.224, 4.496, 9.266, 7.328, 4.394, 4.109, 5.862, 7.728]
+              },
+              {
+                "name": "kit",
+                "median": 14.073,
+                "iterations": 2221,
+                "samples": [16.02, 15.772, 15.341, 15.966, 11.699, 10.743, 14.073, 11.6, 11.6]
+              }
+            ]
+          }
+        ],
+        "kitProductionBuild": [
+          {
+            "operation": "a failed transaction: an instruction's custom error",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 16.834,
+                "iterations": 4193,
+                "samples": [14.672, 16.834, 17.408, 16.705, 14.489, 15.227, 20.026, 24.149, 28.06]
+              },
+              {
+                "name": "kit",
+                "median": 20.477,
+                "iterations": 3940,
+                "samples": [20.477, 16.091, 17.224, 20.583, 20.524, 20.286, 25.013, 19.39, 20.653]
+              }
+            ]
+          },
+          {
+            "operation": "a failed transaction: insufficient funds for rent",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 14.619,
+                "iterations": 4788,
+                "samples": [12.38, 14.872, 14.619, 16.081, 13.481, 13.226, 15.171, 15.332, 12.727]
+              },
+              {
+                "name": "kit",
+                "median": 15.732,
+                "iterations": 5093,
+                "samples": [17.81, 13.762, 15.063, 20.318, 14.835, 19.726, 14.41, 15.732, 19.785]
+              }
+            ]
+          },
+          {
+            "operation": "a JSON-RPC error: node is behind",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 10.781,
+                "iterations": 1012,
+                "samples": [10.781, 10.374, 12.274, 11.667, 11.196, 10.459, 10.455, 11.945, 10.74]
+              },
+              {
+                "name": "kit",
+                "median": 13.718,
+                "iterations": 3776,
+                "samples": [14.02, 13.718, 12.769, 15.349, 13.607, 10.946, 14.662, 11.456, 18.04]
+              }
+            ]
+          },
+          {
+            "operation": "a JSON-RPC error: preflight failure with 20 log lines",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 29.47,
+                "iterations": 608,
+                "samples": [36.471, 25.996, 31.325, 29.075, 29.152, 30.118, 38.097, 29.47, 28.744]
+              },
+              {
+                "name": "kit",
+                "median": 42.391,
+                "iterations": 504,
+                "samples": [55.502, 32.093, 33.607, 33.913, 32.51, 60.655, 42.391, 45.148, 49.53]
+              }
+            ]
+          },
+          {
+            "operation": "recognise an error among eight codes",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.105,
+                "iterations": 52817,
+                "samples": [0.103, 0.1, 0.11, 0.105, 0.105, 0.135, 0.143, 0.102, 0.129]
+              },
+              {
+                "name": "kit",
+                "median": 0.105,
+                "iterations": 108696,
+                "samples": [0.1, 0.107, 0.103, 0.111, 0.103, 0.101, 0.117, 0.105, 0.232]
+              }
+            ]
+          },
+          {
+            "operation": "a client from five plugins, each with a cleanup, then disposed",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 11.511,
+                "iterations": 785,
+                "samples": [13.499, 11.511, 11.217, 13.118, 10.035, 15.725, 10.097, 10.981, 11.73]
+              },
+              {
+                "name": "kit",
+                "median": 27.975,
+                "iterations": 1073,
+                "samples": [27.021, 27.975, 27.972, 34.256, 26.946, 44.701, 41.462, 26.399, 40.309]
+              }
+            ]
+          },
+          {
+            "operation": "price twelve account sizes from a new client",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 4.368,
+                "iterations": 3817,
+                "samples": [5.215, 4.338, 4.453, 4.291, 4.181, 6.369, 4.431, 4.368, 4.239]
+              },
+              {
+                "name": "kit",
+                "median": 16.143,
+                "iterations": 2547,
+                "samples": [16.143, 23.336, 11.001, 18.072, 15.704, 20.676, 20.894, 12.657, 11.123]
               }
             ]
           }
@@ -5688,6 +5942,256 @@
                 "median": 130.498,
                 "iterations": 195,
                 "samples": [130.803, 129.995, 129.082, 125.77, 133.049, 132.691, 130.498, 127.155, 131.429, 139.553, 126.987]
+              }
+            ]
+          }
+        ]
+      },
+      "errors": {
+        "unit": "microseconds per call",
+        "rounds": 9,
+        "requestsForTwelveSizes": {
+          "artemis": 2,
+          "kit": 12
+        },
+        "kitDevelopmentBuild": [
+          {
+            "operation": "a failed transaction: an instruction's custom error",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 4.485,
+                "iterations": 6772,
+                "samples": [4.485, 3.994, 6.572, 4.027, 3.342, 5.938, 5.064, 5.549, 3.469]
+              },
+              {
+                "name": "kit",
+                "median": 5.566,
+                "iterations": 7160,
+                "samples": [5.877, 3.829, 7.654, 4.796, 5.64, 7.371, 5.546, 5.353, 5.566]
+              }
+            ]
+          },
+          {
+            "operation": "a failed transaction: insufficient funds for rent",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 4.053,
+                "iterations": 11673,
+                "samples": [4.315, 3.827, 4.629, 3.476, 5.8, 3.803, 4.053, 2.94, 4.321]
+              },
+              {
+                "name": "kit",
+                "median": 6.368,
+                "iterations": 4732,
+                "samples": [4.604, 5.172, 8.376, 6.404, 5.58, 9.713, 6.368, 3.461, 8.779]
+              }
+            ]
+          },
+          {
+            "operation": "a JSON-RPC error: node is behind",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 3.896,
+                "iterations": 4024,
+                "samples": [7.262, 2.669, 4.922, 3.656, 3.896, 4.266, 2.775, 4.415, 3.682]
+              },
+              {
+                "name": "kit",
+                "median": 4.376,
+                "iterations": 8855,
+                "samples": [7.828, 5.716, 3.301, 4.394, 4.034, 4.376, 4.031, 4.741, 3.669]
+              }
+            ]
+          },
+          {
+            "operation": "a JSON-RPC error: preflight failure with 20 log lines",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 12.119,
+                "iterations": 2451,
+                "samples": [8.009, 13.594, 11.538, 17.258, 17.356, 12.119, 12.587, 7.728, 7.98]
+              },
+              {
+                "name": "kit",
+                "median": 12.207,
+                "iterations": 3418,
+                "samples": [8.496, 18.208, 7.969, 13.713, 15.441, 12.171, 13.858, 12.207, 11.553]
+              }
+            ]
+          },
+          {
+            "operation": "recognise an error among eight codes",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.127,
+                "iterations": 35129,
+                "samples": [0.251, 0.115, 0.111, 0.127, 0.286, 0.11, 0.111, 0.151, 0.18]
+              },
+              {
+                "name": "kit",
+                "median": 0.094,
+                "iterations": 40107,
+                "samples": [0.106, 0.103, 0.09, 0.091, 0.13, 0.092, 0.093, 0.114, 0.094]
+              }
+            ]
+          },
+          {
+            "operation": "a client from five plugins, each with a cleanup, then disposed",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 6.856,
+                "iterations": 3501,
+                "samples": [6.447, 8.498, 6.856, 6.723, 5.987, 6.596, 7.924, 6.98, 7.191]
+              },
+              {
+                "name": "kit",
+                "median": 15.075,
+                "iterations": 904,
+                "samples": [14.628, 18.21, 14.954, 22.737, 15.052, 15.075, 13.605, 29.885, 22.398]
+              }
+            ]
+          },
+          {
+            "operation": "price twelve account sizes from a new client",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 3.806,
+                "iterations": 1811,
+                "samples": [3.581, 3.806, 4.055, 6.394, 3.615, 8.286, 3.411, 3.264, 3.957]
+              },
+              {
+                "name": "kit",
+                "median": 10.12,
+                "iterations": 3192,
+                "samples": [11.203, 10.12, 10.583, 9.457, 15.57, 17.375, 8.789, 7.607, 7.865]
+              }
+            ]
+          }
+        ],
+        "kitProductionBuild": [
+          {
+            "operation": "a failed transaction: an instruction's custom error",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 4.11,
+                "iterations": 6388,
+                "samples": [5.079, 4.461, 8.069, 7.354, 3.308, 3.25, 3.226, 4.11, 3.099]
+              },
+              {
+                "name": "kit",
+                "median": 3.915,
+                "iterations": 5727,
+                "samples": [4.419, 3.751, 3.894, 3.915, 3.713, 3.824, 5.135, 5.43, 5.326]
+              }
+            ]
+          },
+          {
+            "operation": "a failed transaction: insufficient funds for rent",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 5.009,
+                "iterations": 7072,
+                "samples": [5.13, 4.596, 5.009, 4.14, 3.278, 4.918, 6.543, 7.539, 6.667]
+              },
+              {
+                "name": "kit",
+                "median": 4.584,
+                "iterations": 6957,
+                "samples": [5.512, 3.731, 4.544, 3.374, 4.584, 4.314, 7.569, 5.045, 7.613]
+              }
+            ]
+          },
+          {
+            "operation": "a JSON-RPC error: node is behind",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 3.339,
+                "iterations": 4525,
+                "samples": [4.646, 3.339, 2.722, 3.17, 2.697, 3.869, 7.724, 2.904, 4.857]
+              },
+              {
+                "name": "kit",
+                "median": 2.821,
+                "iterations": 3322,
+                "samples": [3.225, 3.197, 2.737, 2.816, 2.821, 3.855, 2.718, 4.548, 2.691]
+              }
+            ]
+          },
+          {
+            "operation": "a JSON-RPC error: preflight failure with 20 log lines",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 8.368,
+                "iterations": 2746,
+                "samples": [8.12, 7.614, 8.368, 9.023, 8.065, 14.222, 13.782, 11.409, 8.059]
+              },
+              {
+                "name": "kit",
+                "median": 12.584,
+                "iterations": 1627,
+                "samples": [12.328, 12.219, 24.288, 12.584, 11.063, 12.068, 19.07, 12.88, 27.205]
+              }
+            ]
+          },
+          {
+            "operation": "recognise an error among eight codes",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 0.111,
+                "iterations": 27933,
+                "samples": [0.111, 0.268, 0.363, 0.109, 0.11, 0.111, 0.133, 0.109, 0.106]
+              },
+              {
+                "name": "kit",
+                "median": 0.093,
+                "iterations": 50167,
+                "samples": [0.141, 0.132, 0.232, 0.208, 0.086, 0.093, 0.084, 0.089, 0.091]
+              }
+            ]
+          },
+          {
+            "operation": "a client from five plugins, each with a cleanup, then disposed",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 7.783,
+                "iterations": 3167,
+                "samples": [12.962, 8.176, 7.783, 8.446, 9.243, 7.27, 6.606, 6.503, 6.239]
+              },
+              {
+                "name": "kit",
+                "median": 18.306,
+                "iterations": 1060,
+                "samples": [13.971, 21.932, 24.642, 18.306, 27.102, 16.579, 13.354, 13.549, 20.932]
+              }
+            ]
+          },
+          {
+            "operation": "price twelve account sizes from a new client",
+            "measurements": [
+              {
+                "name": "artemis",
+                "median": 3.655,
+                "iterations": 3158,
+                "samples": [3.368, 3.863, 8.654, 4.991, 3.674, 3.58, 3.223, 3.655, 3.579]
+              },
+              {
+                "name": "kit",
+                "median": 7.969,
+                "iterations": 2004,
+                "samples": [7.969, 10.388, 16.423, 17.261, 7.073, 7.58, 7.45, 10.966, 7.069]
               }
             ]
           }

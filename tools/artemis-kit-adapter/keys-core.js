@@ -1557,4 +1557,91 @@ function decodeArtemisSignature(signature) {
     return result;
 }
 
-module.exports = { artemisSha256, artemisSha512, createArtemisKeyPair, generateArtemisKeyPair, grindArtemisKeyPair, grindArtemisKeyPairs, verifyArtemisSignature, createArtemisVerifier, isArtemisOnCurve, createArtemisProgramAddress, findArtemisProgramAddress, createArtemisAddressWithSeed, encodeArtemisSignature, decodeArtemisSignature };
+// ---- Key files -------------------------------------------------------------
+
+const KEY_FILE_MOST = 4096;
+/**
+ * A secret key as the file solana-keygen writes and reads: its 64 bytes as a
+ * JSON array of numbers. The file is returned as bytes and never passes
+ * through a string, which could not be cleared afterwards; fill the result
+ * with zeros once it is written. A key whose public half does not belong to
+ * its secret half is refused, since no tool would load the file.
+ */
+function encodeArtemisKeyFile(secret) {
+    const fromPair = secret !== null && typeof secret === "object" && typeof secret.secretKey === "function";
+    const bytes = fromPair ? secret.secretKey() : secret;
+    if (!(bytes instanceof Uint8Array) || bytes.length !== 64) throw new RangeError("Expected a 64-byte secret key or an extractable key pair");
+    const out = new Uint8Array(64 * 4 + 1);
+    let at = 0;
+    try {
+        if (!fromPair) createArtemisKeyPair(bytes).destroy();
+        out[at++] = 91;
+        for (let i = 0; i < 64; i++) {
+            const byte = bytes[i];
+            if (i !== 0) out[at++] = 44;
+            if (byte >= 100) out[at++] = 48 + (byte / 100 | 0);
+            if (byte >= 10) out[at++] = 48 + (byte / 10 | 0) % 10;
+            out[at++] = 48 + byte % 10;
+        }
+        out[at++] = 93;
+        return out.slice(0, at);
+    } finally {
+        out.fill(0);
+        if (fromPair) bytes.fill(0);
+    }
+}
+/**
+ * The 64 secret key bytes in a key file, given as the file's bytes or as
+ * text. Exactly 64 whole numbers from 0 to 255 in one JSON array are
+ * accepted, with JSON's white space between them, and the public half has to
+ * belong to the secret half. An error says where the file went wrong and
+ * never what it held.
+ */
+function decodeArtemisKeyFile(file) {
+    const isText = typeof file === "string";
+    if (!isText && !(file instanceof Uint8Array)) throw new TypeError("Expected the key file as bytes or text");
+    const length = file.length;
+    if (length > KEY_FILE_MOST) throw new RangeError("Too long to be a key file");
+    const at = isText ? i => file.charCodeAt(i) : i => file[i];
+    const out = new Uint8Array(64);
+    const bad = (what, where) => { out.fill(0); return new SyntaxError("Not a key file: " + what + " at position " + where); };
+    let i = 0, count = 0;
+    const skip = () => {
+        for (; i < length; i++) { const c = at(i); if (c !== 32 && c !== 9 && c !== 10 && c !== 13) break; }
+    };
+    skip();
+    if (i >= length || at(i) !== 91) throw bad("expected [", i);
+    i++;
+    for (;;) {
+        skip();
+        const start = i;
+        let value = 0;
+        for (; i < length; i++) {
+            const c = at(i);
+            if (c < 48 || c > 57) break;
+            if (i - start === 3) throw bad("expected a number from 0 to 255", start);
+            value = value * 10 + c - 48;
+        }
+        if (i === start) throw bad("expected a number", i);
+        if (value > 255 || (i - start > 1 && at(start) === 48)) throw bad("expected a number from 0 to 255", start);
+        if (count === 64) throw bad("expected 64 numbers and found more", start);
+        out[count++] = value;
+        skip();
+        const c = i < length ? at(i) : -1;
+        if (c === 93) { i++; break; }
+        if (c !== 44) throw bad("expected , or ]", i);
+        i++;
+    }
+    skip();
+    if (i !== length) throw bad("expected nothing after ]", i);
+    if (count !== 64) throw bad("expected 64 numbers and found " + count, i);
+    try {
+        createArtemisKeyPair(out).destroy();
+    } catch (error) {
+        out.fill(0);
+        throw error;
+    }
+    return out;
+}
+
+module.exports = { artemisSha256, artemisSha512, createArtemisKeyPair, generateArtemisKeyPair, grindArtemisKeyPair, grindArtemisKeyPairs, verifyArtemisSignature, createArtemisVerifier, isArtemisOnCurve, createArtemisProgramAddress, findArtemisProgramAddress, createArtemisAddressWithSeed, encodeArtemisSignature, decodeArtemisSignature, encodeArtemisKeyFile, decodeArtemisKeyFile };

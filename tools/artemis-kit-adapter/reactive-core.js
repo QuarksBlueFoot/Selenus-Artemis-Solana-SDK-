@@ -533,6 +533,105 @@ function iterateArtemisStore(store, signal, shouldYield) {
     };
 }
 
+/**
+ * One request and one subscription for the same thing, as an account is read
+ * once and then watched, read as one async iterable of
+ * { context: { slot }, value }. Each answer carries the slot it was true at,
+ * and one older than the newest already taken is dropped, so a slow request
+ * never follows a newer notification. Nothing is sent until the first value
+ * is asked for. The iteration ends when the request has answered and the
+ * subscription has ended, or when the signal aborts; a failure of either
+ * source ends it with that error, after the values that arrived before it.
+ */
+function iterateArtemisSlotTracked(input) {
+    if (input === null || typeof input !== "object") throw new TypeError("Expected the request, the subscription and their mappers");
+    const { abortSignal, rpcRequest, rpcValueMapper, rpcSubscriptionRequest, rpcSubscriptionValueMapper } = input;
+    requireSignal(abortSignal);
+    if (abortSignal === undefined) throw new TypeError("Expected an AbortSignal");
+    if (rpcRequest === null || typeof rpcRequest !== "object" || typeof rpcRequest.send !== "function") throw new TypeError("Expected rpcRequest with send()");
+    if (rpcSubscriptionRequest === null || typeof rpcSubscriptionRequest !== "object" || typeof rpcSubscriptionRequest.subscribe !== "function") {
+        throw new TypeError("Expected rpcSubscriptionRequest with subscribe()");
+    }
+    if (typeof rpcValueMapper !== "function" || typeof rpcSubscriptionValueMapper !== "function") throw new TypeError("Expected a mapper for each source");
+    const most = backlogOf(input), abort = createAbort();
+    let started = false, live = false, lastSlot = -1, requestDone = false, streamDone = false, source = null, unlink = null;
+    const stop = () => {
+        if (!live) return;
+        live = false;
+        if (unlink !== null) unlink();
+        abort.abort();
+        const reading = source;
+        source = null;
+        // The subscription is told to end by the signal; one that also has return() is released that way too.
+        if (reading !== null && typeof reading.return === "function") {
+            try { Promise.resolve(reading.return()).then(undefined, () => {}); } catch { /* It was ending anyway. */ }
+        }
+    };
+    const queue = createQueue(stop, most);
+    const end = outcome => { stop(); queue.end(outcome); };
+    const fail = error => { if (live) end({ error }); };
+    const accept = (answer, map) => {
+        const slot = answer.context.slot;
+        if (slot < lastSlot) return;
+        const value = map(answer.value);
+        lastSlot = slot;
+        queue.push({ context: { slot }, value });
+    };
+    const settle = () => { if (live && requestDone && streamDone) end(); };
+    const start = () => {
+        started = true;
+        if (abortSignal.aborted) { queue.end(); return; }
+        live = true;
+        unlink = whenAborted(abortSignal, () => end());
+        const options = { abortSignal: abort.signal };
+        let sending, subscribing;
+        try {
+            sending = rpcRequest.send(options);
+            subscribing = rpcSubscriptionRequest.subscribe(options);
+        } catch (error) {
+            fail(error);
+            return;
+        }
+        Promise.resolve(sending).then(answer => {
+            if (!live) return;
+            accept(answer, rpcValueMapper);
+            requestDone = true;
+            settle();
+        }).then(undefined, fail);
+        Promise.resolve(subscribing).then(notifications => {
+            if (!live) return;
+            const reading = notifications[Symbol.asyncIterator]();
+            source = reading;
+            // Each read is a chain of its own, so a long subscription does not grow one.
+            const pump = () => {
+                Promise.resolve(reading.next()).then(step => {
+                    if (!live) return;
+                    if (step.done) {
+                        source = null;
+                        streamDone = true;
+                        settle();
+                        return;
+                    }
+                    accept(step.value, rpcSubscriptionValueMapper);
+                    pump();
+                }).then(undefined, fail);
+            };
+            pump();
+        }).then(undefined, fail);
+    };
+    return {
+        next() {
+            if (!started) start();
+            return queue.iterator.next();
+        },
+        return(value) {
+            started = true;
+            return queue.iterator.return(value);
+        },
+        [Symbol.asyncIterator]() { return this; }
+    };
+}
+
 // ---- A store around a stream ----------------------------------------------
 
 /** One connection of a stream store: what to stop, and whether it still counts. */
@@ -738,4 +837,4 @@ function selectArtemisStore(store, select, isEqual) {
     });
 }
 
-module.exports = { createArtemisActionStore, createArtemisStreamStore, createArtemisSlotTrackedStore, selectArtemisStore, createArtemisDataPublisher, artemisDataPublisherFromEventTarget, demultiplexArtemisDataPublisher, iterateArtemisDataPublisher, iterateArtemisStore, ArtemisReactiveError };
+module.exports = { createArtemisActionStore, createArtemisStreamStore, createArtemisSlotTrackedStore, selectArtemisStore, createArtemisDataPublisher, artemisDataPublisherFromEventTarget, demultiplexArtemisDataPublisher, iterateArtemisDataPublisher, iterateArtemisStore, iterateArtemisSlotTracked, ArtemisReactiveError };

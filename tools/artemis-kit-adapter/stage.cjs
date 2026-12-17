@@ -12,7 +12,7 @@ const coreModules = [
     ["text", "text-core", "module.exports = { createArtemisTextCodec };"],
     ["binary", "binary-core", "module.exports = { compileArtemisLayout, asArtemisCodec, offsetArtemisCodec };"],
     ["address", "address-core", "module.exports = { decodeArtemisAddress, encodeArtemisAddress };"],
-    ["keys", "keys-core", "module.exports = { artemisSha256, artemisSha512, createArtemisKeyPair, generateArtemisKeyPair, grindArtemisKeyPair, grindArtemisKeyPairs, verifyArtemisSignature, createArtemisVerifier, isArtemisOnCurve, createArtemisProgramAddress, findArtemisProgramAddress, createArtemisAddressWithSeed, encodeArtemisSignature, decodeArtemisSignature };"],
+    ["keys", "keys-core", "module.exports = { artemisSha256, artemisSha512, createArtemisKeyPair, generateArtemisKeyPair, grindArtemisKeyPair, grindArtemisKeyPairs, verifyArtemisSignature, createArtemisVerifier, isArtemisOnCurve, createArtemisProgramAddress, findArtemisProgramAddress, createArtemisAddressWithSeed, encodeArtemisSignature, decodeArtemisSignature, encodeArtemisKeyFile, decodeArtemisKeyFile };"],
     ["webcrypto", "webcrypto-core", "module.exports = { createArtemisSubtleCrypto, installArtemisWebCrypto, isArtemisCryptoKey };"],
     ["legacy", "legacy-core", "module.exports = { LEGACY_WIRE_LIMITS, prepareArtemisLegacy, compileArtemisLegacy, inspectArtemisLegacyTransaction, selectArtemisLookupCoverage };"],
     ["transaction", "kit-transaction-core", "module.exports = { compileArtemisKitTransaction, measureArtemisKitTransaction, encodeArtemisKitTransaction, decodeArtemisKitTransaction, decompileArtemisKitTransactionMessage, compressArtemisKitTransactionMessage, createArtemisKitTransactionMeter };"],
@@ -31,9 +31,11 @@ const coreModules = [
     ["introspection", "introspection-core", "module.exports = { readArtemisTransaction, walkArtemisInstructions, nestArtemisInstructions, parseArtemisInstructions, ArtemisIntrospectionError };"],
     ["lookup-tables", "lookup-tables-core", "module.exports = { fetchArtemisLookupTables, decodeArtemisLookupTable, artemisLookupTableAddressesAt, decompileArtemisKitTransactionMessageFetchingLookupTables, ArtemisLookupTableError };"],
     ["amounts", "amounts-core", "module.exports = { artemisDecimalAmounts, artemisBinaryAmounts, artemisTokenAmounts, artemisSolAmounts, artemisSol, artemisLamportsToSol, artemisSolToLamports, addArtemisAmounts, subtractArtemisAmounts, sumArtemisAmounts, multiplyArtemisAmount, divideArtemisAmount, shareOfArtemisAmount, splitArtemisAmount, negateArtemisAmount, absoluteArtemisAmount, compareArtemisAmounts, rescaleArtemisAmount, toSignedArtemisAmount, toUnsignedArtemisAmount, artemisAmountToString, formatArtemisAmount, artemisAmountToNumber, ArtemisAmountError };"],
-    ["reactive", "reactive-core", "module.exports = { createArtemisActionStore, createArtemisStreamStore, createArtemisSlotTrackedStore, selectArtemisStore, createArtemisDataPublisher, artemisDataPublisherFromEventTarget, demultiplexArtemisDataPublisher, iterateArtemisDataPublisher, iterateArtemisStore, ArtemisReactiveError };"],
+    ["reactive", "reactive-core", "module.exports = { createArtemisActionStore, createArtemisStreamStore, createArtemisSlotTrackedStore, selectArtemisStore, createArtemisDataPublisher, artemisDataPublisherFromEventTarget, demultiplexArtemisDataPublisher, iterateArtemisDataPublisher, iterateArtemisStore, iterateArtemisSlotTracked, ArtemisReactiveError };"],
     ["typed-signers", "typed-signers-core", "module.exports = { ARTEMIS_TYPED_SIGNER_PROPOSAL, ARTEMIS_SIGNATURE_SCHEMES, PROPOSED_V2_LIMITS, artemisShake128, artemisShake256, createArtemisMlDsaKeyPair, generateArtemisMlDsaKeyPair, createArtemisMlDsaVerifier, verifyArtemisMlDsaSignature, findArtemisTypedSignerAddress, createArtemisTypedSignerAddress, measureArtemisV2, compileArtemisV2, inspectArtemisV2Transaction, signArtemisV2Transaction, createArtemisV2Verifier, verifyArtemisV2Transaction };"],
-    ["confirmation", "confirmation-core", "module.exports = { createArtemisConfirmationTracker, createArtemisTransactionMessageSender, ArtemisConfirmationError };"]
+    ["confirmation", "confirmation-core", "module.exports = { createArtemisConfirmationTracker, createArtemisTransactionMessageSender, ArtemisConfirmationError };"],
+    ["errors", "errors-core", "module.exports = { ARTEMIS_SOLANA_ERROR_CODES, ArtemisSolanaError, isArtemisSolanaError, artemisSolanaErrorName, artemisErrorFromJsonRpcError, artemisErrorFromTransactionError, artemisErrorFromInstructionError, unwrapArtemisSimulationError, toArtemisSolanaError, encodeArtemisSolanaErrorContext, decodeArtemisSolanaErrorContext, decodeArtemisSolanaErrorMessage };"],
+    ["client", "client-core", "module.exports = { createArtemisClient, extendArtemisClient, withArtemisCleanup, disposeArtemisClient, buildArtemisClient, createArtemisMinimumBalance, createArtemisAccountFetching, createArtemisRpcInterfaces };"]
 ];
 const signerFooter = "module.exports = { createArtemisKitPartialSigner, createArtemisKitSendingSigner, ArtemisKitSubmissionError };";
 
@@ -135,6 +137,14 @@ function stagePackage(destination, independent) {
     write("key-pool.d.mts", poolTypes.replace("./keys.cjs", "./keys.mjs"));
     pkg.exports["./key-pool"] = { node: exportFor("key-pool") };
     pkg.files.push("key-pool.cjs", "key-pool.mjs", "key-pool.d.cts", "key-pool.d.mts", "key-worker.cjs");
+    // Key files need a file system, so they are a Node entry of their own beside the portable text form in /keys.
+    const fileTypes = fs.readFileSync(path.join(__dirname, "key-files.d.cts"), "utf8");
+    write("key-files.cjs", fs.readFileSync(path.join(__dirname, "key-files.cjs"), "utf8").replace("./keys-core.js", "./keys.cjs"));
+    write("key-files.mjs", 'export { writeArtemisKeyFile, readArtemisKeyFile } from "./key-files.cjs";\n');
+    write("key-files.d.cts", fileTypes);
+    write("key-files.d.mts", fileTypes.replace("./keys.cjs", "./keys.mjs"));
+    pkg.exports["./key-files"] = { node: exportFor("key-files") };
+    pkg.files.push("key-files.cjs", "key-files.mjs", "key-files.d.cts", "key-files.d.mts");
     write("package.json", JSON.stringify(pkg, null, 2) + "\n");
     fs.copyFileSync(path.join(__dirname, independent ? "CORE_README.md" : "README.md"), path.join(destination, "README.md"));
     fs.copyFileSync(path.join(root, "LICENSE"), path.join(destination, "LICENSE"));

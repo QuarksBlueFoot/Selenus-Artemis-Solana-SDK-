@@ -820,3 +820,255 @@ test("what a store keeps: its value under a refused connection, and no error onc
     assert.equal(ended, 2);
     assert.deepEqual(await iterator.next(), { done: true, value: undefined });
 });
+
+// ---- One request and one subscription as an iterable -----------------------
+
+/** A subscription that is fed by hand, and a request answered by hand, each remembering how it was used. */
+function sources() {
+    const waiting = [], items = [], answer = deferred();
+    const used = { sent: 0, subscribed: 0, returned: 0, signals: [] };
+    let ended = false, failure = null;
+    const finish = () => { while (waiting.length !== 0) waiting.shift().resolve({ done: true, value: undefined }); };
+    const iterator = {
+        next() {
+            if (items.length !== 0) return Promise.resolve({ done: false, value: items.shift() });
+            if (failure !== null) return Promise.reject(failure.error);
+            if (ended) return Promise.resolve({ done: true, value: undefined });
+            return new Promise((resolve, reject) => { waiting.push({ resolve, reject }); });
+        },
+        return() { used.returned++; ended = true; finish(); return Promise.resolve({ done: true, value: undefined }); }
+    };
+    return {
+        used, answer,
+        notify(slot, value) {
+            const item = { context: { slot }, value };
+            if (waiting.length !== 0) waiting.shift().resolve({ done: false, value: item }); else items.push(item);
+        },
+        end() { ended = true; finish(); },
+        fail(error) { failure = { error }; while (waiting.length !== 0) waiting.shift().reject(error); },
+        input(signal, extra) {
+            return {
+                abortSignal: signal,
+                rpcRequest: { send(options) { used.sent++; used.signals.push(options.abortSignal); return answer.promise; } },
+                rpcValueMapper: value => "read:" + value,
+                rpcSubscriptionRequest: { subscribe(options) { used.subscribed++; used.signals.push(options.abortSignal); return Promise.resolve({ [Symbol.asyncIterator]: () => iterator }); } },
+                rpcSubscriptionValueMapper: value => "told:" + value,
+                ...extra
+            };
+        }
+    };
+}
+const slotted = (slot, value) => ({ context: { slot }, value });
+
+test("a request and a subscription are read as one iterable that never goes back in time", async () => {
+    const source = sources(), abort = controller();
+    const values = reactive.iterateArtemisSlotTracked(source.input(abort.signal));
+    assert.equal(values[Symbol.asyncIterator](), values);
+    // Like a generator, nothing is asked of either source until a value is asked for.
+    await tick();
+    assert.deepEqual([source.used.sent, source.used.subscribed], [0, 0]);
+    const first = values.next();
+    assert.deepEqual([source.used.sent, source.used.subscribed], [1, 1]);
+    assert.equal(source.used.signals[0], source.used.signals[1]);
+    assert.notEqual(source.used.signals[0], abort.signal);
+
+    source.notify(7n, "a");
+    assert.deepEqual(await first, { done: false, value: slotted(7n, "told:a") });
+    // The request answers late with an older slot: it is dropped, and its mapper is not run for it.
+    source.answer.resolve(slotted(5n, "old"));
+    source.notify(7n, "b");
+    source.notify(6n, "stale");
+    source.notify(9n, "c");
+    assert.deepEqual(await values.next(), { done: false, value: slotted(7n, "told:b") });
+    assert.deepEqual(await values.next(), { done: false, value: slotted(9n, "told:c") });
+    // Both sources done is the end, and the end is final.
+    const last = values.next();
+    source.end();
+    assert.deepEqual(await last, { done: true, value: undefined });
+    assert.deepEqual(await values.next(), { done: true, value: undefined });
+    assert.equal(source.used.signals[0].aborted, true);
+    assert.equal(abort.signal.listening, 0);
+
+    // The request first: its value leads, and a notification from before it is dropped.
+    const again = sources();
+    const more = reactive.iterateArtemisSlotTracked(again.input(controller().signal));
+    const head = more.next();
+    again.answer.resolve(slotted(5, "now"));
+    assert.deepEqual(await head, { done: false, value: slotted(5, "read:now") });
+    again.notify(4, "before");
+    again.notify(5, "same");
+    assert.deepEqual(await more.next(), { done: false, value: slotted(5, "told:same") });
+    // The request has answered, so the subscription ending is the end.
+    again.end();
+    assert.deepEqual(await more.next(), { done: true, value: undefined });
+
+    // The subscription ends before the request has answered: the answer is still waited for and read, and then it is the end.
+    const early = sources();
+    const tail = reactive.iterateArtemisSlotTracked(early.input(controller().signal));
+    const only = tail.next();
+    await tick();
+    early.end();
+    await tick();
+    assert.equal(early.used.signals[0].aborted, false);
+    early.answer.resolve(slotted(3, "late"));
+    assert.deepEqual(await only, { done: false, value: slotted(3, "read:late") });
+    assert.deepEqual(await tail.next(), { done: true, value: undefined });
+    assert.equal(early.used.signals[0].aborted, true);
+});
+
+test("the iterable ends without an error when its signal aborts or its reader leaves", async () => {
+    // Aborted before the first read: nothing is sent.
+    const never = sources(), gone = controller();
+    gone.abort();
+    assert.deepEqual(await reactive.iterateArtemisSlotTracked(never.input(gone.signal)).next(), { done: true, value: undefined });
+    assert.deepEqual([never.used.sent, never.used.subscribed], [0, 0]);
+
+    // Aborted while waiting: the read ends, both sources are told, and the subscription is released.
+    const source = sources(), abort = controller();
+    const values = reactive.iterateArtemisSlotTracked(source.input(abort.signal));
+    const waitingRead = values.next();
+    await tick();
+    abort.abort(new Error("left the screen"));
+    assert.deepEqual(await waitingRead, { done: true, value: undefined });
+    assert.equal(source.used.signals[0].aborted, true);
+    assert.equal(source.used.returned, 1);
+    assert.equal(abort.signal.listening, 0);
+    // What arrives afterwards goes nowhere.
+    source.notify(9, "late");
+    source.answer.resolve(slotted(9, "late"));
+    await tick();
+    assert.deepEqual(await values.next(), { done: true, value: undefined });
+
+    // What was already waiting to be read when the signal aborted is still read.
+    const full = sources(), stop = controller();
+    const held = reactive.iterateArtemisSlotTracked(full.input(stop.signal));
+    const one = held.next();
+    full.notify(1, "a");
+    full.notify(2, "b");
+    await one;
+    await tick();
+    stop.abort();
+    assert.deepEqual(await held.next(), { done: false, value: slotted(2, "told:b") });
+    assert.deepEqual(await held.next(), { done: true, value: undefined });
+
+    // The reader leaves: return() ends it at once and drops what was waiting.
+    const left = sources(), open = controller();
+    const reading = reactive.iterateArtemisSlotTracked(left.input(open.signal));
+    const start = reading.next();
+    left.notify(1, "a");
+    left.notify(2, "b");
+    await start;
+    await tick();
+    assert.deepEqual(await reading.return("bye"), { done: true, value: "bye" });
+    assert.equal(left.used.signals[0].aborted, true);
+    assert.equal(left.used.returned, 1);
+    assert.equal(open.signal.listening, 0);
+    assert.deepEqual(await reading.next(), { done: true, value: undefined });
+    // A subscription that opens only after the reader has left is not read.
+    let opened = 0, openLate;
+    const slowly = reactive.iterateArtemisSlotTracked(sources().input(controller().signal, {
+        rpcSubscriptionRequest: { subscribe: () => new Promise(resolve => { openLate = () => resolve({ [Symbol.asyncIterator]() { opened++; return { next: () => new Promise(() => {}) }; } }); }) }
+    }));
+    const unanswered = slowly.next();
+    await tick();
+    await slowly.return();
+    openLate();
+    await tick();
+    assert.equal(opened, 0);
+    assert.deepEqual(await unanswered, { done: true, value: undefined });
+    // Leaving before the first read means nothing is ever sent.
+    const unused = sources();
+    const quiet = reactive.iterateArtemisSlotTracked(unused.input(controller().signal));
+    await quiet.return();
+    assert.deepEqual(await quiet.next(), { done: true, value: undefined });
+    assert.deepEqual([unused.used.sent, unused.used.subscribed], [0, 0]);
+    // for await leaves the same way.
+    const looped = sources(), loop = controller();
+    const seen = [];
+    const feeding = (async () => { await tick(); looped.notify(1, "a"); await tick(); looped.notify(2, "b"); })();
+    for await (const item of reactive.iterateArtemisSlotTracked(looped.input(loop.signal))) {
+        seen.push(item.value);
+        if (seen.length === 2) break;
+    }
+    await feeding;
+    assert.deepEqual(seen, ["told:a", "told:b"]);
+    assert.equal(looped.used.signals[0].aborted, true);
+    assert.equal(loop.signal.listening, 0);
+});
+
+test("a failure of either source ends the iterable with it, after what arrived before", async () => {
+    // The subscription fails with two values unread: they are read first, then the error, then nothing.
+    const source = sources(), abort = controller();
+    const values = reactive.iterateArtemisSlotTracked(source.input(abort.signal));
+    const first = values.next();
+    source.notify(1, "a");
+    await first;
+    source.notify(2, "b");
+    source.notify(3, "c");
+    await tick();
+    const dropped = new Error("socket closed");
+    source.fail(dropped);
+    await tick();
+    assert.equal(source.used.signals[0].aborted, true);
+    assert.equal(abort.signal.listening, 0);
+    assert.deepEqual(await values.next(), { done: false, value: slotted(2, "told:b") });
+    assert.deepEqual(await values.next(), { done: false, value: slotted(3, "told:c") });
+    assert.deepEqual(await outcome(values.next()), { error: dropped });
+    assert.deepEqual(await values.next(), { done: true, value: undefined });
+
+    // The request fails while a read waits.
+    const failing = sources();
+    const reading = reactive.iterateArtemisSlotTracked(failing.input(controller().signal));
+    const waitingRead = outcome(reading.next());
+    const refused = new Error("429");
+    failing.answer.reject(refused);
+    assert.deepEqual(await waitingRead, { error: refused });
+    assert.equal(failing.used.returned, 1);
+
+    // A mapper that throws, a source that throws at once, and one that hands back no iterable are failures like any other.
+    const thrown = new Error("cannot map");
+    for (const extra of [
+        { rpcSubscriptionValueMapper() { throw thrown; } },
+        { rpcRequest: { send() { throw thrown; } } },
+        { rpcSubscriptionRequest: { subscribe() { throw thrown; } } },
+        { rpcSubscriptionRequest: { subscribe: () => Promise.reject(thrown) } }
+    ]) {
+        const each = sources(), signal = controller();
+        const iterable = reactive.iterateArtemisSlotTracked(each.input(signal.signal, extra));
+        const read = outcome(iterable.next());
+        each.notify(1, "a");
+        assert.deepEqual(await read, { error: thrown });
+        assert.equal(signal.signal.listening, 0);
+    }
+    const noIterable = sources();
+    const broken = reactive.iterateArtemisSlotTracked(noIterable.input(controller().signal, { rpcSubscriptionRequest: { subscribe: () => Promise.resolve({}) } }));
+    assert.ok((await outcome(broken.next())).error instanceof TypeError);
+    const mapped = sources();
+    const requestMapper = reactive.iterateArtemisSlotTracked(mapped.input(controller().signal, { rpcValueMapper() { throw thrown; } }));
+    const pendingRead = outcome(requestMapper.next());
+    mapped.answer.resolve(slotted(1, "x"));
+    assert.deepEqual(await pendingRead, { error: thrown });
+
+    // A reader that falls further behind than it allowed is told so.
+    const flood = sources();
+    const bounded = reactive.iterateArtemisSlotTracked(flood.input(controller().signal, { maxBacklog: 2 }));
+    const head = bounded.next();
+    for (let slot = 1; slot <= 4; slot++) flood.notify(slot, "v" + slot);
+    assert.deepEqual(await head, { done: false, value: slotted(1, "told:v1") });
+    await tick();
+    const behind = await outcome(bounded.next());
+    assert.ok(behind.error instanceof reactive.ArtemisReactiveError);
+    assert.equal(behind.error.reason, "backlog");
+    assert.equal(flood.used.signals[0].aborted, true);
+});
+
+test("what the slot-tracked iterable is given is checked before anything is sent", () => {
+    const good = () => sources().input(controller().signal);
+    assert.throws(() => reactive.iterateArtemisSlotTracked(null), TypeError);
+    assert.throws(() => reactive.iterateArtemisSlotTracked({ ...good(), abortSignal: undefined }), TypeError);
+    assert.throws(() => reactive.iterateArtemisSlotTracked({ ...good(), abortSignal: {} }), TypeError);
+    for (const key of ["rpcRequest", "rpcSubscriptionRequest", "rpcValueMapper", "rpcSubscriptionValueMapper"]) {
+        for (const bad of [undefined, null, 5, {}]) assert.throws(() => reactive.iterateArtemisSlotTracked({ ...good(), [key]: bad }), TypeError, key);
+    }
+    for (const maxBacklog of [0, -1, 1.5, NaN, "2"]) assert.throws(() => reactive.iterateArtemisSlotTracked({ ...good(), maxBacklog }), RangeError);
+});

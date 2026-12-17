@@ -147,3 +147,97 @@ test("a search steps along the curve to the same keys on every engine", async ()
     }
     assert.equal(hex(keys.artemisSha256(Uint8Array.from(found.join(","), character => character.charCodeAt(0)))), "33ddfb6ea818d52fc959d202d7b86b22a046c605d0c45ca639aeecfd62d99b4c");
 });
+
+test("a key file is written and read as the same text on every engine", () => {
+    const source = stream(0xf11e);
+    const ascii = bytes => String.fromCharCode.apply(null, bytes);
+    for (let round = 0; round < 24; round++) {
+        const pair = keys.createArtemisKeyPair(source.bytes(32), { extractable: true });
+        const secret = pair.secretKey();
+        // The file is the array as JSON writes it: no spaces, no leading zeros.
+        const file = keys.encodeArtemisKeyFile(secret);
+        assert.ok(file instanceof Uint8Array);
+        assert.equal(ascii(file), JSON.stringify(Array.from(secret)));
+        assert.deepEqual(keys.encodeArtemisKeyFile(pair), file);
+        // Bytes or text, and with the white space JSON allows, it reads back to the same 64 bytes.
+        assert.deepEqual(keys.decodeArtemisKeyFile(file), secret);
+        assert.deepEqual(keys.decodeArtemisKeyFile(ascii(file)), secret);
+        assert.deepEqual(keys.decodeArtemisKeyFile(" \t[\r\n " + Array.from(secret).join(" ,\n\t") + " ]\r\n"), secret);
+        assert.deepEqual(keys.decodeArtemisKeyFile(JSON.stringify(Array.from(secret), null, 4)), secret);
+        // What was given is not changed by writing it, and the copy handed back is the caller's to clear.
+        assert.deepEqual(secret, pair.secretKey());
+        keys.decodeArtemisKeyFile(file).fill(0);
+        assert.deepEqual(keys.decodeArtemisKeyFile(file), secret);
+    }
+    // The longest file a key can have, every number of three digits, and a file as long as is read at all.
+    const longSeed = new Uint8Array(32).fill(200);
+    longSeed.set([100, 118, 198, 235]);   // found by searching: one key in about eight million has no byte under 100
+    const longest = keys.createArtemisKeyPair(longSeed, { extractable: true }).secretKey();
+    assert.equal(longest.every(byte => byte >= 100), true);
+    assert.equal(keys.encodeArtemisKeyFile(longest).length, 257);
+    assert.equal(ascii(keys.encodeArtemisKeyFile(longest)), JSON.stringify(Array.from(longest)));
+    assert.deepEqual(keys.decodeArtemisKeyFile(keys.encodeArtemisKeyFile(longest)), longest);
+    assert.deepEqual(keys.decodeArtemisKeyFile(" ".repeat(4096 - 257) + ascii(keys.encodeArtemisKeyFile(longest))), longest);
+    assert.throws(() => keys.decodeArtemisKeyFile(" ".repeat(4097 - 257) + ascii(keys.encodeArtemisKeyFile(longest))), RangeError);
+    // Every byte value is written as itself.
+    for (const fill of [0, 1, 9, 10, 99, 100, 101, 199, 200, 255]) {
+        const secret = keys.createArtemisKeyPair(new Uint8Array(32).fill(fill), { extractable: true }).secretKey();
+        assert.equal(ascii(keys.encodeArtemisKeyFile(secret)), "[" + Array.from(secret).join(",") + "]");
+    }
+});
+
+test("a key file that is not one is refused by where it went wrong, never by what it held", () => {
+    const pair = keys.createArtemisKeyPair(new Uint8Array(32).fill(7), { extractable: true });
+    const secret = Array.from(pair.secretKey());
+    const text = JSON.stringify(secret), where = message => Number(/ at position (\d+)$/.exec(message)[1]);
+    const refused = (file, kind, position) => {
+        let error = null;
+        try { keys.decodeArtemisKeyFile(file); } catch (thrown) { error = thrown; }
+        assert.ok(error instanceof kind, String(file).slice(0, 40) + ": " + (error && error.message));
+        if (position !== undefined) assert.equal(where(error.message), position, error.message);
+        // No number from the file is repeated in the message, apart from the position and a count.
+        assert.equal(/\b7,7\b/.test(error.message), false);
+        return error;
+    };
+    refused("", SyntaxError, 0);
+    refused("   ", SyntaxError, 3);
+    refused("{" + text.slice(1), SyntaxError, 0);
+    refused("﻿" + text, SyntaxError, 0);
+    refused("[]", SyntaxError, 1);
+    refused("[,", SyntaxError, 1);
+    refused(text.slice(0, -1), SyntaxError, text.length - 1);
+    refused(text + "]", SyntaxError, text.length);
+    refused(text + "\n[1]", SyntaxError, text.length + 1);
+    refused(text.replace(",", ",,"), SyntaxError, 3);
+    refused(text.replace(",", ";"), SyntaxError, 2);
+    refused(text.replace("[7", "[07"), SyntaxError, 1);
+    refused(text.replace("[7", "[-7"), SyntaxError, 1);
+    refused(text.replace("[7", "[7.0"), SyntaxError, 2);
+    refused(text.replace("[7", "[7e0"), SyntaxError, 2);
+    refused(text.replace("[7", "[7:"), SyntaxError, 2);
+    refused(text.replace("[7", "[7/"), SyntaxError, 2);
+    refused(text.replace("[7", "[\"7\""), SyntaxError, 1);
+    refused(text.replace("[7", "[256"), SyntaxError, 1);
+    refused(text.replace("[7", "[1000"), SyntaxError, 1);
+    refused(text.replace("[7", "[null"), SyntaxError, 1);
+    // One number short and one number over.
+    assert.match(refused(JSON.stringify(secret.slice(0, 63)), SyntaxError).message, /expected 64 numbers and found 63/);
+    assert.match(refused(JSON.stringify(secret.concat([1])), SyntaxError).message, /expected 64 numbers and found more/);
+    assert.match(refused(JSON.stringify(secret.slice(0, 32)), SyntaxError).message, /found 32/);
+    // 64 numbers that are not a key pair: the public half has to belong to the secret half.
+    const other = Array.from(keys.createArtemisKeyPair(new Uint8Array(32).fill(8)).publicKey);
+    refused(JSON.stringify(secret.slice(0, 32).concat(other)), RangeError);
+    for (const index of [0, 31, 32, 63]) {
+        const changed = secret.slice();
+        changed[index] ^= 1;
+        refused(JSON.stringify(changed), RangeError);
+    }
+    refused("[" + "1,".repeat(3000) + "1]", RangeError);
+    refused(new Uint8Array(5000), RangeError);
+    for (const bad of [undefined, null, 5, secret, {}, new Uint16Array(4)]) assert.throws(() => keys.decodeArtemisKeyFile(bad), TypeError);
+
+    // Writing refuses what could not be read back, and a pair that does not give up its secret.
+    for (const bad of [undefined, null, 5, "key", new Uint8Array(32), new Uint8Array(63), new Uint8Array(65), secret]) assert.throws(() => keys.encodeArtemisKeyFile(bad), RangeError);
+    assert.throws(() => keys.encodeArtemisKeyFile(Uint8Array.from(secret.slice(0, 32).concat(other))), RangeError);
+    assert.throws(() => keys.encodeArtemisKeyFile(keys.createArtemisKeyPair(new Uint8Array(32).fill(7))), /not extractable/);
+});

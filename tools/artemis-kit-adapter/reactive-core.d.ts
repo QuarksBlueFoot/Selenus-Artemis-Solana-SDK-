@@ -179,6 +179,22 @@ export function iterateArtemisStore<TState extends { readonly status: string; re
     shouldYield?: (data: Extract<TState, { readonly status: "loaded" }>["data"]) => boolean
 ): AsyncIterable<Extract<TState, { readonly status: "loaded" }>["data"]>;
 
+/**
+ * One request and one subscription for the same thing as one async iterable of `{ context: { slot }, value }`,
+ * with Kit's argument names. An answer older than the newest already taken is dropped. Nothing is sent until
+ * the first value is asked for. It ends when the request has answered and the subscription has ended, or when
+ * the signal aborts; a failure of either source ends it with that error after the values that arrived before
+ * it. With `maxBacklog`, falling further behind than that fails with reason "backlog". It is read once.
+ */
+export function iterateArtemisSlotTracked<TRpcValue, TSubscriptionValue, TItem>(input: {
+    readonly abortSignal: ArtemisAbortSignalLike;
+    readonly rpcRequest: { send(options?: { readonly abortSignal?: any }): Promise<ArtemisSlotted<TRpcValue>> };
+    readonly rpcValueMapper: (value: TRpcValue) => TItem;
+    readonly rpcSubscriptionRequest: { subscribe(options: { readonly abortSignal: any }): Promise<AsyncIterable<ArtemisSlotted<TSubscriptionValue>>> };
+    readonly rpcSubscriptionValueMapper: (value: TSubscriptionValue) => TItem;
+    readonly maxBacklog?: number;
+}): AsyncIterableIterator<ArtemisSlotted<TItem>>;
+
 export class ArtemisReactiveError extends Error {
     readonly name: "ArtemisReactiveError";
     /** "closed-without-error", "backlog" or "busy". */
