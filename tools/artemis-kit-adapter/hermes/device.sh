@@ -30,7 +30,8 @@ artifacts=(
 )
 # Test files that need Node itself (its crypto, its vm, the file system or an installed package) stay on the desk.
 suites=(address accounts amounts binary binary-bits binary-dependent binary-forms codama confirmation introspection keys-engine kit-transaction legacy
-  lookup-tables offchain plans programs reactive realtime resources rpc-api solana-programs text typed-signers v1 v1-budget v1-capability v1-inspect v1-prepared webcrypto errors client)
+  lookup-tables offchain plans programs reactive realtime resources rpc-api solana-programs text typed-signers v1 v1-budget v1-capability v1-inspect v1-prepared webcrypto errors client
+  promises sysvars)
 
 fail() { echo "device.sh: $*" >&2; exit 1; }
 # Git Bash rewrites arguments that look like paths; device paths must reach adb as written.

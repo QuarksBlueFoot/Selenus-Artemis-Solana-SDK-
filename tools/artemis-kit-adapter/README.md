@@ -1062,6 +1062,10 @@ The /accounts entry point reads accounts through a compiled layout, over any RPC
 | `fetchEncodedAccount` | `fetchArtemisAccount(rpc, address)` | Same record |
 | `fetchEncodedAccount` + `decodeAccount` | `fetchArtemisAccount(rpc, address, layout)` | Same record; a decoding failure names the account |
 | `fetchEncodedAccounts` | `fetchArtemisAccounts(rpc, addresses, layout)` | Any number of addresses. Kit sends one request, and a node refuses more than 100 |
+| `fetchJsonParsedAccount`, `fetchJsonParsedAccounts` | `fetchArtemisParsedAccount(rpc, address)`, `fetchArtemisParsedAccounts(rpc, addresses)` | The node's parsed records, or the bytes of an account it has no parser for; any number of addresses, in requests of 100 |
+| `parseBase64RpcAccount`, `parseBase58RpcAccount`, `parseJsonRpcAccount` | `parseArtemisAccount`, `parseArtemisBase58Account`, `parseArtemisParsedAccount` | The same records from a node's answer. Kit's parsed reader adds `parsedAccountMeta` to the node's own `info`; this one copies it, an array as an array, and leaves the answer as it was. Base58 data is read up to 4,096 bytes, the bound of the core's Base58 codec, where Kit reads any length; a node sends at most 128 bytes as base58 |
+| `decodeAccount` | `decodeArtemisAccount(account, decoder)` | The same record through any object with Kit's `decode`: a Kit decoder, a layout, a sysvar codec. It takes Kit's `Account` and `EncodedAccount` as Kit's does. A failure has Kit's code and context, and the decoder's error as its cause, which Kit drops |
+| `assertAccountExists`, `assertAccountsExist`, `assertAccountDecoded`, `assertAccountsDecoded`, `BASE_ACCOUNT_SIZE` | `assertArtemisAccountExists`, `assertArtemisAccountsExist`, `assertArtemisAccountDecoded`, `assertArtemisAccountsDecoded`, `ARTEMIS_BASE_ACCOUNT_SIZE` | The same checks, with Kit's codes and the addresses Kit names |
 | none | `fetchArtemisAccountFields(rpc, addresses, layout, fields)` | Fetches only the byte range holding the named fields |
 | Filters written by hand from offsets | `findArtemisProgramAccounts`, `artemisAccountFilters` | Size, discriminator and field comparisons come from the layout |
 
@@ -1078,11 +1082,11 @@ const frozen = await findArtemisProgramAccounts(rpc, TOKEN_PROGRAM, tokenAccount
 });
 ```
 
-Reading more than 100 accounts takes several requests, which cannot share one slot. The first answer fixes a slot, and every later request carries it as `minContextSlot`, so no part of the result is older than the first. Parts may be newer. `maxConcurrentRequests` (default 4) bounds how many run at once.
+Reading more than 100 accounts takes several requests, which cannot share one slot. The first answer fixes a slot, and every later request carries it as `minContextSlot`, so no part of the result is older than the first. Parts may be newer. `maxConcurrentRequests` (default 4) bounds how many run at once, and a request that fails ends the call: no request is sent after it, so a node that refuses one part, for its rate limit or a bad address, is not asked for the rest. The list is an ordinary array, as Kit's is, and each record in it is frozen. The records' lamports and owner carry Kit's brands, so a record or a list goes where Kit's `Account` and `MaybeAccount` go.
 
 The filters are the layout's exact size when it has one, each constant such as a discriminator, and each field of `where` encoded as the layout would write it. Adjacent comparisons are joined into one of up to 128 bytes, because nodes cap the number of filters (public devnet refused a fifth). Two layout methods carry this and are usable on their own: `encodeField(name, value)` and `getConstants()`. One caution: an option kept in a fixed slot encodes absence as a zero tag over a zeroed slot, and the token program clears only the tag. `where: { delegate: null }` therefore misses accounts whose slot still holds an old key. To select on absence, pass a `filters` entry that compares the tag alone.
 
-Evidence: against installed Kit, records equal `fetchEncodedAccount`, `fetchEncodedAccounts` and `decodeAccount` with the equivalent Kit codec, on both RPC objects; 230 accounts are read in parts and compared; filters are accepted by Kit's `getProgramAccounts` without a cast. On devnet the same day, the layout's filters selected the two frozen accounts of a stable mint on the node, two fields were fetched as one range, and the whole accounts agreed with the node's own parsed view.
+Evidence: against installed Kit, records equal `fetchEncodedAccount`, `fetchEncodedAccounts` and `decodeAccount` with the equivalent Kit codec, on both RPC objects; 230 accounts are read in parts and compared; filters are accepted by Kit's `getProgramAccounts` without a cast. On devnet the same day, the layout's filters selected the two frozen accounts of a stable mint on the node, two fields were fetched as one range, and the whole accounts agreed with the node's own parsed view. The rest of Kit's account package is put to both libraries in one case: parsed answers with and without their meta, Base58 records and the text Kit refuses, decoding through Kit's clock decoder and through Artemis's, with both libraries' decode functions, the four checks with present, missing and undecoded accounts, and parsed reads of 250 accounts, which Kit asks for in one request and this package in requests of 100, 100 and 50.
 
 ### RPC API benchmark against Kit
 
@@ -1649,15 +1653,167 @@ A client that mixes cleanups registered through both libraries disposes them new
 
 Making a client from five plugins, each with a cleanup, and disposing it took 6.67 µs against 15.6 µs for Kit on Node 26.15.0 and 11.5 µs against 33.8 µs on Node 22.16.0 in the same benchmark, and pricing twelve sizes from a new client, with a node that answers on the next turn of the event loop, 3.41 µs against 9.13 µs and 4.60 µs against 14.1 µs. A client is made once, so the first is not a figure to choose a library by. On Hermes on the Seeker its 11 tests pass (December 16, 2026); the figures there are under [Errors and clients on Hermes](#errors-and-clients-on-hermes).
 
+## Sysvars
+
+The runtime keeps its state in sysvar accounts: the clock, the rent, the epoch schedule, stake history and the rest. Kit's `@solana/sysvars` reads them into records. It has an address for each of the ten sysvars, an encoder, a decoder and a codec for nine of them, a fetcher for each of those nine, and `fetchEncodedSysvarAccount` and `fetchJsonParsedSysvarAccount`. `@solana/kit` depends on the package and does not re-export it. The /sysvars entry point gives the same records from the same bytes, and the same codes and contexts when the bytes are wrong. Then it goes further: it answers what an application asks of these accounts without decoding them, works out on the device what a node used to be asked, and fetches several sysvars at one slot.
+
+```ts
+import { artemisEpochSchedule, artemisRentExemptMinimum, fetchArtemisStakeActivations, fetchArtemisSysvars } from '@selenus/artemis-core/sysvars';
+
+// The clock, the rent and stake history of one slot, from one request; stake history is read where it lies.
+const { slot, clock, rent, stakeHistory } = await fetchArtemisSysvars(rpc, ['clock', 'rent', 'stakeHistory'], { inPlace: true });
+const reserve = artemisRentExemptMinimum(rent, 165);      // what getMinimumBalanceForRentExemption answers, without asking
+const lastEpoch = stakeHistory.find(clock.epoch - 1n);     // the cluster's stake in that epoch, from a few reads of the bytes
+
+// Epoch arithmetic from the node's schedule.
+const schedule = artemisEpochSchedule(await rpc.getEpochSchedule().send());
+const [epoch, slotIndex] = schedule.getEpochAndSlotIndex(slot);
+
+// What getStakeActivation answered before Agave 2.0 removed it, for any number of stake accounts, all from one slot.
+const { activations } = await fetchArtemisStakeActivations(rpc, stakeAccounts);
+```
+
+| Kit 8.6.0 | Artemis | Result |
+| --- | --- | --- |
+| `SYSVAR_CLOCK_ADDRESS` and the nine other addresses | `ARTEMIS_SYSVAR_ADDRESSES` | The same ten in one frozen object, each typed as Kit's `Address` of its text |
+| `getSysvarClockCodec`, `getSysvarClockDecoder`, `getSysvarClockEncoder` and the 24 others | `artemisSysvarCodec(name)` | Kit's `encode`, `decode`, `read`, `write` and size in one object for each sysvar: Kit's records, field for field and key for key, and Kit's bytes |
+| `fetchSysvarClock` and the eight other fetchers | `fetchArtemisSysvar(rpc, name, config)` | The same request and record. A missing account is Kit's `ACCOUNT_NOT_FOUND` and one that does not decode Kit's `FAILED_TO_DECODE_ACCOUNT`, with the decoder's error kept as its cause |
+| `fetchEncodedSysvarAccount`, `fetchJsonParsedSysvarAccount` | `fetchArtemisAccount` and `fetchArtemisParsedAccount` from /accounts, with an address from `ARTEMIS_SYSVAR_ADDRESSES` | The same records |
+| A fetch for each sysvar, each answered at its own slot | `fetchArtemisSysvars(rpc, names, config)` | Any of the nine from one `getMultipleAccounts` request, with the slot they all describe. A list written out is typed as those records; a list known only when the code runs, as records that may be absent |
+| Decode the account, then search the records | `readArtemisSlotHistory`, `readArtemisSlotHashes`, `readArtemisStakeHistory`, or `inPlace: true` when fetching | Readers over the account's bytes: whether a slot had a block, a slot's hash, an epoch's stake, with the runtime's answers for the lists a cluster keeps, nothing decoded and nothing copied |
+| None; a node's `getEpochInfo` | `artemisEpochSchedule(schedule)` | A slot's epoch and its index in the epoch, an epoch's first slot, last slot and length, and the epoch whose leader schedule a slot fixes, as solana-epoch-schedule 3.4.0 works them out, warmup included |
+| None; a node's `getMinimumBalanceForRentExemption` | `artemisRentExemptMinimum(rent, space)` | The node's answer, from the rent sysvar, without a request |
+| None; a node's `getStakeActivation`, removed in Agave 2.0 | `artemisStakeActivation(stake, options)`, `fetchArtemisStakeActivations(rpc, addresses, config)` | A stake's effective, activating and deactivating lamports, and the method's `state`, `active` and `inactive`, by the runtime's own rule |
+
+### Read in place
+
+Decoded, slot history is 16,384 bigints, slot hashes are 512 hashes written as text and stake history is 512 records of four bigints. An application usually asks one thing of them: whether a slot had a block, what a slot's hash was, how much stake was active in an epoch. With Kit the answer is to decode the account and search the records. The readers answer from the account's bytes. Slot history gives the four answers of the runtime's `SlotHistory::check` (`future`, `tooOld`, `found`, `notFound`); slot hashes are found by halving the list, which the runtime keeps newest first; and an epoch of stake history is looked for first at its distance from the newest epoch, which is where the runtime keeps it, and the list is halved only when the entry there is for another epoch. A running cluster leaves no gap in stake history. On a history with one, the runtime's `StakeHistory::get` answers from the distance alone, so it can give another epoch's entry, or none, where the reader gives the epoch asked for; `artemisStakeActivation` reads it as the runtime does. Slots and epochs are compared as numbers while they fit in 53 bits and as bigints past that. A reader copies nothing: it reads the given bytes when it is asked, so they must stay as they are while it is in use.
+
+### Epochs, rent and stake without a request
+
+`artemisEpochSchedule` takes the node's `getEpochSchedule` answer, Kit's record of the sysvar or plain numbers, and works in u64 arithmetic that stops at 2^64 - 1 as the crate's does. Give it the node's answer: devnet's schedule sysvar still holds the 8,192-slot epochs of its genesis, while the cluster runs epochs of 432,000 slots. With the node's schedule, the clock's slot gave the clock's epoch, and `getEpochInfo` agreed (devnet, December 18, 2026).
+
+`artemisRentExemptMinimum(rent, space)` is what the bank works out from the rent sysvar. Since SIMD-0194 the sysvar holds a price per byte with a threshold of 1, and since Agave 4.1 the node's parsed form names only `lamportsPerByte`; it reads that form, Kit's record and the account's bytes. On devnet it gave the node's own answer for every size asked, from 0 to 10,485,760 bytes: 754,475 lamports for 165 bytes and 27,001,161,600 for the largest.
+
+`artemisStakeActivation` is `stake_activating_and_deactivating_v2` from solana-stake-interface 5.1.1, the rule the public clusters run since SIMD-0391. It is integer arithmetic: each epoch the cluster may move as much stake as 25% of its effective stake in the epoch before, or 9% once the reduce_stake_warmup_cooldown feature is active. A stake moves its share of that, in proportion to its part of the cluster's activating or deactivating stake and never more than all of it, with the crate's saturation, truncation and minimum of one lamport. It takes a stake account's bytes or a decoded delegation, and stake history as bytes, as Kit's record or as a reader. `fetchArtemisStakeActivations` reads what the runtime reads (the stake accounts, stake history, the clock, the rent and the feature account) in one request, so all of it is of one slot. Past 96 accounts the later requests carry the clock and are pinned to the first one's slot or later; if an epoch begins between them, everything is read again, and a request that fails ends the read with no request sent after it. Without a schedule in its configuration it asks `getEpochSchedule` once for each RPC object. Reads that begin together share that request, which carries no caller's signal: an abort ends only that caller's wait, and an answer that fails is asked for again by the next read. It answers what `getStakeActivation` answered, `state`, `active` and `inactive`, with the three figures behind them. The reserve it holds back from `inactive` is the rent-exempt minimum the stake program now uses, not the fixed figure an account's `Meta` still records.
+
+Kit 8.6.0 and `@solana-program/stake` have nothing for this. Anza's replacement for web3.js 1.x, `@anza-xyz/solana-rpc-get-stake-activation` 1.0.1, works in floating point and rounds where the runtime truncates, with a fixed 9% rate; its 2.0.0 build targets `@solana/*` 2.0.0-rc.0. On devnet on December 18, 2026, the stake accounts delegated to four validators, 21 in all, were found with `getProgramAccounts`, and for each validator their effective stake from `fetchArtemisStakeActivations` added up to the `activatedStake` that `getVoteAccounts` reported, to the lamport. Earlier that day a validator with 17 accounts, 12 active and 5 inactive, and another with 8, one of them activating, agreed in the same way.
+
+### Differences from Kit's sysvars
+
+| Case | Kit 8.6.0 | Artemis |
+| --- | --- | --- |
+| A blockhash of the wrong length given to an encoder, as text or once read as bytes | The address codes, 2800001 and 2800000, with `actualLength` | Kit's blockhash codes, 4 and 5, with the same `actualLength` |
+| A sysvar account that does not decode | `FAILED_TO_DECODE_ACCOUNT` without a cause | The same code and context, with the decoder's error as the cause |
+| `write` given a value it refuses | The fields before that value are already in the buffer | The buffer as it was: every field is checked before any is written |
+| `write` into a buffer too short for the record, with a value refused further on | `RangeError` "offset is out of bounds" at the first field that does not fit | That value's refusal, as a buffer of the right size gets it: its code, or an error such as a `TypeError` for an entry that is not a record or a `RangeError` for a slot or an epoch that is not whole; the shortage is reported once every value has passed |
+| A blockhash given to an encoder that is not text | Its `length` is read, and outside 32 to 44 it is the length code | A `TypeError`, whatever its length |
+| A list given to an encoder or `getSizeFromValue` that is not an array, or a sparse array | `getSizeFromValue` sizes any iterable. `encode` and `write` write `length` as the count, then the entries `forEach` gives: a set or a generator is a `TypeError` with nothing written, and text or an array-like is a `TypeError` once `write` has put the count in the buffer. A sparse array keeps its count, and the entries after a hole move into it: `encode` ends with zeros, and `write` returns an offset short of the size | A `TypeError`, with nothing written. A sparse array is sized as Kit sizes it, and `encode` and `write` refuse it |
+| Fetched data that is not canonical base64 under the `base64` label: unpadded text, other tail bits, another label | Kit's Node build decodes `data[0]` with `Buffer` whatever the label says | `FAILED_TO_DECODE_ACCOUNT`; nodes send canonical base64 |
+| Fetched data with a character outside the alphabet, or that is not a pair of text and label | `INVALID_STRING_FOR_BASE` for a character outside the alphabet. Otherwise Kit decodes `data[0]` and ignores the rest: a list of one text decodes; in Kit's Node build a bare string is read from its first character, as no bytes, so a record is `FAILED_TO_DECODE_ACCOUNT` without a cause and a list is empty; data whose first element is not text is a `TypeError` | `FAILED_TO_DECODE_ACCOUNT`, with the codec's error, or a `TypeError` for data that is not a pair, as the cause. A longer array with `base64` second is read as a pair |
+
+Everything else the pinned script puts to both libraries gives the same value, or the same code and context. Of the 24 blockhashes its refusal test gives the encoders, eight texts in each of the three places a hash is written, it counts 18 that take the first row's path. The other six get the same answer from both: a text of a hash's length with a character outside the alphabet is a Base58 refusal on both sides, and a text one digit short that still holds 32 bytes is taken by both.
+
+### Evidence
+
+`sysvars.contract.cjs` needs nothing from Node and runs on Hermes as it is: the records against fixed bytes from live clusters, Kit's refusals for records and lists cut short and for fields out of range, the readers against a model of the runtime's slot history and against lists with gaps, lists out of order and values past 2^53, rent and stake answers against fixed cases computed by the crates' own code compiled from source (solana-rent 4.5.0, solana-stake-interface 5.1.1), epoch answers against fixed cases from a port of solana-epoch-schedule 3.4.0 that passed the crate's own test loop and the clusters' answers, the epoch arithmetic near 2^53 against a bigint model of the crate's u64 arithmetic over seven schedules, and the fetchers over a stand-in RPC with missing and foreign accounts, an epoch that begins between requests, more than 96 stake accounts, a request refused partway through, reads that share one schedule request, an abort while it is pending and a schedule that fails. The pinned script decodes generated bytes with both libraries, cuts every record but slot history at every length and slot history at 11 lengths, changes the slot history frame in eight ways, puts more than 40 inputs to the encoders and eight blockhash texts to each of the three that write a hash, runs both libraries' fetchers on one host, checks the readers against Kit's decoded lists, and reads delegations where `@solana-program/stake`'s client reads them. With `ARTEMIS_DEVNET_LIVE=1` it reads seven sysvars from devnet at one slot, compares the rent, the epoch schedule and the last restart slot, which do not change from slot to slot, with Kit's own reads of them, compares the rent minimum and the epoch arithmetic with the node's own answers, and adds up the stake as above. `consumer.ts` makes Kit's records and these assignable both ways, and `core-consumer.ts` checks the core's declarations without Kit. A seeded-fault check outside the repository changed the readers, and the byte order, signedness and offsets of the codecs, in 47 places, and the tests failed for 45. The other two cannot change a result: a comparison between a number and a bigint written another way, and a signed write of a value whose bytes are the same either way.
+
+A review against Kit 8.6.0 and the crates then found faults in /sysvars, /accounts, /promises and /reactive. Most were in the new code, before it was committed. Four were in code already committed: in /accounts the frozen list, the refused answer without a `context` and the layout reads that went on after a failure, and in /reactive the declaration that refused Kit's stores:
+
+- a node's list of slot hashes or stake history copied as an object; a list of fetched accounts frozen, where Kit's is not; an answer without a `context` refused;
+- reads of many accounts, by layout, parsed or for their stake, that went on sending requests after one had failed;
+- a schedule request shared only once it had answered, sent with one caller's signal, or kept after it failed, and a read of several sysvars that dropped the caller's signal;
+- an abortable promise whose rejection, dropped by the caller, was no longer reported, and one whose outcome was replaced by the error of a signal that refused to take its listener off;
+- a race kept by a contender that never settles;
+- list encoders that sized and wrote what was not an array, and two steps of the epoch arithmetic near 2^53;
+- declarations that refused Kit's stores under `--exactOptionalPropertyTypes`, typed a list of names by its union, had no overload for an `inPlace` known only as a boolean, and declared the list codec's `maxSize` as always `undefined`, where Kit's is an optional number.
+
+Each fix was undone in turn, 16 changes to the code and 4 to the declarations, and each failed a test or the type check. Two of the declaration faults show only under `--exactOptionalPropertyTypes`, which `verify.sh` now adds to both type checks.
+
+### Sysvars benchmark against Kit
+
+Each cell gives Artemis / Kit 8.6.0 in microseconds per row. The last three rows give Artemis alone: Kit has nothing for them. A node answers the rent-exempt minimum, one size to a request, and the epoch of its own current slot; since Agave 2.0 no node answers a stake's activation. `bench-sysvars.cjs` requires both sides to answer every probe the same way before it times nine alternating rounds. Kit has no reader, so its rows for one question decode the account and search the record, as an application using Kit does.
+
+| Work | Node 22.16.0 | Node 26.15.0 |
+| --- | ---: | ---: |
+| 64 clocks from their accounts | 6.35 / 159 | 3.30 / 116 |
+| 64 rent records from their accounts | 4.71 / 92.3 | 2.90 / 59.7 |
+| 64 epoch rewards records from their accounts | 29.4 / 689 | 29.8 / 439 |
+| Recent blockhashes: the 150 entries | 44.5 / 1,204 | 53.2 / 790 |
+| Slot hashes: the 512 entries | 147 / 4,168 | 187 / 2,664 |
+| Stake history: the 512 entries | 16.9 / 1,156 | 11.3 / 687 |
+| Slot history: the whole record | 148 / 7,581 | 85.5 / 4,829 |
+| Slot history: whether one slot had a block | 0.126 / 7,729 | 0.101 / 4,797 |
+| Slot history: whether each of 64 slots had a block | 1.27 / 7,575 | 1.09 / 4,703 |
+| Slot hashes: one slot's hash | 0.417 / 4,050 | 0.495 / 2,691 |
+| Slot hashes: the hashes of 64 slots | 17.0 / 4,133 | 22.4 / 2,802 |
+| Stake history: one epoch's stake | 0.232 / 1,006 | 0.138 / 681 |
+| 64 clocks to bytes | 20.9 / 92.4 | 16.1 / 75.2 |
+| Stake history: the 512 entries to bytes | 41.7 / 710 | 29.4 / 485 |
+| The rent-exempt minimum of 64 sizes | 1.40 | 1.48 |
+| The epoch and slot index of 64 slots | 1.22 | 1.24 |
+| The activation of 64 delegations against 512 epochs of history | 21.7 | 13.6 |
+
+Medians of nine samples on one Intel Core i9-13900K, a single run on each Node version, December 18, 2026. A record is read through one `DataView`, with `getBigUint64` for each field, where Kit composes a decoder for each field and each list entry. A hash is written as Base58 through the fixed 32-byte conversion. A question to a reader is a few reads of the account's bytes: one bit of slot history, a halving search through 512 slots, or an epoch at its distance from the newest. [Raw samples](bench-kit-results.json).
+
+## Promises and pipe
+
+Kit's `@solana/promises` has `safeRace`, `getAbortablePromise` and `isAbortError`, and `@solana/functional` has `pipe`; `@solana/kit` re-exports both packages. /promises and /functional have the same four functions. Where they differ from Kit's is listed below the table.
+
+| Kit 8.6.0 | Artemis | Result |
+| --- | --- | --- |
+| `safeRace` | `artemisSafeRace` | `Promise.race` without its leak: a promise that never settles, raced many times, keeps no reference to the races that are over. The same answers for the same contenders; what cannot be iterated is a rejection, as from Kit's `async` function |
+| `getAbortablePromise` | `getArtemisAbortablePromise` | The same promise, rejected with the signal's reason when it aborts. The listener leaves the signal as soon as either settles: a thousand calls with one signal leave no listener on it, where Kit's leave a thousand. A signal without `reason`, as React Native's, rejects with an `AbortError` |
+| `isAbortError` | `isArtemisAbortError` | The same answer |
+| `pipe` | `artemisPipe` | The same values in the same order, each step called on its own as Kit calls it, and typed for up to ten steps as Kit types it |
+
+### Differences from Kit's promises
+
+| Case | Kit 8.6.0 | Artemis |
+| --- | --- | --- |
+| An abortable promise that settles before its signal aborts | The listener stays on the signal, after an abort as well: one for every call that used it, for as long as the signal is kept | The listener leaves the signal when the promise settles |
+| A signal without `reason`, as React Native's `AbortController` makes | The promise rejects with `undefined` | It rejects with an `AbortError` |
+| Turns of the microtask queue from the call until a race or an abortable promise with a signal settles | Six | Three, and four for an abortable promise whose signal has not aborted: the same winner and value, sooner. A correct program cannot tell the two apart |
+
+As with Kit's, a promise the caller drops reports its rejection as unhandled, whether from a failure or an abort: taking the listener off is a step after the race, not a handler on the promise the caller gets. A signal that cannot take a listener off keeps it, as Kit's keeps every listener, and the caller gets the race's outcome. That covers a small stand-in with only `addEventListener`, and a signal whose `removeEventListener` throws.
+
+### Evidence
+
+`promises.contract.cjs` needs nothing from Node except the unhandled-rejection events that one test listens for, and that test is skipped on Hermes. Given a collector to call, as `verify.sh` gives Node and as the Hermes runner has, it also reads the heap after 20,000 races against a promise that never settles. It measures `Promise.race` the same way, so a heap that cannot show a leak fails the test. The figures are recorded by `bench-promises.cjs`, [on the desk](#promises-benchmark-against-kit) and [on the Seeker](#promises-on-hermes).
+
+The pinned script runs both libraries' functions on the same inputs:
+
+- 16 kinds of contenders for a race, among them a generator, values that are not promises and input that cannot be iterated;
+- nine abortable cases, and the count of listeners on a signal after a thousand calls;
+- six cases of a promise dropped or handled, with the rejections each leaves unhandled;
+- the heap check, for Kit's race beside Artemis's;
+- ten values for `isAbortError`, among them a signal's own reason, an error whose message is `AbortError`, a plain object named `AbortError` and a `DOMException` named `TimeoutError`;
+- `pipe` with zero to twelve steps, with the receiver of each step and a step that throws.
+
+`consumer.ts` assigns each function to Kit's type and Kit's to each.
+
+### Promises benchmark against Kit
+
+`bench-promises.cjs` reads the heap after a collection before and after each round of calls and times the calls between: nine rounds a row, with the order of the libraries alternating, each round on a contender or signal of its own, and every call answering its own value. A kept signal is one `AbortController` given to every call of the round, as an application keeps one for a screen or a session. Each cell gives Artemis / Kit 8.6.0, medians on one Intel Core i9-13900K, December 18, 2026, with Node's `AbortController`. [Raw samples](bench-kit-results.json).
+
+| Each call | Node 22.16.0, µs | Bytes kept | Node 26.15.0, µs | Bytes kept |
+| --- | ---: | ---: | ---: | ---: |
+| A race against a promise that never settles | 1.03 / 1.18 | 0.7 / 0.7 | 0.347 / 0.615 | 0.9 / 1.0 |
+| An abortable promise, a signal of its own for each call | 2.41 / 2.40 | 2.9 / 2.9 | 1.40 / 1.35 | 0.8 / 0.7 |
+| An abortable promise, one signal kept for 2,000 calls | 2.61 / 9.52 | 4.7 / 823 | 1.27 / 4.84 | 8.6 / 829 |
+| An abortable promise, one signal kept for 20,000 calls | 2.96 / 77.9 | 1.8 / 817 | 0.964 / 55.3 | 1.8 / 811 |
+
+`Promise.race` took 0.495 µs a race on Node 22 and 0.144 µs on Node 26, and kept 312.7 and 256.8 bytes of each. Kit's abortable promise leaves on the signal its listener and the promise that listener can reject, about 0.8 KB a call. Node's `addEventListener` walks the listeners already on a signal before it adds one, so each of Kit's calls on a kept signal costs more than the one before: 9.52 µs a call over 2,000 calls and 77.9 µs over 20,000 on Node 22. Artemis's listener leaves when its promise settles, so with each call awaited before the next, as here, the signal holds one at most, and the cost stays where it was. With a signal of its own for each call the two are close on Node: 2.41 and 2.40 µs a call on Node 22, 1.40 and 1.35 µs on Node 26. Taking the listener off is not free there: it costs about what Artemis's faster race saves, and a little more on Node 26. On Node, a side that keeps nothing moved by up to 15 bytes a call from round to round, so a figure that small is not a difference. Kit's figures over 20,000 calls on a kept signal moved further: from 749 to 857 bytes a call on Node 22 and from 809 to 837 on Node 26.
+
 ## Measured on a phone: Hermes on a Solana Seeker
 
-Everything above this section was measured on desktop Node. This section is the same test files and benchmarks on the engine a React Native application runs: Hermes, on a Solana Mobile Seeker (MediaTek MT6878, Android 16), first on December 14, 2026. The transaction, Base58, layout, RPC, landed-transaction, lookup table and program tables below are from December 16 and 17, 2026, after the [32-byte address conversion was written out for this engine](#the-sums-written-out-for-hermes). The key table and the address search are from the evening of December 17, after the key code was [written for an interpreter](#written-for-an-interpreter). Each says what it measured before. The harness is in [hermes/](hermes/README.md); `bash hermes/device.sh prepare`, `test` and `bench <name> --kit` reproduce it on any arm64 Android device.
+Everything above this section was measured on desktop Node. This section is the same test files and benchmarks on the engine a React Native application runs: Hermes, on a Solana Mobile Seeker (MediaTek MT6878, Android 16), first on December 14, 2026. The transaction, Base58, layout, RPC, landed-transaction, lookup table and program tables below are from December 16 and 17, 2026, after the [32-byte address conversion was written out for this engine](#the-sums-written-out-for-hermes). The key table and the address search are from the evening of December 17, after the key code was [written for an interpreter](#written-for-an-interpreter). The sysvars and promises tables are from December 18. Each says what it measured before. The harness is in [hermes/](hermes/README.md); `bash hermes/device.sh prepare`, `test` and `bench <name> --kit` reproduce it on any arm64 Android device.
 
 Each file is prepared the way a React Native release build prepares it: one bundle resolved with the `react-native` condition, React Native 0.86.3's Babel preset with its Hermes profile, then `hermesc -O` to bytecode, run on the Hermes library that React Native 0.86.3 ships (250829098.0.17, bytecode version 98). Kit is its own React Native build, 8.6.0, with the `TextDecoder` polyfill a Kit application has to install there.
 
 ### Tests
 
-32 test files run on the phone, 270 tests: 269 pass and one is skipped, because it loads a module a second time through Node's module cache (the evening of December 17, 2026, with the key code [written for an interpreter](#written-for-an-interpreter)). They include the Kit transaction fixtures, the planner, the confirmation tracker, the subscription session, the program clients and `keys-engine`, whose digest over keys, signatures, curve answers, derived addresses and signed transfers equals the one computed on Node. The cancellation tests run there against the real `abort-controller` package, which is React Native's `AbortController`. Test files that need Node itself (its crypto as the reference, its `vm`, the packaging checks) stay on the desk.
+34 test files run on the phone, 317 tests: 315 pass and two are skipped (December 18, 2026, in strict mode, with the sysvars, promises and accounts code described above). One loads a module a second time through Node's module cache; the other listens for the rejections Node reports as unhandled, which Hermes leaves to React Native's tracker. They include the Kit transaction fixtures, the planner, the confirmation tracker, the subscription session, the program clients and `keys-engine`, whose digest over keys, signatures, curve answers, derived addresses and signed transfers equals the one computed on Node. Four tests that cancel with a signal that has no reason, as React Native's has none, run there against the real `abort-controller` package, which is React Native's `AbortController`; the other cancellation tests use the harness's standard signal or a signal written for the test. Test files that need Node itself (its crypto as the reference, its `vm`, the packaging checks) stay on the desk.
 
 The phone found three faults that no desktop run had, all fixed before these numbers were taken: `utf8` layout fields threw because Hermes has no `TextDecoder`; cancellation relied on `signal.reason` and `throwIfAborted`, which React Native's signal does not have; and the Fetch RPC host refused every response because React Native's `fetch` has no response stream. They are described under [strict UTF-8](#strict-utf-8) and [Fetch without response streams](#fetch-without-response-streams-react-native).
 
@@ -1902,9 +2058,50 @@ Hermes 250829098.0.17 has no `Symbol.dispose`. Kit's `withCleanup` takes its met
 
 The first attempt at this benchmark stopped at that missing symbol, and the device script reported a success: the harness's `process.exit` threw inside a promise and the status was lost. The harness now keeps it.
 
+### Sysvars on Hermes
+
+`bench-sysvars.cjs` on the Seeker on December 18, 2026, at 22 °C: nine warmed samples a row with the order of the libraries alternating, both giving the same answers first. Microseconds per row. [Raw samples](hermes/results/seeker-bench-sysvars.json)
+
+| Work on the Seeker | Artemis (µs) | Kit 8.6.0 (µs) | Kit / Artemis |
+| --- | ---: | ---: | ---: |
+| 64 clocks from their accounts | 80.7 | 487 | 6.04 |
+| 64 rent records from their accounts | 65.1 | 340 | 5.22 |
+| 64 epoch rewards records from their accounts | 415 | 19,954 | 48.1 |
+| Recent blockhashes: the 150 entries | 783 | 45,615 | 58.3 |
+| Slot hashes: the 512 entries | 2,618 | 155,787 | 59.5 |
+| Stake history: the 512 entries | 231 | 4,548 | 19.7 |
+| Slot history: the whole record | 2,314 | 21,193 | 9.16 |
+| Slot history: whether one slot had a block | 1.73 | 20,554 | 11,911 |
+| Slot history: whether each of 64 slots had a block | 30.5 | 20,204 | 663 |
+| Slot hashes: one slot's hash | 6.97 | 155,178 | 22,262 |
+| Slot hashes: the hashes of 64 slots | 337 | 156,537 | 464 |
+| Stake history: one epoch's stake | 2.18 | 4,600 | 2,108 |
+| 64 clocks to bytes | 120 | 322 | 2.69 |
+| Stake history: the 512 entries to bytes | 495 | 2,308 | 4.66 |
+| The rent-exempt minimum of 64 sizes | 52.5 | | |
+| The epoch and slot index of 64 slots | 37.9 | | |
+| The activation of 64 delegations against 512 epochs of history | 412 | | |
+
+The lists of hashes are where the engine matters most. Kit writes each hash as Base58 through bigint arithmetic, which Hermes runs slowly, about 0.3 ms a hash; Artemis uses the [32-byte conversion written out for this engine](#the-sums-written-out-for-hermes). An application that asks one thing of a large sysvar waits for Kit to decode the whole account: 21 ms for slot history and 155 ms for slot hashes. The readers answer in 1.7 µs and 7.0 µs.
+
+### Promises on Hermes
+
+`bench-promises.cjs` on the Seeker on December 18, 2026, at 22 °C, the same rounds as on the desk. The signal is the `abort-controller` package that React Native installs as `AbortController`, whose `addEventListener` also walks the listeners already on the signal. Microseconds and bytes kept per call. [Raw samples](hermes/results/seeker-bench-promises.json)
+
+| Each call on the Seeker | Artemis (µs) | Kit 8.6.0 (µs) | Kit / Artemis | Bytes kept: Artemis / Kit |
+| --- | ---: | ---: | ---: | ---: |
+| A race against a promise that never settles | 6.25 | 10.1 | 1.62 | 0 / 0 |
+| An abortable promise, a signal of its own for each call | 11.8 | 15.4 | 1.30 | 0 / 0 |
+| An abortable promise, one signal kept for 2,000 calls | 10.0 | 34.7 | 3.47 | 0 / 584 |
+| An abortable promise, one signal kept for 20,000 calls | 10.7 | 226 | 21.1 | 0 / 584 |
+
+`Promise.race` took 5.24 µs a race there and kept 238.6 bytes of each. On a signal an application keeps, each of Kit's calls costs more than the one before: over 20,000 calls, 226 µs a call and 11.7 MB held for as long as the signal is kept. Artemis's calls stay near 10 µs and hold nothing.
+
 ### Limits of these numbers
 
-One device. The transaction, Base58, layout and resource benchmarks ran twice. The battery reported 23 to 31 °C throughout, on USB power. The process is a shell process running the Hermes library, not an application: no React Native bridge, no UI thread, and possibly different cores than a foreground app gets. The figures compare two libraries on the same engine, device and process. They do not predict an application's frame times, and they say nothing about signing through a wallet, the network, or iOS. The raw samples are in [hermes/results/](hermes/results/).
+One device, and one run behind each figure. The transaction, Base58 and layout benchmarks also ran on December 14, with the code before the changes described above. The battery reported 21 to 34 °C across the runs, on USB power. The process is a shell process running the Hermes library, not an application: no React Native bridge, no UI thread, and possibly different cores than a foreground app gets. The figures compare two libraries on the same engine, device and process. They do not predict an application's frame times, and they say nothing about signing through a wallet, the network, or iOS. The raw samples are in [hermes/results/](hermes/results/).
+
+The runs before December 18, 2026 ran the benchmark file itself and Kit's modules in sloppy mode, where Node runs that file strict and Metro compiles Kit strict: the bundler wrote the file's `"use strict"` after the harness's first lines, where it is not a directive. Artemis's modules kept their own. The sysvars and promises benchmarks and the test count given under Tests ran with the directive first.
 
 ## Upstream-neutral Artemis Core package
 

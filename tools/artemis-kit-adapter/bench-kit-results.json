@@ -41,7 +41,11 @@
     "bench-webcrypto.cjs": "2ace4447803f88b3f8d513cac8bffa3d6e778f09",
     "errors-core.js": "626c744677c098fcfff8de49fb42f2c70c337b14",
     "client-core.js": "adc7d498b3961b0feb4badbbac1244d59b46d60a",
-    "bench-errors.cjs": "95d84de432120aef8c4e53d02e7f637a4bd752e8"
+    "bench-errors.cjs": "95d84de432120aef8c4e53d02e7f637a4bd752e8",
+    "sysvars-core.js": "6e02ac65ccb3bd0e1bfde6f6f37e6ff2dfc1a0b9",
+    "bench-sysvars.cjs": "af058b6879d0422b78082be042edc6cd06a5bdfe",
+    "promises-core.js": "e032b249c4b1dd9fcf67ab532fce533b06b34969",
+    "bench-promises.cjs": "582a8fe9b3d7b9810443cada879618b94230076d"
   },
   "cpu": "13th Gen Intel(R) Core(TM) i9-13900K",
   "platform": "win32",
@@ -62,7 +66,9 @@
     "The errors and clients runs were taken on December 16, 2026 on the same machine, after the messages and the copying of clients were rewritten for Hermes. Each row requires the same code, context keys and cause, or the same client and prices, from both libraries before nine alternating rounds are timed. Kit's messages come from a table in a development build and are left out of a production build, so each Node version was run both ways; Artemis is the same code in both. Most of the cost of an error on Node, on either side, is the engine making the Error and capturing its stack trace a second time to leave the library's own frames out, and the samples of one row spread by a third or more, so rows whose medians are closer than that are not differences. The pricing row uses a node that answers on the next turn of the event loop, and requestsForTwelveSizes counts what each client asked it.",
     "The Base58 and lookup table runs were taken again on December 16, 2026 on the same machine, after the 32-byte address conversion was written out as fixed sums for Hermes, Base58 text of 32 bytes was routed through it, and the lookup table fetch became a plain function that answers a promise. They used address-core.js at blob b89c9376296c60857f2867bb0a590a017d764542. The other runs here were not taken again and used address-core.js at the blob recorded above; measured alone on this machine, the new conversion decodes an address 40 to 60 nanoseconds slower and encodes one 50 to 150 nanoseconds faster than the one those runs used. A phone was running its own benchmarks over USB while these were taken, and Kit's Base58 times on Node 26 came out near half of the earlier run's, so compare the libraries within a run and not one run with another.",
     "The keys and webcrypto runs, and the search runs in bench-grind-results.json, were taken again on December 17, 2026 on the same machine with nothing else running, after three changes to keys-core.js: the field went from fifteen limbs of 17 bits to thirteen limbs of 20 and 19 bits; a plain verification replaced the challenge with two scalars of about 128 bits, so that four scalars share 128 doublings; and a signature and a key encode their point through the open inverse with z masked, in place of the chain of squarings. The benchmark files are unchanged. Before these changes the same benchmark gave, on Node 22.16.0, 59.2 microseconds for a key pair from a seed, 62.0 for a signature of 200 bytes, 182 for one verification from an address and 71.9 for a prepared verifier.",
-    "The keys and webcrypto runs, and the search runs in bench-grind-results.json, were taken again late on December 17, 2026 on the same machine, after keys-core.js was reworked for an engine that interprets bytecode: the carries of a product run in one chain and those of a square in two; the point doubling and addition were also written out with every field step inside them, a form chosen only where HermesInternal exists, so these Node runs use the small functions; a base multiplication reads its table by multiplying each candidate by one or by zero; SHA-256 and SHA-512 keep their state in local variables with sixteen rounds written out; and the walk no longer calls Math.imul. The benchmark files are unchanged. Earlier the same day the same benchmark gave, on Node 22.16.0, 42.9 microseconds for a key pair from a seed, 45.7 for a signature of 200 bytes, 114 for one verification from an address and 59.9 for a prepared verifier."
+    "The keys and webcrypto runs, and the search runs in bench-grind-results.json, were taken again late on December 17, 2026 on the same machine, after keys-core.js was reworked for an engine that interprets bytecode: the carries of a product run in one chain and those of a square in two; the point doubling and addition were also written out with every field step inside them, a form chosen only where HermesInternal exists, so these Node runs use the small functions; a base multiplication reads its table by multiplying each candidate by one or by zero; SHA-256 and SHA-512 keep their state in local variables with sixteen rounds written out; and the walk no longer calls Math.imul. The benchmark files are unchanged. Earlier the same day the same benchmark gave, on Node 22.16.0, 42.9 microseconds for a key pair from a seed, 45.7 for a signature of 200 bytes, 114 for one verification from an address and 59.9 for a prepared verifier.",
+    "The sysvars runs were taken on December 18, 2026 on the same machine with nothing else running, against @solana/sysvars 8.6.0, with sysvars-core.js and bench-sysvars.cjs at the blobs above, address-core.js at blob b89c9376296c60857f2867bb0a590a017d764542, and text-core.js and errors-core.js at the blobs above. Every probe of the readers gave the answer Kit gives from its decoded record before anything was timed. The last three rows have no counterpart in Kit and are timed alone: a node answers the rent-exempt minimum, one size to a request, and the epoch of its own current slot, and since Agave 2.0 no node answers a stake's activation.",
+    "The promises runs were taken on December 18, 2026 on the same machine under --expose-gc, against safeRace and getAbortablePromise of @solana/kit 8.6.0, with promises-core.js and bench-promises.cjs at the blobs above. Each round reads the heap after a collection before and after its calls, on a contender or signal of its own, and gives bytes and microseconds per call; every call answered its own value on both sides. The signal is Node's AbortController, whose addEventListener walks the listeners already on the signal, so on a signal kept for every call Kit's calls, which leave their listeners on it, cost more the more calls came before."
   ],
   "runs": [
     {
@@ -3093,6 +3099,382 @@
                 "median": 13.439,
                 "iterations": 2150,
                 "samples": [23.55, 13.039, 12.957, 11.851, 14.579, 15.098, 13.439, 12.31, 22.235]
+              }
+            ]
+          }
+        ]
+      },
+      "sysvars": {
+        "unit": "microseconds per row",
+        "rounds": 9,
+        "results": [
+          {
+            "name": "64 clocks from their accounts",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 1156,
+                "median": 6.345934256055396,
+                "samples": [6.574, 6.588, 6.515, 6.072, 6.338, 5.994, 6.398, 6.346, 6.073]
+              },
+              {
+                "name": "kit",
+                "iterations": 159,
+                "median": 159.3050314465412,
+                "samples": [155.946, 275.087, 180.477, 173.323, 154.644, 159.451, 148.611, 159.305, 149.282]
+              }
+            ]
+          },
+          {
+            "name": "64 rent records from their accounts",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 1813,
+                "median": 4.705074462217389,
+                "samples": [4.855, 4.579, 4.694, 4.705, 5.023, 4.857, 4.585, 4.85, 4.438]
+              },
+              {
+                "name": "kit",
+                "iterations": 216,
+                "median": 92.3407407407408,
+                "samples": [94.085, 90.215, 89.415, 119.722, 88.514, 93.165, 92.341, 91.222, 101.731]
+              }
+            ]
+          },
+          {
+            "name": "64 epoch rewards records from their accounts",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 242,
+                "median": 29.371900826446062,
+                "samples": [29.372, 31.017, 34.246, 31.648, 29.744, 28.749, 28.835, 27.73, 27.471]
+              },
+              {
+                "name": "kit",
+                "iterations": 43,
+                "median": 688.8767441860499,
+                "samples": [659.374, 765.33, 765.391, 870.065, 685.384, 810.381, 688.877, 663.333, 655.737]
+              }
+            ]
+          },
+          {
+            "name": "recent blockhashes: the 150 entries",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 489,
+                "median": 44.471574642126676,
+                "samples": [44.472, 44.424, 47.986, 45.531, 52.276, 42.242, 42.124, 41.644, 50.55]
+              },
+              {
+                "name": "kit",
+                "iterations": 25,
+                "median": 1203.9840000000004,
+                "samples": [1325.176, 1300.028, 1187.364, 1203.984, 1176.236, 1206.344, 1215.044, 1192.088, 1192.844]
+              }
+            ]
+          },
+          {
+            "name": "slot hashes: the 512 entries",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 194,
+                "median": 146.52577319587593,
+                "samples": [151.616, 169.742, 142.899, 145.549, 141.804, 155.888, 142.89, 224.402, 146.526]
+              },
+              {
+                "name": "kit",
+                "iterations": 8,
+                "median": 4168.174999999963,
+                "samples": [4135.925, 4818.275, 4374.487, 4375.013, 4103.75, 4168.175, 4133.275, 4213.413, 4072.587]
+              }
+            ]
+          },
+          {
+            "name": "stake history: the 512 entries",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 562,
+                "median": 16.883096085409218,
+                "samples": [13.123, 15.722, 12.019, 16.945, 13.828, 30.699, 20.278, 16.883, 24.146]
+              },
+              {
+                "name": "kit",
+                "iterations": 31,
+                "median": 1156.3838709677489,
+                "samples": [1093.332, 1156.384, 1009.6, 1096.329, 1298.329, 2016.003, 2149.477, 1139.09, 1836.603]
+              }
+            ]
+          },
+          {
+            "name": "slot history: the whole record",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 70,
+                "median": 148.127142857142,
+                "samples": [161.894, 154.234, 132.921, 146.006, 148.127, 157.473, 142.767, 167.511, 132.187]
+              },
+              {
+                "name": "kit",
+                "iterations": 4,
+                "median": 7581.075000000055,
+                "samples": [7734.075, 7626.45, 8118.575, 7581.075, 7311.2, 7506.175, 7392.725, 7362.3, 7802.625]
+              }
+            ]
+          },
+          {
+            "name": "slot history: whether one slot had a block",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 16438,
+                "median": 0.12567830636328028,
+                "samples": [0.112, 0.133, 0.162, 0.111, 0.125, 0.126, 0.126, 0.127, 0.114]
+              },
+              {
+                "name": "kit",
+                "iterations": 4,
+                "median": 7729.050000000143,
+                "samples": [7744.7, 7461.1, 8849.425, 7543.825, 8847.425, 9246.575, 7337.55, 7729.05, 7255.55]
+              }
+            ]
+          },
+          {
+            "name": "slot history: whether each of 64 slots had a block",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 10619,
+                "median": 1.2707317073171103,
+                "samples": [1.226, 1.241, 1.215, 1.252, 1.426, 1.428, 1.271, 1.307, 1.276]
+              },
+              {
+                "name": "kit",
+                "iterations": 4,
+                "median": 7574.524999999994,
+                "samples": [7268.75, 7313.075, 7519.35, 7722.05, 7683.475, 9181.575, 7323, 7637.35, 7574.525]
+              }
+            ]
+          },
+          {
+            "name": "slot hashes: one slot's hash",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 12632,
+                "median": 0.41734483850536197,
+                "samples": [0.417, 0.419, 0.401, 0.443, 0.415, 0.418, 0.403, 0.42, 0.406]
+              },
+              {
+                "name": "kit",
+                "iterations": 7,
+                "median": 4050.185714285752,
+                "samples": [3993.171, 4426.586, 4050.186, 3976.614, 4082.729, 4018.657, 4029.071, 4082.029, 4064.586]
+              }
+            ]
+          },
+          {
+            "name": "slot hashes: the hashes of 64 slots",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 1619,
+                "median": 17.01605929586163,
+                "samples": [19.737, 17.477, 17.754, 17.368, 16.802, 17.016, 16.896, 16.772, 16.785]
+              },
+              {
+                "name": "kit",
+                "iterations": 7,
+                "median": 4133.342857142971,
+                "samples": [4266.486, 4077.514, 4240.029, 4093.543, 4209.886, 4079.086, 4133.343, 4325.414, 3979.1]
+              }
+            ]
+          },
+          {
+            "name": "stake history: one epoch's stake",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 20000,
+                "median": 0.23235499999996137,
+                "samples": [0.232, 0.228, 0.247, 0.22, 0.322, 0.227, 0.222, 0.25, 0.247]
+              },
+              {
+                "name": "kit",
+                "iterations": 29,
+                "median": 1006.0034482758683,
+                "samples": [1075.21, 1052.659, 985.772, 1006.003, 974.766, 1040.807, 976.259, 984.379, 1354.207]
+              }
+            ]
+          },
+          {
+            "name": "64 clocks to bytes",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 1105,
+                "median": 20.93864253393676,
+                "samples": [20.338, 20.95, 20.939, 20.223, 20.957, 20.773, 22.054, 20.74, 21.528]
+              },
+              {
+                "name": "kit",
+                "iterations": 77,
+                "median": 92.43896103896088,
+                "samples": [92.368, 92.439, 89.96, 102.497, 86.377, 94.616, 89.905, 97.199, 94.005]
+              }
+            ]
+          },
+          {
+            "name": "stake history: the 512 entries to bytes",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 274,
+                "median": 41.673357664232725,
+                "samples": [41.673, 38.758, 36.938, 40.369, 55.215, 45.371, 44.792, 58.33, 40.385]
+              },
+              {
+                "name": "kit",
+                "iterations": 39,
+                "median": 710.1512820512746,
+                "samples": [607.6, 602.515, 714.615, 995.654, 612.218, 710.151, 751.108, 722.862, 596.923]
+              }
+            ]
+          },
+          {
+            "name": "the rent-exempt minimum of 64 sizes",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 3053,
+                "median": 1.400949885358744,
+                "samples": [1.609, 1.4, 1.389, 1.401, 1.441, 1.437, 1.39, 1.448, 1.375]
+              }
+            ]
+          },
+          {
+            "name": "the epoch and slot index of 64 slots",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 3399,
+                "median": 1.2212121212120146,
+                "samples": [1.333, 1.199, 1.181, 1.333, 1.248, 1.162, 1.221, 1.377, 1.218]
+              }
+            ]
+          },
+          {
+            "name": "the activation of 64 delegations against 512 epochs of history",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 461,
+                "median": 21.658351409977378,
+                "samples": [22.98, 21.658, 23.466, 21.927, 23.018, 21.588, 21.082, 21.462, 21.101]
+              }
+            ]
+          }
+        ]
+      },
+      "promises": {
+        "unit": "microseconds per call, and bytes per call left on the heap after a collection",
+        "rounds": 9,
+        "signal": "the runtime's AbortController",
+        "results": [
+          {
+            "name": "a race against a promise that never settles",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 20000,
+                "median": 1.0313450000000102,
+                "samples": [1.496, 0.825, 1.23, 0.931, 1.379, 0.881, 1.076, 0.651, 1.031],
+                "bytesMedian": 0.7364,
+                "bytes": [4.4, 7.3, 0.7, 0.7, 0.7, 0.7, 0.7, 0.7, 0.7]
+              },
+              {
+                "name": "kit",
+                "iterations": 20000,
+                "median": 1.1800550000000043,
+                "samples": [1.519, 1.604, 1.053, 1.091, 1.18, 0.946, 1.045, 1.336, 1.632],
+                "bytesMedian": 0.7368,
+                "bytes": [5, 7.3, 0.7, 0, 0.8, 0.7, 0.7, 0.7, 0.7]
+              },
+              {
+                "name": "Promise.race",
+                "iterations": 20000,
+                "median": 0.4954349999999977,
+                "samples": [0.583, 0.461, 0.554, 0.555, 0.495, 0.377, 0.841, 0.494, 0.258],
+                "bytesMedian": 312.7152,
+                "bytes": [312.8, 312.7, 312.7, 312.7, 312.7, 312.7, 312.7, 312.7, 312.7]
+              }
+            ]
+          },
+          {
+            "name": "an abortable promise, a signal of its own for each call",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 20000,
+                "median": 2.414170000000013,
+                "samples": [2.888, 2.019, 2.618, 2.414, 2.438, 2.017, 1.436, 1.654, 2.597],
+                "bytesMedian": 2.9396,
+                "bytes": [2.8, 2.7, 2.9, 2.7, 2.7, 3.1, 3.1, 3.2, 3.2]
+              },
+              {
+                "name": "kit",
+                "iterations": 20000,
+                "median": 2.399369999999999,
+                "samples": [2.869, 2.568, 2.637, 2.399, 1.779, 3.01, 1.617, 2.382, 2.264],
+                "bytesMedian": 2.8944,
+                "bytes": [2.9, 2.9, 3, 2.9, 3, 2.9, 2.9, 2.4, 2.9]
+              }
+            ]
+          },
+          {
+            "name": "an abortable promise, one signal kept for 2,000 calls",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 2000,
+                "median": 2.608549999999923,
+                "samples": [1.903, 1.839, 2.718, 1.86, 2.609, 1.788, 4.71, 4.663, 3.961],
+                "bytesMedian": 4.672,
+                "bytes": [2.3, 4.6, 4.7, 14.6, 5.2, 11.1, 4.8, 3.7, -0.3]
+              },
+              {
+                "name": "kit",
+                "iterations": 2000,
+                "median": 9.520250000000033,
+                "samples": [5.204, 9.001, 9.997, 9.638, 4.413, 12.376, 9.52, 4.883, 14.993],
+                "bytesMedian": 822.768,
+                "bytes": [829.5, 818.4, 823.6, 819.2, 822.8, 812.5, 824.8, 821.3, 826]
+              }
+            ]
+          },
+          {
+            "name": "an abortable promise, one signal kept for 20,000 calls",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 20000,
+                "median": 2.9568750000000366,
+                "samples": [2.665, 2.352, 2.645, 3.168, 3.185, 2.912, 3.131, 2.957, 3.051],
+                "bytesMedian": 1.7804,
+                "bytes": [2.3, 1.8, 1.8, 1.8, 1.8, 1.6, 1.7, 1.8, 1.8]
+              },
+              {
+                "name": "kit",
+                "iterations": 20000,
+                "median": 77.85280500000007,
+                "samples": [70.477, 73.253, 70.548, 82.589, 80.634, 78.174, 79.64, 77.853, 67.848],
+                "bytesMedian": 816.9412,
+                "bytes": [857, 816.9, 817.7, 816.9, 817.3, 749.1, 817.2, 816.9, 816.9]
               }
             ]
           }
@@ -6211,6 +6593,382 @@
                 "median": 7.933,
                 "iterations": 3175,
                 "samples": [7.955, 7.933, 7.871, 14.102, 7.169, 11.71, 7.629, 8.854, 7.316]
+              }
+            ]
+          }
+        ]
+      },
+      "sysvars": {
+        "unit": "microseconds per row",
+        "rounds": 9,
+        "results": [
+          {
+            "name": "64 clocks from their accounts",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 1003,
+                "median": 3.3002991026920463,
+                "samples": [6.986, 3.11, 3.293, 3.865, 3.3, 3.268, 3.19, 3.429, 4.545]
+              },
+              {
+                "name": "kit",
+                "iterations": 271,
+                "median": 115.5988929889296,
+                "samples": [120.783, 135.413, 139.756, 102.994, 101.639, 99.98, 115.599, 119.151, 113.303]
+              }
+            ]
+          },
+          {
+            "name": "64 rent records from their accounts",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 2592,
+                "median": 2.8966435185185238,
+                "samples": [2.822, 3.439, 2.821, 2.822, 2.897, 3.204, 3.333, 2.804, 2.944]
+              },
+              {
+                "name": "kit",
+                "iterations": 393,
+                "median": 59.71272264631004,
+                "samples": [59.713, 63.696, 57.865, 59.537, 60.08, 59.458, 66.703, 60.436, 57.925]
+              }
+            ]
+          },
+          {
+            "name": "64 epoch rewards records from their accounts",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 585,
+                "median": 29.76188034188096,
+                "samples": [29.482, 31.033, 33.809, 29.244, 29.422, 29.35, 30.625, 31.963, 29.762]
+              },
+              {
+                "name": "kit",
+                "iterations": 66,
+                "median": 438.7999999999975,
+                "samples": [445.335, 450.756, 572.862, 483.492, 429.945, 425.958, 429.977, 435.598, 438.8]
+              }
+            ]
+          },
+          {
+            "name": "recent blockhashes: the 150 entries",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 462,
+                "median": 53.19004329004355,
+                "samples": [53.19, 52.174, 53.259, 54.82, 54.171, 52.947, 52.086, 57.537, 52.437]
+              },
+              {
+                "name": "kit",
+                "iterations": 38,
+                "median": 789.5973684210516,
+                "samples": [852.576, 785.889, 789.597, 837.818, 787.479, 770.026, 804.624, 792.971, 760.224]
+              }
+            ]
+          },
+          {
+            "name": "slot hashes: the 512 entries",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 140,
+                "median": 187.2014285714288,
+                "samples": [187.319, 188.836, 184.456, 179.117, 176.994, 187.201, 284.908, 174.236, 196.799]
+              },
+              {
+                "name": "kit",
+                "iterations": 9,
+                "median": 2663.788888888879,
+                "samples": [2758.222, 2571.822, 2585.022, 2627.422, 2663.789, 2650.467, 2892.656, 2744.456, 2700.567]
+              }
+            ]
+          },
+          {
+            "name": "stake history: the 512 entries",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 751,
+                "median": 11.312516644474563,
+                "samples": [15.078, 12.412, 9.856, 11.913, 10.098, 11.313, 8.894, 13.306, 9.294]
+              },
+              {
+                "name": "kit",
+                "iterations": 44,
+                "median": 686.6159090909191,
+                "samples": [683.323, 703.793, 666.73, 680.136, 711.477, 686.616, 677.195, 693.086, 713.866]
+              }
+            ]
+          },
+          {
+            "name": "slot history: the whole record",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 219,
+                "median": 85.54885844748894,
+                "samples": [102.584, 92.903, 80.499, 91.233, 74.541, 100.508, 85.549, 84.964, 81.076]
+              },
+              {
+                "name": "kit",
+                "iterations": 6,
+                "median": 4828.700000000026,
+                "samples": [4874.217, 4787.183, 4615.75, 4828.7, 4891.1, 4924.75, 4668.2, 4859.35, 4770.067]
+              }
+            ]
+          },
+          {
+            "name": "slot history: whether one slot had a block",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 20000,
+                "median": 0.1007050000000163,
+                "samples": [0.125, 0.099, 0.101, 0.094, 0.173, 0.093, 0.083, 0.145, 0.106]
+              },
+              {
+                "name": "kit",
+                "iterations": 6,
+                "median": 4797.450000000026,
+                "samples": [4730.767, 4982.267, 4797.45, 4758.267, 4944.683, 5013.05, 4750.533, 4775.167, 4813.1]
+              }
+            ]
+          },
+          {
+            "name": "slot history: whether each of 64 slots had a block",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 9231,
+                "median": 1.0948326291842343,
+                "samples": [1.33, 1.144, 1.056, 1.07, 1.048, 1.105, 1.095, 1.14, 1.042]
+              },
+              {
+                "name": "kit",
+                "iterations": 6,
+                "median": 4702.800000000025,
+                "samples": [4721.967, 4977.033, 4682.85, 4696.967, 4634.183, 4808.4, 4624.267, 4866, 4702.8]
+              }
+            ]
+          },
+          {
+            "name": "slot hashes: one slot's hash",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 20000,
+                "median": 0.4950749999999971,
+                "samples": [0.479, 0.495, 0.486, 0.495, 0.489, 0.544, 0.495, 0.725, 0.732]
+              },
+              {
+                "name": "kit",
+                "iterations": 10,
+                "median": 2691.020000000026,
+                "samples": [2577.16, 2607.47, 2691.02, 2581.83, 2620.19, 2697.57, 2857.69, 3262.06, 3295.12]
+              }
+            ]
+          },
+          {
+            "name": "slot hashes: the hashes of 64 slots",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 1268,
+                "median": 22.441876971608696,
+                "samples": [22.791, 23.454, 22.442, 22.353, 22.387, 22.409, 22.151, 27.498, 24.763]
+              },
+              {
+                "name": "kit",
+                "iterations": 11,
+                "median": 2801.863636363619,
+                "samples": [2783.955, 2855.382, 2809.964, 2782.1, 2858.727, 2801.864, 2718.5, 2843.791, 2648.673]
+              }
+            ]
+          },
+          {
+            "name": "stake history: one epoch's stake",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 20000,
+                "median": 0.1380500000000211,
+                "samples": [0.14, 0.147, 0.132, 0.135, 0.192, 0.138, 0.134, 0.168, 0.138]
+              },
+              {
+                "name": "kit",
+                "iterations": 49,
+                "median": 681.0877551020449,
+                "samples": [681.088, 687.994, 641.798, 697.729, 673.118, 685.418, 652.237, 688.3, 651.843]
+              }
+            ]
+          },
+          {
+            "name": "64 clocks to bytes",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 828,
+                "median": 16.08514492753661,
+                "samples": [15.924, 16.88, 15.482, 16.085, 16.448, 15.283, 18.275, 15.754, 16.938]
+              },
+              {
+                "name": "kit",
+                "iterations": 302,
+                "median": 75.159602649006,
+                "samples": [75.455, 73.473, 74.114, 78.431, 75.16, 75.054, 74.398, 77.137, 78.461]
+              }
+            ]
+          },
+          {
+            "name": "stake history: the 512 entries to bytes",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 317,
+                "median": 29.374447949527447,
+                "samples": [32.793, 29.52, 28.667, 28.488, 29.374, 31.524, 29.258, 29.004, 30.472]
+              },
+              {
+                "name": "kit",
+                "iterations": 56,
+                "median": 485.32500000000516,
+                "samples": [516.893, 480.561, 488.066, 507.977, 470.952, 496.586, 484.084, 485.325, 477.248]
+              }
+            ]
+          },
+          {
+            "name": "the rent-exempt minimum of 64 sizes",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 2464,
+                "median": 1.477435064935157,
+                "samples": [1.911, 1.477, 1.4, 1.458, 1.607, 1.49, 1.44, 1.406, 1.559]
+              }
+            ]
+          },
+          {
+            "name": "the epoch and slot index of 64 slots",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 3175,
+                "median": 1.24072440944882,
+                "samples": [1.241, 1.229, 1.325, 1.462, 1.223, 1.236, 1.389, 1.436, 1.22]
+              }
+            ]
+          },
+          {
+            "name": "the activation of 64 delegations against 512 epochs of history",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 392,
+                "median": 13.633928571428962,
+                "samples": [15.146, 13.463, 16.262, 13.442, 13.349, 14.768, 13.397, 13.634, 13.788]
+              }
+            ]
+          }
+        ]
+      },
+      "promises": {
+        "unit": "microseconds per call, and bytes per call left on the heap after a collection",
+        "rounds": 9,
+        "signal": "the runtime's AbortController",
+        "results": [
+          {
+            "name": "a race against a promise that never settles",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 20000,
+                "median": 0.3466800000000035,
+                "samples": [0.655, 0.422, 0.525, 0.304, 0.352, 0.347, 0.322, 0.307, 0.302],
+                "bytesMedian": 0.9464,
+                "bytes": [4.5, 7.5, 14.1, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9]
+              },
+              {
+                "name": "kit",
+                "iterations": 20000,
+                "median": 0.6145899999999983,
+                "samples": [0.819, 0.848, 0.781, 0.623, 0.612, 0.615, 0.584, 0.509, 0.557],
+                "bytesMedian": 0.9568,
+                "bytes": [4.6, 7.5, 14.1, 0.2, 1, 1, 1, 1, 1]
+              },
+              {
+                "name": "Promise.race",
+                "iterations": 20000,
+                "median": 0.14414500000000316,
+                "samples": [0.392, 0.173, 0.293, 0.138, 0.14, 0.139, 0.144, 0.138, 0.248],
+                "bytesMedian": 256.788,
+                "bytes": [256.8, 256.8, 256.8, 256.8, 256.8, 256.8, 256.8, 256.8, 256.8]
+              }
+            ]
+          },
+          {
+            "name": "an abortable promise, a signal of its own for each call",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 20000,
+                "median": 1.4019900000000007,
+                "samples": [1.556, 1.415, 1.496, 1.503, 1.146, 1.338, 1.402, 1.31, 1.19],
+                "bytesMedian": 0.7644,
+                "bytes": [0.9, 0.8, 0.8, 0.8, 0.8, 0.7, 0.2, 0.7, 0.7]
+              },
+              {
+                "name": "kit",
+                "iterations": 20000,
+                "median": 1.353125,
+                "samples": [1.292, 1.713, 1.353, 1.363, 1.42, 1.318, 1.224, 1.558, 1.259],
+                "bytesMedian": 0.7464,
+                "bytes": [0.6, 0.8, 0.8, 2.2, 0.1, 0.8, 0.7, 0.7, 0.7]
+              }
+            ]
+          },
+          {
+            "name": "an abortable promise, one signal kept for 2,000 calls",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 2000,
+                "median": 1.2683499999998276,
+                "samples": [1.268, 1.258, 1.267, 1.357, 1.215, 1.528, 1.201, 4.576, 2.479],
+                "bytesMedian": 8.568,
+                "bytes": [6.1, 13.5, 8.6, 14.7, 6, 14.8, 6.6, 13.5, 7.2]
+              },
+              {
+                "name": "kit",
+                "iterations": 2000,
+                "median": 4.841250000000173,
+                "samples": [6.39, 7.559, 4.057, 4.841, 4.495, 6.375, 4.132, 7.207, 4.088],
+                "bytesMedian": 829.016,
+                "bytes": [831.4, 821.6, 830.5, 822.2, 829, 823.7, 829.6, 823.9, 829]
+              }
+            ]
+          },
+          {
+            "name": "an abortable promise, one signal kept for 20,000 calls",
+            "measurements": [
+              {
+                "name": "artemis",
+                "iterations": 20000,
+                "median": 0.9637899999999717,
+                "samples": [0.964, 0.928, 0.915, 0.977, 0.947, 1.094, 1.032, 0.964, 0.996],
+                "bytesMedian": 1.832,
+                "bytes": [1.9, 0.1, 2.3, 1.8, 1.8, 1.8, 2.4, 2.4, 1.7]
+              },
+              {
+                "name": "kit",
+                "iterations": 20000,
+                "median": 55.3431,
+                "samples": [53.567, 55.343, 50.823, 53.677, 54.594, 58.005, 61.281, 62.311, 59.969],
+                "bytesMedian": 810.6324,
+                "bytes": [836.8, 810.5, 810.6, 810.7, 809.1, 810.7, 810.7, 810.6, 810.6]
               }
             ]
           }

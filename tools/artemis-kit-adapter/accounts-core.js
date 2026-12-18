@@ -1,6 +1,7 @@
 "use strict";
 
 const { createArtemisTextCodec } = require("./text-core.js");
+const { ArtemisSolanaError, ARTEMIS_SOLANA_ERROR_CODES } = require("./errors-core.js");
 
 // Account reads driven by a compiled layout, over any RPC object with Kit's
 // calling shape: the one from /rpc-api or Kit's own. The layout supplies what
@@ -8,8 +9,12 @@ const { createArtemisTextCodec } = require("./text-core.js");
 // range a field lives in, and the decoding.
 
 const MAX_PER_REQUEST = 100, MAX_COMPARE = 128;
-let base64;
+/** The bytes an account costs before its data: Kit's BASE_ACCOUNT_SIZE. */
+const ARTEMIS_BASE_ACCOUNT_SIZE = 128;
+const CODES = ARTEMIS_SOLANA_ERROR_CODES;
+let base64, base58;
 const text = () => base64 ??= createArtemisTextCodec("base64");
+const base58Text = () => base58 ??= createArtemisTextCodec("base58");
 
 function requireLayout(layout) {
     if (layout === null || typeof layout !== "object" || typeof layout.decode !== "function" || typeof layout.readField !== "function" ||
@@ -136,37 +141,134 @@ async function fetchArtemisAccount(rpc, address, layout, config) {
 async function readMany(rpc, addresses, config, extra, each) {
     requireRpc(rpc, "getMultipleAccounts");
     const { abortSignal, lanes, rest } = split(config);
+    // An ordinary array, as Kit's is; each record in it is frozen.
     const list = Array.from(addresses), out = new Array(list.length);
     const read = async (start, floor) => {
         const chunk = list.slice(start, start + MAX_PER_REQUEST);
-        const settings = { ...rest, ...extra, encoding: "base64" };
+        const settings = { ...rest, encoding: "base64", ...extra };
         if (floor !== undefined) settings.minContextSlot = floor;
         const response = await rpc.getMultipleAccounts(chunk, settings).send({ abortSignal });
         if (!Array.isArray(response.value) || response.value.length !== chunk.length) throw new Error("The node answered a different number of accounts than were asked for");
         for (let i = 0; i < chunk.length; i++) out[start + i] = each(chunk[i], response.value[i]);
-        return response.context.slot;
+        // A node always says the slot it answered at; an RPC object that does not leaves the later requests without a floor.
+        return response.context?.slot;
     };
-    if (list.length === 0) return Object.freeze(out);
+    if (list.length === 0) return out;
     // A node answers at most 100 accounts at once. The first answer fixes a slot
     // that every later request must have reached, so no part of the result is older than it.
     const first = await read(0, rest.minContextSlot);
-    const floor = rest.minContextSlot !== undefined && BigInt(rest.minContextSlot) > BigInt(first) ? rest.minContextSlot : first;
-    let next = MAX_PER_REQUEST;
+    const floor = rest.minContextSlot !== undefined && (first === undefined || BigInt(rest.minContextSlot) > BigInt(first)) ? rest.minContextSlot : first;
+    // A request that fails ends the call, and the lanes take no more of the list:
+    // a node that refused one part, for its rate limit or a bad address, is not asked for the rest.
+    let next = MAX_PER_REQUEST, failed = false;
     const lane = async () => {
-        while (next < list.length) {
+        while (!failed && next < list.length) {
             const start = next;
             next += MAX_PER_REQUEST;
-            await read(start, floor);
+            try {
+                await read(start, floor);
+            } catch (error) {
+                failed = true;
+                throw error;
+            }
         }
     };
     await Promise.all(Array.from({ length: Math.min(lanes, Math.ceil(list.length / MAX_PER_REQUEST) - 1) }, lane));
-    return Object.freeze(out);
+    return out;
 }
 
 /** Any number of accounts, in the order asked, decoded when a layout is given. */
 function fetchArtemisAccounts(rpc, addresses, layout, config) {
     if (layout !== undefined && layout !== null) requireLayout(layout);
     return readMany(rpc, addresses, config, undefined, (address, account) => parseArtemisAccount(address, account, layout));
+}
+
+// ---- Kit's other account helpers ----------------------------------------------
+// Kit's parsed reads, its decode step and its four assertions, with Kit's codes.
+
+const parsedOf = account => account !== null && typeof account === "object" && account.data !== null &&
+    typeof account.data === "object" && !Array.isArray(account.data) && "parsed" in account.data;
+/**
+ * An account a node answered with `jsonParsed`, as Kit's record: the parsed
+ * `info`, with `parsedAccountMeta` naming the program and type. Kit adds that
+ * key to the node's own object; here `data` is a copy and the answer is left as
+ * it was. A list stays a list: a node sends slot hashes, stake history and
+ * recent blockhashes as arrays.
+ */
+function parseArtemisParsedAccount(address, account) {
+    if (account === null || account === undefined) return absent(address);
+    const parsed = account.data.parsed, info = parsed.info;
+    const data = Array.isArray(info) ? info.slice() : { ...(info || {}) };
+    if (account.data.program || parsed.type) data.parsedAccountMeta = { program: account.data.program, type: parsed.type };
+    return record(address, account, data);
+}
+const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+/** Base58 text as bytes; a character outside the alphabet is refused with Kit's code and context. */
+function base58Bytes(value) {
+    try {
+        return base58Text().encode(value);
+    } catch (error) {
+        if (typeof value === "string") {
+            for (let i = 0; i < value.length; i++) {
+                if (BASE58_ALPHABET.indexOf(value[i]) < 0) throw new ArtemisSolanaError(CODES.CODECS__INVALID_STRING_FOR_BASE, { alphabet: BASE58_ALPHABET, base: 58, value });
+            }
+        }
+        throw error;
+    }
+}
+/** An account a node answered in base58, as Kit's parseBase58RpcAccount reads it. */
+function parseArtemisBase58Account(address, account) {
+    if (account === null || account === undefined) return absent(address);
+    return record(address, account, base58Bytes(typeof account.data === "string" ? account.data : account.data[0]));
+}
+const parsedOrBytes = (address, account) => parsedOf(account) ? parseArtemisParsedAccount(address, account) : parseArtemisAccount(address, account);
+/** One account read with `jsonParsed`: its parsed record, or its bytes when the node has no parser for it. Kit's fetchJsonParsedAccount. */
+async function fetchArtemisParsedAccount(rpc, address, config) {
+    requireRpc(rpc, "getAccountInfo");
+    const { abortSignal, rest } = split(config);
+    const response = await rpc.getAccountInfo(address, { ...rest, encoding: "jsonParsed" }).send({ abortSignal });
+    return parsedOrBytes(address, response.value);
+}
+/** Any number of accounts read with `jsonParsed`, in the order asked and in requests of 100. Kit's fetchJsonParsedAccounts. */
+function fetchArtemisParsedAccounts(rpc, addresses, config) {
+    return readMany(rpc, addresses, config, { encoding: "jsonParsed" }, parsedOrBytes);
+}
+
+/**
+ * Kit's decodeAccount: an account's bytes through any decoder with Kit's
+ * `decode`, among them Kit's own, a compiled layout and a sysvar codec. A
+ * missing account is returned as it is. The decoder's error is kept as the cause.
+ */
+function decodeArtemisAccount(account, decoder) {
+    if (account === null || typeof account !== "object") throw new TypeError("Expected an account record");
+    if ("exists" in account && !account.exists) return account;
+    try {
+        return Object.freeze({ ...account, data: decoder.decode(account.data) });
+    } catch (cause) {
+        throw new ArtemisSolanaError(CODES.ACCOUNTS__FAILED_TO_DECODE_ACCOUNT, { address: account.address, cause });
+    }
+}
+// An account without `exists` is one that is there, as Kit reads it.
+const present = account => !("exists" in account) || Boolean(account.exists);
+/** Throws Kit's account-not-found error for a missing account. */
+function assertArtemisAccountExists(account) {
+    if (!account.exists) throw new ArtemisSolanaError(CODES.ACCOUNTS__ACCOUNT_NOT_FOUND, { address: account.address });
+}
+/** Throws Kit's error naming every missing account. */
+function assertArtemisAccountsExist(accounts) {
+    const missing = [];
+    for (const account of accounts) if (!account.exists) missing.push(account.address);
+    if (missing.length > 0) throw new ArtemisSolanaError(CODES.ACCOUNTS__ONE_OR_MORE_ACCOUNTS_NOT_FOUND, { addresses: missing });
+}
+/** Throws Kit's error for an account that is still bytes. */
+function assertArtemisAccountDecoded(account) {
+    if (present(account) && account.data instanceof Uint8Array) throw new ArtemisSolanaError(CODES.ACCOUNTS__EXPECTED_DECODED_ACCOUNT, { address: account.address });
+}
+/** Throws Kit's error naming every account that is still bytes. */
+function assertArtemisAccountsDecoded(accounts) {
+    const encoded = [];
+    for (const account of accounts) if (present(account) && account.data instanceof Uint8Array) encoded.push(account.address);
+    if (encoded.length > 0) throw new ArtemisSolanaError(CODES.ACCOUNTS__EXPECTED_ALL_ACCOUNTS_TO_BE_DECODED, { addresses: encoded });
 }
 /**
  * Only the named fields of each account. The node is asked for the one byte
@@ -206,4 +308,4 @@ async function findArtemisProgramAccounts(rpc, programAddress, layout, options, 
         : project(layout, names, slice, pubkey, account)));
 }
 
-module.exports = { parseArtemisAccount, fetchArtemisAccount, fetchArtemisAccounts, fetchArtemisAccountFields, findArtemisProgramAccounts, artemisAccountFilters };
+module.exports = { ARTEMIS_BASE_ACCOUNT_SIZE, parseArtemisAccount, fetchArtemisAccount, fetchArtemisAccounts, fetchArtemisAccountFields, findArtemisProgramAccounts, artemisAccountFilters, parseArtemisParsedAccount, parseArtemisBase58Account, fetchArtemisParsedAccount, fetchArtemisParsedAccounts, decodeArtemisAccount, assertArtemisAccountExists, assertArtemisAccountsExist, assertArtemisAccountDecoded, assertArtemisAccountsDecoded };

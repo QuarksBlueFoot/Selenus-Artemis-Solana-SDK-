@@ -18,12 +18,16 @@ const hermesc = path.join(tools, "hermes-compiler", "hermesc", ...({ win32: ["wi
 const [entry, outDir, ...flags] = process.argv.slice(2);
 const name = path.basename(entry).replace(/\.(c|m)?js$/, "");
 const bundle = path.join(outDir, name + ".js");
+// esbuild lifts a strict entry's "use strict" to the top of the bundle, where it makes the whole script strict: the
+// file as Node runs it, and Kit's modules as Metro compiles them. Written after the banner, it would be a plain
+// expression and leave everything but the modules that keep their own directive in sloppy mode, so it goes first.
+const strict = /^(["'])use strict\1/.test(fs.readFileSync(entry, "utf8").replace(/^﻿/, ""));
 await build({
     entryPoints: [entry], bundle: true, format: "iife", platform: "neutral", target: "esnext",
     alias: { "node:test": path.join(here, "node-test.js"), "node:assert/strict": path.join(here, "node-assert.js"), "node:assert": path.join(here, "node-assert.js"),
         ...Object.fromEntries(["perf_hooks", "os", "v8", "path", "fs"].map(name => ["node:" + name, path.join(here, "node-" + name + ".js")])),
         "node:module": path.join(here, flags.includes("--kit") ? "node-module.js" : "node-module-plain.js") },
-    banner: { js: "globalThis.__argv=" + JSON.stringify(flags.filter(flag => flag.startsWith("--argv=")).flatMap(flag => flag.slice(7).split(",")).filter(Boolean)) +
+    banner: { js: (strict ? "\"use strict\";" : "") + "globalThis.__argv=" + JSON.stringify(flags.filter(flag => flag.startsWith("--argv=")).flatMap(flag => flag.slice(7).split(",")).filter(Boolean)) +
         ";globalThis.__device=" + JSON.stringify((flags.find(flag => flag.startsWith("--device=")) || "--device=").slice(9)) + ";" },
     inject: [...(flags.includes("--kit") ? [path.join(here, "kit-globals.js")] : []), path.join(here, "globals.js")], nodePaths: [tools],
     mainFields: ["react-native", "browser", "module", "main"], conditions: ["react-native", "browser", "import", "default"],

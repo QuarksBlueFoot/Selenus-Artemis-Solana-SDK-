@@ -21,7 +21,8 @@ const coreModules = [
     ["rpc", "kit-rpc-core", "module.exports = { createArtemisRpcTransport, createArtemisKitRpcTransport, ArtemisKitRpcProtocolError, createArtemisFetchRpcHost, ArtemisRpcHttpError };"],
     ["json", "rpc-json", "module.exports = { parseArtemisRpcJson, stringifyArtemisRpcJson, artemisRpcJsonCodec };"],
     ["rpc-api", "rpc-api-core", "module.exports = { createArtemisRpc, ArtemisRpcError, ARTEMIS_RPC_METHODS, ARTEMIS_RPC_NUMBER_PATHS };"],
-    ["accounts", "accounts-core", "module.exports = { parseArtemisAccount, fetchArtemisAccount, fetchArtemisAccounts, fetchArtemisAccountFields, findArtemisProgramAccounts, artemisAccountFilters };"],
+    ["accounts", "accounts-core", "module.exports = { ARTEMIS_BASE_ACCOUNT_SIZE, parseArtemisAccount, fetchArtemisAccount, fetchArtemisAccounts, fetchArtemisAccountFields, findArtemisProgramAccounts, artemisAccountFilters, parseArtemisParsedAccount, parseArtemisBase58Account, fetchArtemisParsedAccount, fetchArtemisParsedAccounts, decodeArtemisAccount, assertArtemisAccountExists, assertArtemisAccountsExist, assertArtemisAccountDecoded, assertArtemisAccountsDecoded };"],
+    ["sysvars", "sysvars-core", "module.exports = { ARTEMIS_SYSVAR_ADDRESSES, artemisSysvarCodec, readArtemisSlotHistory, readArtemisSlotHashes, readArtemisStakeHistory, artemisEpochSchedule, artemisRentExemptMinimum, artemisStakeActivation, fetchArtemisSysvar, fetchArtemisSysvars, fetchArtemisStakeActivations };"],
     ["programs", "programs-core", "module.exports = { defineArtemisProgram, ArtemisProgramError };"],
     ["codama", "codama-core", "module.exports = { artemisProgramDefinitionFromCodama, artemisProgramFromCodama, ArtemisCodamaError };"],
     ["solana-programs", "solana-programs-core", "module.exports = { artemisSystemProgram, artemisTokenProgram, artemisAssociatedTokenProgram, artemisComputeBudgetProgram, artemisMemoProgram, artemisAddressLookupTableProgram, artemisStakeProgram, artemisToken2022Program, artemisSolanaProgramDefinition };"],
@@ -35,7 +36,9 @@ const coreModules = [
     ["typed-signers", "typed-signers-core", "module.exports = { ARTEMIS_TYPED_SIGNER_PROPOSAL, ARTEMIS_SIGNATURE_SCHEMES, PROPOSED_V2_LIMITS, artemisShake128, artemisShake256, createArtemisMlDsaKeyPair, generateArtemisMlDsaKeyPair, createArtemisMlDsaVerifier, verifyArtemisMlDsaSignature, findArtemisTypedSignerAddress, createArtemisTypedSignerAddress, measureArtemisV2, compileArtemisV2, inspectArtemisV2Transaction, signArtemisV2Transaction, createArtemisV2Verifier, verifyArtemisV2Transaction };"],
     ["confirmation", "confirmation-core", "module.exports = { createArtemisConfirmationTracker, createArtemisTransactionMessageSender, ArtemisConfirmationError };"],
     ["errors", "errors-core", "module.exports = { ARTEMIS_SOLANA_ERROR_CODES, ArtemisSolanaError, isArtemisSolanaError, artemisSolanaErrorName, artemisErrorFromJsonRpcError, artemisErrorFromTransactionError, artemisErrorFromInstructionError, unwrapArtemisSimulationError, toArtemisSolanaError, encodeArtemisSolanaErrorContext, decodeArtemisSolanaErrorContext, decodeArtemisSolanaErrorMessage };"],
-    ["client", "client-core", "module.exports = { createArtemisClient, extendArtemisClient, withArtemisCleanup, disposeArtemisClient, buildArtemisClient, createArtemisMinimumBalance, createArtemisAccountFetching, createArtemisRpcInterfaces };"]
+    ["client", "client-core", "module.exports = { createArtemisClient, extendArtemisClient, withArtemisCleanup, disposeArtemisClient, buildArtemisClient, createArtemisMinimumBalance, createArtemisAccountFetching, createArtemisRpcInterfaces };"],
+    ["promises", "promises-core", "module.exports = { artemisSafeRace, getArtemisAbortablePromise, isArtemisAbortError };"],
+    ["functional", "functional-core", "module.exports = { artemisPipe };"]
 ];
 const signerFooter = "module.exports = { createArtemisKitPartialSigner, createArtemisKitSendingSigner, ArtemisKitSubmissionError };";
 

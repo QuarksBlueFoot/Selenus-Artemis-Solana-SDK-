@@ -1,0 +1,284 @@
+{
+  "date": "2026-12-18",
+  "note": "Battery 22 °C before and after, at 100%. The bundle runs strict, as Node runs the file. The signal is the abort-controller package React Native installs, whose addEventListener walks the listeners already on the signal.",
+  "node": "Hermes 250829098.0.17 bytecode 98",
+  "device": "Solana Mobile Inc. Seeker, Mediatek MT6878, Android 16",
+  "rounds": 9,
+  "signal": "the abort-controller package, as React Native installs it",
+  "unit": "microseconds per call, and bytes per call left on the heap after a collection",
+  "results": [
+    {
+      "name": "a race against a promise that never settles",
+      "measurements": [
+        {
+          "name": "artemis",
+          "iterations": 20000,
+          "median": 6.247188499999993,
+          "samples": [
+            6.285,
+            6.159,
+            6.206,
+            6.247,
+            6.262,
+            6.212,
+            6.357,
+            6.206,
+            6.313
+          ],
+          "bytesMedian": 0.018,
+          "bytes": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "kit",
+          "iterations": 20000,
+          "median": 10.125261499999999,
+          "samples": [
+            10.186,
+            9.55,
+            10.125,
+            9.47,
+            10.321,
+            9.613,
+            10.144,
+            9.492,
+            10.196
+          ],
+          "bytesMedian": 0.0184,
+          "bytes": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "Promise.race",
+          "iterations": 20000,
+          "median": 5.236523050000005,
+          "samples": [
+            5.269,
+            5.198,
+            5.36,
+            4.901,
+            5.256,
+            4.959,
+            5.237,
+            5.108,
+            5.398
+          ],
+          "bytesMedian": 238.556,
+          "bytes": [
+            238.6,
+            238.6,
+            238.6,
+            238.6,
+            238.6,
+            238.6,
+            238.6,
+            238.6,
+            238.6
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an abortable promise, a signal of its own for each call",
+      "measurements": [
+        {
+          "name": "artemis",
+          "iterations": 20000,
+          "median": 11.846896149999974,
+          "samples": [
+            11.763,
+            11.93,
+            11.905,
+            11.911,
+            11.946,
+            11.805,
+            11.834,
+            11.819,
+            11.847
+          ],
+          "bytesMedian": 0,
+          "bytes": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "kit",
+          "iterations": 20000,
+          "median": 15.374046150000003,
+          "samples": [
+            15.248,
+            15.339,
+            15.476,
+            15.374,
+            15.352,
+            15.382,
+            15.445,
+            15.361,
+            15.505
+          ],
+          "bytesMedian": 0,
+          "bytes": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an abortable promise, one signal kept for 2,000 calls",
+      "measurements": [
+        {
+          "name": "artemis",
+          "iterations": 2000,
+          "median": 10.009961499999918,
+          "samples": [
+            9.419,
+            9.552,
+            10.308,
+            9.618,
+            10.597,
+            9.791,
+            10.377,
+            10.01,
+            10.7
+          ],
+          "bytesMedian": 0.012,
+          "bytes": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "kit",
+          "iterations": 2000,
+          "median": 34.69338450000032,
+          "samples": [
+            34.547,
+            34.839,
+            34.901,
+            34.73,
+            34.657,
+            34.497,
+            34.693,
+            34.657,
+            34.951
+          ],
+          "bytesMedian": 584.228,
+          "bytes": [
+            584.2,
+            584.2,
+            584.2,
+            584.2,
+            584.2,
+            584.2,
+            584.2,
+            584.2,
+            584.2
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an abortable promise, one signal kept for 20,000 calls",
+      "measurements": [
+        {
+          "name": "artemis",
+          "iterations": 20000,
+          "median": 10.68689615000003,
+          "samples": [
+            10.806,
+            9.799,
+            10.687,
+            10.021,
+            10.747,
+            9.953,
+            10.784,
+            10.068,
+            11.307
+          ],
+          "bytesMedian": 0.0012,
+          "bytes": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name": "kit",
+          "iterations": 20000,
+          "median": 225.95164999999994,
+          "samples": [
+            225.952,
+            225.203,
+            226.02,
+            225.323,
+            226.59,
+            225.015,
+            226.388,
+            224.871,
+            226.211
+          ],
+          "bytesMedian": 584.0228,
+          "bytes": [
+            584,
+            584,
+            584,
+            584,
+            584,
+            584,
+            584,
+            584,
+            584
+          ]
+        }
+      ]
+    }
+  ],
+  "sink": 12653343070
+}

@@ -6,9 +6,10 @@ if [[ "$mode" != full && "$mode" != --offline ]]; then
   echo "Usage: $0 [--offline]" >&2
   exit 2
 fi
-# Each test file runs in its own process. A machine short of memory can lower
-# how many run at once with ARTEMIS_TEST_CONCURRENCY.
-node --test ${ARTEMIS_TEST_CONCURRENCY:+--test-concurrency="$ARTEMIS_TEST_CONCURRENCY"} \
+# Each test file runs in its own process, with a collector to call, so that a
+# test can read on the heap what a call keeps. A machine short of memory can
+# lower how many run at once with ARTEMIS_TEST_CONCURRENCY.
+node --expose-gc --test ${ARTEMIS_TEST_CONCURRENCY:+--test-concurrency="$ARTEMIS_TEST_CONCURRENCY"} \
   advanced/artemis-react-native/tests/kit.contract.cjs \
   advanced/artemis-react-native/tests/sending.contract.cjs \
   advanced/artemis-react-native/tests/kit-isolation.contract.cjs \
@@ -19,6 +20,8 @@ node --test ${ARTEMIS_TEST_CONCURRENCY:+--test-concurrency="$ARTEMIS_TEST_CONCUR
   tools/artemis-kit-adapter/rpc-http.test.cjs \
   tools/artemis-kit-adapter/rpc-api.contract.cjs \
   tools/artemis-kit-adapter/accounts.contract.cjs \
+  tools/artemis-kit-adapter/sysvars.contract.cjs \
+  tools/artemis-kit-adapter/promises.contract.cjs \
   tools/artemis-kit-adapter/programs.contract.cjs \
   tools/artemis-kit-adapter/codama.contract.cjs \
   tools/artemis-kit-adapter/solana-programs.contract.cjs \
@@ -102,6 +105,8 @@ printf '{"name":"artemis-local-consumer","version":"1.0.0","private":true}\n' > 
   node --input-type=module -e 'import { createArtemisConfirmationTracker, createArtemisTransactionMessageSender, ArtemisConfirmationError } from "@selenus/artemis-kit-adapter/confirmation";import { createArtemisKeyPairSigner, signArtemisKitTransactionMessage } from "@selenus/artemis-kit-adapter/signers";import { createArtemisTransactionPlanExecutor } from "@selenus/artemis-kit-adapter/plans";const payer=createArtemisKeyPairSigner(new Uint8Array(32).fill(1));const sent=[];const rpc={getLatestBlockhash:()=>({send:async()=>({value:{blockhash:"1".repeat(32),lastValidBlockHeight:9n}})}),sendTransaction:w=>({send:async()=>{sent.push(w);return"s"}}),getSignatureStatuses:s=>({send:async()=>({context:{slot:9n},value:s.map(each=>sent.length&&each!=="unknown"?{slot:7n,confirmations:1n,err:null,confirmationStatus:"confirmed"}:null)})}),getEpochInfo:()=>({send:async()=>({absoluteSlot:9n,blockHeight:5n})})};const tracker=createArtemisConfirmationTracker(rpc,{pollIntervalMs:1});const execute=createArtemisTransactionMessageSender({rpc,tracker,signTransactionMessage:signArtemisKitTransactionMessage});const result=await createArtemisTransactionPlanExecutor({executeTransactionMessage:execute})({version:0,feePayer:payer,instructions:[]});if(result.status!=="successful"||result.context.slot!==7n||sent.length!==1||typeof result.context.signature!=="string")process.exit(1);const gone=await tracker.confirm("unknown",{timeoutMs:5}).catch(e=>e);if(!(gone instanceof ArtemisConfirmationError)||gone.reason!=="timeout")process.exit(1)'
   node -e 'const { artemisSystemProgram, artemisAssociatedTokenProgram }=require("@selenus/artemis-kit-adapter/solana-programs");const payer={address:"1".repeat(32),signTransactions:async()=>[]};const i=artemisSystemProgram().instructions.transferSol({source:payer,destination:"1".repeat(32),amount:5});if(i.data.length!==12||i.data[0]!==2||i.accounts[0].role!==3||artemisSystemProgram().parseInstruction(i).data.amount!==5n)process.exit(1);if(artemisAssociatedTokenProgram().pdas.associatedToken({owner:"1".repeat(32),tokenProgram:"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",mint:"So11111111111111111111111111111111111111112"})[0]!==artemisAssociatedTokenProgram().instructions.createAssociatedTokenIdempotent({payer,owner:"1".repeat(32),mint:"So11111111111111111111111111111111111111112"}).accounts[1].address)process.exit(1)'
   node --input-type=module -e 'import { defineArtemisProgram } from "@selenus/artemis-kit-adapter/programs";import { artemisProgramFromCodama } from "@selenus/artemis-kit-adapter/codama";const idl={kind:"rootNode",standard:"codama",version:"1.0.0",program:{kind:"programNode",name:"ping",publicKey:"1".repeat(32),instructions:[{kind:"instructionNode",name:"ping",accounts:[],arguments:[{kind:"instructionArgumentNode",name:"discriminator",type:{kind:"numberTypeNode",format:"u8",endian:"le"},defaultValue:{kind:"numberValueNode",number:9},defaultValueStrategy:"omitted"}],discriminators:[{kind:"fieldDiscriminatorNode",name:"discriminator",offset:0}]}]}};const read=artemisProgramFromCodama(idl),own=defineArtemisProgram({address:"1".repeat(32),instructions:{ping:{args:[{name:"discriminator",type:"u8",value:9}]}}});if(read.instructions.ping().data[0]!==9||own.identifyInstruction(read.instructions.ping())!=="ping")process.exit(1)'
+  node -e 'const s=require("@selenus/artemis-kit-adapter/sysvars");const live=new Uint8Array([15,10,0,0,0,0,0,0,0,0,0,0,0,0,240,63,50]);const rent=s.artemisSysvarCodec("rent").decode(live);if(rent.lamportsPerByteYear!==2575n||s.artemisRentExemptMinimum(live,165)!==754475n||s.artemisEpochSchedule({slotsPerEpoch:432000,leaderScheduleSlotOffset:432000,warmup:false,firstNormalEpoch:0,firstNormalSlot:0}).getEpoch(534355293)!==1236n||s.artemisStakeActivation({stake:100n,activationEpoch:5n,deactivationEpoch:18446744073709551615n},{epoch:9n,history:[9n,8n,7n,6n,5n].map(epoch=>({epoch,stakeHistory:{effective:1000n,activating:1000n,deactivating:0n}}))}).effective!==30n)process.exit(1)'
+  node --input-type=module -e 'import { artemisSafeRace, getArtemisAbortablePromise } from "@selenus/artemis-kit-adapter/promises";import { artemisPipe } from "@selenus/artemis-kit-adapter/functional";const c=new AbortController();const p=getArtemisAbortablePromise(new Promise(()=>{}),c.signal);c.abort("stop");if(await p.catch(e=>e)!=="stop"||await artemisSafeRace([Promise.resolve(1)])!==1||artemisPipe(2,n=>n*3,String)!=="6")process.exit(1)'
 )
 # The upstream-neutral core is installed into a separate, empty consumer.
 node tools/artemis-kit-adapter/stage.cjs --core "$work/core"
@@ -126,11 +131,13 @@ cp tools/artemis-kit-adapter/core-consumer.ts "$work/core-consumer/consumer.cts"
   node --input-type=module -e 'import { ARTEMIS_SOLANA_ERROR_CODES, artemisErrorFromTransactionError, decodeArtemisSolanaErrorMessage, toArtemisSolanaError } from "@selenus/artemis-core/errors";import { createArtemisRpc } from "@selenus/artemis-core/rpc-api";const rpc=createArtemisRpc({request:async body=>JSON.stringify({jsonrpc:"2.0",id:JSON.parse(body).id,error:{code:-32005,message:"Node is behind",data:{numSlotsBehind:42}}})});const coded=toArtemisSolanaError(await rpc.getSlot().send().catch(error=>error));const read=decodeArtemisSolanaErrorMessage("Solana error #7050008; Decode this error by running `npx @solana/errors decode -- 7050008`");if(coded.name!=="SolanaError"||coded.context.__code!==ARTEMIS_SOLANA_ERROR_CODES.JSON_RPC__SERVER_ERROR_NODE_UNHEALTHY||coded.context.numSlotsBehind!==42n||read.name!=="TRANSACTION_ERROR__BLOCKHASH_NOT_FOUND"||artemisErrorFromTransactionError("BlockhashNotFound").context.__code!==7050008)process.exit(1)'
   node --input-type=module -e 'import { createArtemisClient, extendArtemisClient, withArtemisCleanup, disposeArtemisClient } from "@selenus/artemis-core/client";import { writeArtemisKeyFile, readArtemisKeyFile } from "@selenus/artemis-core/key-files";import { encodeArtemisKeyFile, decodeArtemisKeyFile, createArtemisKeyPair, iterateArtemisSlotTracked } from "@selenus/artemis-core";const log=[];const base=createArtemisClient().use(v=>withArtemisCleanup(extendArtemisClient(v,{rpc:1}),()=>log.push("base")));const left=base.use(v=>withArtemisCleanup(v,()=>log.push("left")));base.use(v=>withArtemisCleanup(v,()=>log.push("right")));disposeArtemisClient(left);const pair=createArtemisKeyPair(new Uint8Array(32).fill(2),{extractable:true});const values=iterateArtemisSlotTracked({abortSignal:new AbortController().signal,rpcRequest:{send:async()=>({context:{slot:5n},value:1})},rpcValueMapper:v=>v,rpcSubscriptionRequest:{subscribe:async()=>(async function*(){yield {context:{slot:4n},value:0};yield {context:{slot:6n},value:2}})()},rpcSubscriptionValueMapper:v=>v});const seen=[];for await(const item of values)seen.push(item.value);if(log.join()!=="left,base"||typeof writeArtemisKeyFile!=="function"||typeof readArtemisKeyFile!=="function"||decodeArtemisKeyFile(encodeArtemisKeyFile(pair)).join()!==pair.secretKey().join()||seen.join()!=="1,2")process.exit(1)'
   node --input-type=module -e 'import { artemisOffchainMessage, compileArtemisOffchainMessage, partiallySignArtemisOffchainEnvelope, verifyArtemisOffchainEnvelope } from "@selenus/artemis-core/offchain";import { createArtemisKeyPair, createArtemisKeyPairSigner } from "@selenus/artemis-core";const [a,b]=[1,2].map(n=>createArtemisKeyPair(new Uint8Array(32).fill(n)));const message=artemisOffchainMessage("hello",{signatories:[a.address,b.address],applicationDomain:a.address});const half=await partiallySignArtemisOffchainEnvelope([createArtemisKeyPairSigner(b)],compileArtemisOffchainMessage(message));const report=verifyArtemisOffchainEnvelope(half);if(message.content.format!==0||report.valid||report.missing.join()!==a.address||report.invalid.length!==0)process.exit(1)'
+  node --input-type=module -e 'import { fetchArtemisSysvars, ARTEMIS_SYSVAR_ADDRESSES } from "@selenus/artemis-core/sysvars";import { createArtemisTextCodec } from "@selenus/artemis-core/text";const b64=createArtemisTextCodec("base64");const clock=new Uint8Array(40);clock[16]=7;const data={[ARTEMIS_SYSVAR_ADDRESSES.clock]:clock,[ARTEMIS_SYSVAR_ADDRESSES.rent]:b64.encode("DwoAAAAAAAAAAAAAAADwPzI=")};const rpc={getMultipleAccounts:a=>({send:async()=>({context:{slot:9n},value:a.map(x=>({data:[b64.decode(data[x]),"base64"],owner:"Sysvar1111111111111111111111111111111111111",lamports:1n,executable:false,space:0n}))})})};const r=await fetchArtemisSysvars(rpc,["clock","rent"]);if(r.slot!==9n||r.clock.epoch!==7n||r.rent.burnPercent!==50)process.exit(1)'
   node --input-type=module -e 'import { createArtemisConfirmationTracker } from "@selenus/artemis-core/confirmation";import { createArtemisKeyPairSigner, signArtemisKitTransactionMessage, getArtemisKitTransactionSignature } from "@selenus/artemis-core";const payer=createArtemisKeyPairSigner(new Uint8Array(32).fill(1));const transaction=await signArtemisKitTransactionMessage({version:"legacy",feePayer:payer,lifetimeConstraint:{blockhash:"1".repeat(32),lastValidBlockHeight:4n},instructions:[]});let copies=0;const rpc={sendTransaction:()=>({send:async()=>{copies++;return"s"}}),getSignatureStatuses:s=>({send:async()=>({context:{slot:9n},value:s.map(()=>null)})}),getEpochInfo:()=>({send:async()=>({absoluteSlot:8n,blockHeight:5n})})};const outcome=await createArtemisConfirmationTracker(rpc,{pollIntervalMs:1,lifetimeCheckDelayMs:0}).sendAndWatch(transaction);if(outcome.status!=="expired"||outcome.blockHeight!==5n||outcome.signature!==getArtemisKitTransactionSignature(transaction)||copies!==1)process.exit(1)'
 )
 # The core consumer is type-checked with ES2022 and DOM alone. --typeRoots names a folder that does not exist, so
 # that a type package installed somewhere above the work folder, such as @types/node, cannot join the check.
-# The offline gate never contacts a registry or needs Kit declarations.
+# The offline gate never contacts a registry or needs Kit declarations. Each check runs a second time with
+# --exactOptionalPropertyTypes, as a project on the strictest settings compiles them.
 if [[ "$mode" == --offline ]]; then
   tsc_bin="$(command -v tsc || true)"
   if [[ -z "$tsc_bin" ]]; then
@@ -140,6 +147,7 @@ if [[ "$mode" == --offline ]]; then
   (
     cd "$work/core-consumer"
     "$tsc_bin" --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext --lib ES2022,DOM,DOM.Iterable --typeRoots ./no-types consumer.mts consumer.cts
+    "$tsc_bin" --noEmit --strict --exactOptionalPropertyTypes --target ES2022 --module NodeNext --moduleResolution NodeNext --lib ES2022,DOM,DOM.Iterable --typeRoots ./no-types consumer.mts consumer.cts
   )
   exit 0
 fi
@@ -149,8 +157,9 @@ fi
 # whatwg-fetch and abort-controller are what React Native installs as fetch and AbortController.
 # @noble/post-quantum is the ML-DSA-44 the typed signers are compared with.
 # @solana/webcrypto-ed25519-polyfill is Kit's own stand-in for Ed25519 in SubtleCrypto, compared with /webcrypto.
+# @solana/sysvars is not re-exported by @solana/kit; it is named so that /sysvars is compared with it.
 npm install --prefix "$work/adapter" --no-save --package-lock=false --ignore-scripts --no-audit --no-fund \
-  @solana/kit@8.6.0 @solana/rpc-spec-types@8.6.0 typescript@5.9.3 @types/node@22.15.3 \
+  @solana/kit@8.6.0 @solana/rpc-spec-types@8.6.0 @solana/sysvars@8.6.0 typescript@5.9.3 @types/node@22.15.3 \
   @solana-program/system@0.16.0 @solana-program/token@0.18.0 @solana-program/compute-budget@0.20.0 \
   @solana-program/memo@0.16.0 @solana-program/address-lookup-table@0.16.0 @solana-program/stake@0.11.0 \
   @solana-program/record@0.6.0 @solana-program/token-2022@0.20.2 \
@@ -169,11 +178,14 @@ cp advanced/artemis-react-native/raw-rpc.d.ts "$work/adapter/native-raw-rpc.d.ct
   cd "$work/adapter"
   ./node_modules/.bin/tsc --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext \
     consumer.mts consumer.cts
-  ARTEMIS_IDL_DIR="$work/idl" node --test upstream.contract.mjs
+  ./node_modules/.bin/tsc --noEmit --strict --exactOptionalPropertyTypes --target ES2022 --module NodeNext --moduleResolution NodeNext \
+    consumer.mts consumer.cts
+  ARTEMIS_IDL_DIR="$work/idl" node --expose-gc --test upstream.contract.mjs
 )
 (
   cd "$work/core-consumer"
   "$work/adapter/node_modules/.bin/tsc" --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext --lib ES2022,DOM,DOM.Iterable --typeRoots ./no-types consumer.mts consumer.cts
+  "$work/adapter/node_modules/.bin/tsc" --noEmit --strict --exactOptionalPropertyTypes --target ES2022 --module NodeNext --moduleResolution NodeNext --lib ES2022,DOM,DOM.Iterable --typeRoots ./no-types consumer.mts consumer.cts
 )
 
 # Performance comparisons are evidence, not wall-clock CI gates.
@@ -195,4 +207,6 @@ if [[ "${ARTEMIS_BENCHMARK:-0}" == 1 ]]; then
   node tools/artemis-kit-adapter/bench-amounts.cjs --kit "$work/adapter"
   node tools/artemis-kit-adapter/bench-reactive.cjs --kit "$work/adapter"
   node tools/artemis-kit-adapter/bench-typed-signers.cjs --kit "$work/adapter"
+  node tools/artemis-kit-adapter/bench-sysvars.cjs --kit "$work/adapter"
+  node --expose-gc tools/artemis-kit-adapter/bench-promises.cjs --kit "$work/adapter"
 fi

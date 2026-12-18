@@ -817,3 +817,168 @@ async function gapWatch(rpcSubscriptions: gapKit.RpcSubscriptions<gapKit.SolanaR
 void [gapFiles, gapWatch];
 // @ts-expect-error a key file is written from a key, not from an address
 gapWriteKey("id.json", "11111111111111111111111111111111");
+
+// Sysvars: Kit's records are Artemis records and the other way round, Artemis codecs stand in for Kit's, and the
+// fetchers take Kit's RPC. @solana/kit does not re-export @solana/sysvars, so its types are named from there.
+import type {
+    SysvarClock as KitSysvarClock, SysvarEpochRewards as KitSysvarEpochRewards, SysvarEpochSchedule as KitSysvarEpochSchedule,
+    SysvarLastRestartSlot as KitSysvarLastRestartSlot, SysvarRecentBlockhashes as KitSysvarRecentBlockhashes, SysvarRent as KitSysvarRent,
+    SysvarSlotHashes as KitSysvarSlotHashes, SysvarSlotHistory as KitSysvarSlotHistory, SysvarStakeHistory as KitSysvarStakeHistory
+} from "@solana/sysvars";
+import {
+    SYSVAR_CLOCK_ADDRESS as kitClockAddress, SYSVAR_INSTRUCTIONS_ADDRESS as kitInstructionsAddress, getSysvarClockCodec as kitClockCodec,
+    getSysvarSlotHashesCodec as kitSlotHashesCodec, getSysvarSlotHistoryCodec as kitSlotHistoryCodec, getSysvarRentEncoder as kitRentEncoder
+} from "@solana/sysvars";
+import {
+    ARTEMIS_SYSVAR_ADDRESSES, artemisSysvarCodec, fetchArtemisSysvar, fetchArtemisSysvars, fetchArtemisStakeActivations,
+    artemisEpochSchedule, artemisRentExemptMinimum, artemisStakeActivation, readArtemisStakeHistory,
+    type ArtemisSysvarClock, type ArtemisSysvarEpochRewards, type ArtemisSysvarEpochSchedule, type ArtemisSysvarLastRestartSlot,
+    type ArtemisSysvarRecentBlockhashes, type ArtemisSysvarRent, type ArtemisSysvarSlotHashes, type ArtemisSysvarSlotHistory,
+    type ArtemisSysvarStakeHistory, type ArtemisStakeActivationState, type ArtemisSysvarName, type ArtemisSlotHashesReader
+} from "@selenus/artemis-kit-adapter/sysvars";
+function sysvarSame<A, B>(toB: (a: A) => B, toA: (b: B) => A) { void [toB, toA]; }
+sysvarSame((a: KitSysvarClock): ArtemisSysvarClock => a, (b: ArtemisSysvarClock): KitSysvarClock => b);
+sysvarSame((a: KitSysvarEpochRewards): ArtemisSysvarEpochRewards => a, (b: ArtemisSysvarEpochRewards): KitSysvarEpochRewards => b);
+sysvarSame((a: KitSysvarEpochSchedule): ArtemisSysvarEpochSchedule => a, (b: ArtemisSysvarEpochSchedule): KitSysvarEpochSchedule => b);
+sysvarSame((a: KitSysvarLastRestartSlot): ArtemisSysvarLastRestartSlot => a, (b: ArtemisSysvarLastRestartSlot): KitSysvarLastRestartSlot => b);
+sysvarSame((a: KitSysvarRecentBlockhashes): ArtemisSysvarRecentBlockhashes => a, (b: ArtemisSysvarRecentBlockhashes): KitSysvarRecentBlockhashes => b);
+sysvarSame((a: KitSysvarRent): ArtemisSysvarRent => a, (b: ArtemisSysvarRent): KitSysvarRent => b);
+sysvarSame((a: KitSysvarSlotHashes): ArtemisSysvarSlotHashes => a, (b: ArtemisSysvarSlotHashes): KitSysvarSlotHashes => b);
+sysvarSame((a: KitSysvarSlotHistory): ArtemisSysvarSlotHistory => a, (b: ArtemisSysvarSlotHistory): KitSysvarSlotHistory => b);
+sysvarSame((a: KitSysvarStakeHistory): ArtemisSysvarStakeHistory => a, (b: ArtemisSysvarStakeHistory): KitSysvarStakeHistory => b);
+const sysvarClockAddress: typeof kitClockAddress = ARTEMIS_SYSVAR_ADDRESSES.clock;
+const sysvarInstructionsAddress: typeof kitInstructionsAddress = ARTEMIS_SYSVAR_ADDRESSES.instructions;
+// @ts-expect-error another sysvar's address
+const sysvarWrongAddress: typeof kitClockAddress = ARTEMIS_SYSVAR_ADDRESSES.rent;
+const sysvarClockCodec: gapKit.FixedSizeCodec<KitSysvarClock, KitSysvarClock, 40> = artemisSysvarCodec("clock");
+const sysvarHashesCodec: gapKit.VariableSizeCodec<KitSysvarSlotHashes> = artemisSysvarCodec("slotHashes");
+const sysvarHistoryDecoder: gapKit.FixedSizeDecoder<KitSysvarSlotHistory, number> = artemisSysvarCodec("slotHistory");
+const sysvarKitClock = kitClockCodec().decode(new Uint8Array(40));
+const sysvarBack: KitSysvarClock = kitClockCodec().decode(artemisSysvarCodec("clock").encode(sysvarKitClock));
+const sysvarViaKit: gapKit.ReadonlyUint8Array = kitSlotHashesCodec().encode(artemisSysvarCodec("slotHashes").decode(new Uint8Array(8)));
+const sysvarHistory: KitSysvarSlotHistory = artemisSysvarCodec("slotHistory").decode(kitSlotHistoryCodec().encode({ bits: new Array(16384).fill(0n), nextSlot: 1n }));
+const sysvarPlainRent: Uint8Array = artemisSysvarCodec("rent").encode({ lamportsPerByteYear: 2575n, exemptionThreshold: 1, burnPercent: 50 });
+const sysvarKitRent = kitRentEncoder().encode({ lamportsPerByteYear: gapKit.lamports(2575n), exemptionThreshold: 1, burnPercent: 50 });
+void [sysvarClockAddress, sysvarInstructionsAddress, sysvarWrongAddress, sysvarClockCodec, sysvarHashesCodec, sysvarHistoryDecoder, sysvarBack, sysvarViaKit, sysvarHistory, sysvarPlainRent, sysvarKitRent];
+// @ts-expect-error a u64 field takes a bigint, as Kit's type has it
+artemisSysvarCodec("clock").encode({ ...sysvarKitClock, slot: 1 });
+// @ts-expect-error the instructions sysvar has no record
+artemisSysvarCodec("instructions");
+async function sysvarsFromKit(rpc: gapKit.Rpc<gapKit.SolanaRpcApi>): Promise<void> {
+    const account = await gapKit.fetchEncodedAccount(rpc, ARTEMIS_SYSVAR_ADDRESSES.rent);
+    if (account.exists) {
+        const rent: KitSysvarRent = gapKit.decodeAccount(account, artemisSysvarCodec("rent")).data;
+        const minimum: gapKit.Lamports = artemisRentExemptMinimum(rent, 165);
+        const fromBytes: bigint = artemisRentExemptMinimum(account.data, 165n);
+        void [minimum, fromBytes];
+    }
+    const clock: KitSysvarClock = await fetchArtemisSysvar(rpc, "clock", { commitment: "confirmed" });
+    const now: gapKit.UnixTimestamp = clock.unixTimestamp;
+    const several = await fetchArtemisSysvars(rpc, ["clock", "rent", "stakeHistory"]);
+    const sameSlot: [bigint, KitSysvarClock, KitSysvarRent, KitSysvarStakeHistory] = [several.slot, several.clock, several.rent, several.stakeHistory];
+    // @ts-expect-error not asked for
+    void several.slotHashes;
+    const readers = await fetchArtemisSysvars(rpc, ["stakeHistory", "slotHashes", "slotHistory", "epochRewards"], { inPlace: true });
+    const found: gapKit.Blockhash | null = readers.slotHashes.find(readers.slot - 2n);
+    const present: boolean = readers.slotHistory.has(readers.slot);
+    const effective: bigint | undefined = readers.stakeHistory.find(0n)?.effective;
+    const rewards: KitSysvarEpochRewards = readers.epochRewards;
+    const schedule = artemisEpochSchedule(await rpc.getEpochSchedule().send());
+    const [epoch, index]: [bigint, bigint] = schedule.getEpochAndSlotIndex(several.slot);
+    const status = artemisStakeActivation({ stake: 5n, activationEpoch: 1n, deactivationEpoch: 18446744073709551615n }, { epoch, history: several.stakeHistory });
+    const inPlace = artemisStakeActivation(new Uint8Array(200), { epoch: 3, history: readArtemisStakeHistory(new Uint8Array(0)), newRateEpoch: null });
+    const activations = await fetchArtemisStakeActivations(rpc, [gapKit.address("Stake11111111111111111111111111111111111111")]);
+    const first: gapKit.Address | undefined = activations.activations[0]?.address;
+    const state: ArtemisStakeActivationState | undefined = activations.activations[0]?.state;
+    const given = await fetchArtemisStakeActivations({ getMultipleAccounts: rpc.getMultipleAccounts }, [], { epochSchedule: schedule });
+    // @ts-expect-error without a schedule the RPC must answer getEpochSchedule
+    await fetchArtemisStakeActivations({ getMultipleAccounts: rpc.getMultipleAccounts }, []);
+    void [now, sameSlot, found, present, effective, rewards, index, status, inPlace, first, state, given];
+}
+void sysvarsFromKit;
+// Names known only when the code runs may be any of them, so each record may be absent; `inPlace` known only then
+// gives records or readers; an empty list is refused.
+async function sysvarsNamedLater(rpc: gapKit.Rpc<gapKit.SolanaRpcApi>, names: ArtemisSysvarName[], some: ("clock" | "rent")[], flag: boolean): Promise<void> {
+    const wide = await fetchArtemisSysvars(rpc, names);
+    const maybeRent: KitSysvarRent | undefined = wide.rent;
+    // @ts-expect-error the rent may not have been asked for
+    void wide.rent.lamportsPerByteYear;
+    const narrow = await fetchArtemisSysvars(rpc, some, { commitment: "confirmed" });
+    const maybeClock: KitSysvarClock | undefined = narrow.clock;
+    // @ts-expect-error not among the names
+    void narrow.slotHashes;
+    const either = await fetchArtemisSysvars(rpc, ["clock", "slotHashes"], { inPlace: flag });
+    const clock: KitSysvarClock = either.clock;
+    const hashes: KitSysvarSlotHashes | ArtemisSlotHashesReader = either.slotHashes;
+    const readers = await fetchArtemisSysvars(rpc, names, { inPlace: true });
+    const reader: ArtemisSlotHashesReader | undefined = readers.slotHashes;
+    const none = await fetchArtemisSysvars(rpc, []);
+    // @ts-expect-error an empty list is refused, so there is no answer to read
+    void none.slot;
+    const slot: bigint = wide.slot;
+    void [maybeRent, maybeClock, clock, hashes, reader, slot];
+}
+void sysvarsNamedLater;
+
+// Promises, pipe and the rest of @solana/accounts, with Kit's signatures.
+import { artemisSafeRace, getArtemisAbortablePromise, isArtemisAbortError } from "@selenus/artemis-kit-adapter/promises";
+import { artemisPipe } from "@selenus/artemis-kit-adapter/functional";
+import {
+    ARTEMIS_BASE_ACCOUNT_SIZE, parseArtemisParsedAccount, parseArtemisBase58Account, fetchArtemisParsedAccount, fetchArtemisParsedAccounts,
+    decodeArtemisAccount, assertArtemisAccountExists, assertArtemisAccountsExist, assertArtemisAccountDecoded, assertArtemisAccountsDecoded
+} from "@selenus/artemis-kit-adapter/accounts";
+const sameRace: typeof gapKit.safeRace = artemisSafeRace;
+const sameAbortable: typeof gapKit.getAbortablePromise = getArtemisAbortablePromise;
+const sameAbortCheck: typeof gapKit.isAbortError = isArtemisAbortError;
+const samePipe: typeof gapKit.pipe = artemisPipe;
+const kitRaceAsArtemis: typeof artemisSafeRace = gapKit.safeRace;
+const kitAbortableAsArtemis: typeof getArtemisAbortablePromise = gapKit.getAbortablePromise;
+const kitAbortCheckAsArtemis: typeof isArtemisAbortError = gapKit.isAbortError;
+const kitPipeAsArtemis: typeof artemisPipe = gapKit.pipe;
+const sameBaseSize: typeof gapKit.BASE_ACCOUNT_SIZE = ARTEMIS_BASE_ACCOUNT_SIZE;
+const piped: string = artemisPipe(1, n => n + 1, n => n * 2, String);
+const raced: Promise<number | string> = artemisSafeRace([Promise.resolve(1), Promise.resolve("a")]);
+void [sameRace, sameAbortable, sameAbortCheck, samePipe, kitRaceAsArtemis, kitAbortableAsArtemis, kitAbortCheckAsArtemis, kitPipeAsArtemis, sameBaseSize, piped, raced];
+async function accountsFromKit(rpc: gapKit.Rpc<gapKit.SolanaRpcApi>, where: gapKit.Address): Promise<void> {
+    const encoded = await gapKit.fetchEncodedAccount(rpc, where);
+    const decoded = decodeArtemisAccount(encoded, artemisSysvarCodec("clock"));
+    if (decoded.exists) { const slot: bigint = decoded.data.slot; void slot; }
+    assertArtemisAccountExists(encoded);
+    const data: Uint8Array = encoded.data;
+    const parsed = await fetchArtemisParsedAccount<{ lamportsPerByte: string }>(rpc, ARTEMIS_SYSVAR_ADDRESSES.rent);
+    if (parsed.exists && !(parsed.data instanceof Uint8Array)) { const price: string = parsed.data.lamportsPerByte; void price; }
+    const many = await fetchArtemisParsedAccounts(rpc, [where, where], { maxConcurrentRequests: 2 });
+    assertArtemisAccountsExist(many);
+    assertArtemisAccountsDecoded(many);
+    const one = parseArtemisParsedAccount(where, null);
+    assertArtemisAccountDecoded(one);
+    const raw = parseArtemisBase58Account(where, null);
+    void [data, raw];
+}
+void accountsFromKit;
+// Kit's Account and EncodedAccount say nothing of `exists`, and EncodedAccount's bytes are read-only: the helpers
+// take them as Kit's do. The other way, the records and lists the fetchers give go into Kit's own helpers.
+async function accountTypesBothWays(rpc: gapKit.Rpc<gapKit.SolanaRpcApi>, where: gapKit.Address, plain: gapKit.Account<Uint8Array>,
+    encoded: gapKit.EncodedAccount, present: gapKit.EncodedAccount & { readonly exists: true }, mixed: gapKit.Account<{ n: bigint } | Uint8Array>,
+    list: gapKit.Account<{ n: bigint } | Uint8Array>[], readonlyList: gapKit.Account<gapKit.ReadonlyUint8Array | { n: bigint }>[]): Promise<void> {
+    const box = { decode: (bytes: Uint8Array) => ({ n: BigInt(bytes.length) }) };
+    const fromPlain: bigint = decodeArtemisAccount(plain, box).data.n;
+    const fromEncoded: bigint = decodeArtemisAccount(encoded, gapKit.getU64Decoder()).data;
+    const fromPresent: bigint = decodeArtemisAccount(present, box).data.n;
+    assertArtemisAccountDecoded(mixed);
+    const one: bigint = mixed.data.n;
+    assertArtemisAccountsDecoded(list);
+    const first: bigint = list[0].data.n;
+    assertArtemisAccountsDecoded(readonlyList);
+    const second: bigint = readonlyList[0].data.n;
+    const fetched = await fetchArtemisParsedAccounts(rpc, [where, where]);
+    fetched.sort(() => 0);
+    gapKit.assertAccountsExist(fetched);
+    const bytesList = await fetchArtemisAccounts(rpc, [where], null);
+    const kitDecoded = gapKit.decodeAccount(bytesList[0], gapKit.getStructDecoder([["n", gapKit.getU64Decoder()]]));
+    const kitList: gapKit.MaybeEncodedAccount[] = bytesList;
+    const hashes = await fetchArtemisParsedAccount<{ slot: bigint; hash: string }[]>(rpc, ARTEMIS_SYSVAR_ADDRESSES.slotHashes);
+    if (hashes.exists && !(hashes.data instanceof Uint8Array)) { const slots: bigint[] = hashes.data.map(entry => entry.slot); void slots; }
+    void [fromPlain, fromEncoded, fromPresent, one, first, second, kitDecoded, kitList];
+}
+void accountTypesBothWays;

@@ -4685,3 +4685,634 @@ test("a request and a subscription as one iterable: Kit's order, and the values 
     assert.deepEqual(runs.kit.failure, ['1 told:a', 'error socket closed', 'done', 'done', 'done']);
     assert.deepEqual(runs.artemis.failure, ['1 told:a', '2 told:b', '3 told:c', 'error socket closed', 'done']);
 });
+
+// ---- Sysvars, promises, pipe and the rest of @solana/accounts, against Kit's own packages.
+import * as kitSysvars from '@solana/sysvars';
+import * as artemisSysvarsNs from '@selenus/artemis-kit-adapter/sysvars';
+import * as artemisPromisesNs from '@selenus/artemis-kit-adapter/promises';
+import { artemisPipe } from '@selenus/artemis-kit-adapter/functional';
+import * as artemisAccountsNs from '@selenus/artemis-kit-adapter/accounts';
+import { getEventListeners as abortListeners } from 'node:events';
+
+const SYSVAR_NAMES = ['clock', 'epochRewards', 'epochSchedule', 'lastRestartSlot', 'recentBlockhashes', 'rent', 'slotHashes', 'slotHistory', 'stakeHistory'];
+const SYSVAR_ENTRY_SIZES = { recentBlockhashes: 40, slotHashes: 40, stakeHistory: 32 };
+const SYSVAR_DOUBLES = [1, 2, 0.5, -0, 5e-324, 4.94065646e-316, Infinity, -Infinity, 1.7976931348623157e308, -1];
+const sysvarPart = name => name[0].toUpperCase() + name.slice(1);
+const kitSysvarCodec = name => kitSysvars['getSysvar' + sysvarPart(name) + 'Codec']();
+const attemptLater = async fn => { try { return { value: await fn() }; } catch (error) { return { error }; } };
+
+/**
+ * The same answer from both: equal values, or errors Kit's isSolanaError takes
+ * for the same code, with equal contexts; an uncoded error is the same kind of
+ * error. codeOf maps a Kit code to the one Artemis uses where they differ.
+ */
+function sameAsKit(label, kit, artemis, codeOf = code => code) {
+    if ('value' in kit) {
+        assert.ok('value' in artemis, label + ': Kit answered and Artemis threw ' + artemis.error?.message);
+        assert.deepStrictEqual(artemis.value, kit.value, label);
+        return;
+    }
+    assert.ok('error' in artemis, label + ': Kit threw ' + kit.error?.message + ' and Artemis answered');
+    if (!isSolanaError(kit.error)) {
+        assert.equal(artemis.error?.constructor?.name, kit.error?.constructor?.name, label + ': ' + kit.error + ' / ' + artemis.error);
+        return;
+    }
+    const { __code: kitCode, ...kitContext } = kit.error.context, { __code: artemisCode, ...artemisContext } = artemis.error?.context ?? {};
+    assert.equal(artemisCode, codeOf(kitCode), label + ': ' + artemis.error?.message);
+    assert.ok(isSolanaError(artemis.error, artemisCode), label + ': Kit does not take the error for its own');
+    assert.deepStrictEqual(artemisContext, kitContext, label);
+}
+
+/** Bytes a sysvar account could hold: every field random, lists of any length with bytes after them, slot history in its frame. */
+function sysvarAccountBytes(name, source, count) {
+    const entry = SYSVAR_ENTRY_SIZES[name];
+    if (entry !== undefined) {
+        const entries = count ?? (source.int(3) === 0 ? source.int(3) : source.int(name === 'recentBlockhashes' ? 151 : 513));
+        const bytes = source.bytes(8 + entries * entry + (count === undefined ? source.int(9) : 0));
+        new DataView(bytes.buffer).setBigUint64(0, BigInt(entries), true);
+        return bytes;
+    }
+    if (name === 'slotHistory') {
+        const bytes = source.bytes(131097), view = new DataView(bytes.buffer);
+        bytes[0] = 1;
+        view.setBigUint64(1, 16384n, true);
+        view.setBigUint64(131081, 1048576n, true);
+        return bytes;
+    }
+    const bytes = source.bytes(kitSysvarCodec(name).fixedSize), view = new DataView(bytes.buffer);
+    if (name === 'rent') {
+        // A threshold that is not a number has no one encoding; every other double is kept.
+        if (source.int(2) === 0) view.setFloat64(8, SYSVAR_DOUBLES[source.int(SYSVAR_DOUBLES.length)], true);
+        else if (Number.isNaN(view.getFloat64(8, true))) bytes[14] = 0;
+    }
+    if (name === 'epochRewards' && source.int(2) === 0) bytes[80] = source.int(2);
+    return bytes;
+}
+
+test("sysvar codecs are Kit's: addresses, sizes, records and bytes, from whatever an account could hold", () => {
+    for (const name of [...SYSVAR_NAMES, 'instructions']) {
+        const constant = 'SYSVAR_' + name.replace(/[A-Z]/g, letter => '_' + letter).toUpperCase() + '_ADDRESS';
+        assert.equal(artemisSysvarsNs.ARTEMIS_SYSVAR_ADDRESSES[name], kitSysvars[constant], constant);
+    }
+    assert.equal(Object.keys(artemisSysvarsNs.ARTEMIS_SYSVAR_ADDRESSES).length, Object.keys(kitSysvars).filter(key => key.endsWith('_ADDRESS')).length);
+    const source = keyStream(8606);
+    for (const name of SYSVAR_NAMES) {
+        const kit = kitSysvarCodec(name), artemis = artemisSysvarsNs.artemisSysvarCodec(name);
+        assert.equal(artemis.fixedSize, kit.fixedSize, name);
+        assert.equal(artemis.maxSize, kit.maxSize, name);
+        for (let round = 0; round < (name === 'slotHistory' ? 3 : 80); round++) {
+            const bytes = sysvarAccountBytes(name, source), record = kit.decode(bytes);
+            assert.deepStrictEqual(artemis.decode(bytes), record, name);
+            // Read from inside a larger array, with the offset after the record.
+            const at = 1 + source.int(6), framed = new Uint8Array(at + bytes.length + source.int(4));
+            framed.set(bytes, at);
+            sameAsKit(name + ' read at ' + at, attempt(() => kit.read(framed, at)), attempt(() => artemis.read(framed, at)));
+            // Written back: the same bytes and size, and the same offset after a write.
+            const written = kit.encode(record);
+            assert.deepStrictEqual(artemis.encode(record), written, name);
+            if (kit.fixedSize === undefined) assert.equal(artemis.getSizeFromValue(record), kit.getSizeFromValue(record), name);
+            const kitRoom = new Uint8Array(written.length + 5), artemisRoom = new Uint8Array(written.length + 5);
+            assert.equal(artemis.write(record, artemisRoom, 3), kit.write(record, kitRoom, 3), name);
+            assert.deepStrictEqual(artemisRoom, kitRoom, name);
+        }
+    }
+});
+
+test("sysvar refusals are Kit's: at every length a record can be cut to, for each frame slot history checks, for each field an encoder refuses", () => {
+    const source = keyStream(8607);
+    for (const name of SYSVAR_NAMES) {
+        const kit = kitSysvarCodec(name), artemis = artemisSysvarsNs.artemisSysvarCodec(name);
+        // Three entries, so that each field of an entry is cut somewhere.
+        const bytes = sysvarAccountBytes(name, source, 3);
+        const lengths = name === 'slotHistory' ? [0, 1, 8, 9, 4096, 131080, 131081, 131088, 131096, 131098, 131200] : Array.from({ length: bytes.length + 2 }, (_, i) => i);
+        for (const length of lengths) {
+            const cut = new Uint8Array(length);
+            cut.set(bytes.subarray(0, Math.min(length, bytes.length)));
+            sameAsKit(name + ' cut to ' + length, attempt(() => kit.decode(cut)), attempt(() => artemis.decode(cut)));
+            if (length > 0) sameAsKit(name + ' cut to ' + length + ' and read from 1', attempt(() => kit.read(cut, 1)), attempt(() => artemis.read(cut, 1)));
+        }
+    }
+    const history = kitSysvarCodec('slotHistory'), artemisHistory = artemisSysvarsNs.artemisSysvarCodec('slotHistory');
+    const frame = history.encode({ bits: Array.from({ length: 16384 }, (_, i) => BigInt(i) * 0x9e3779b97f4a7c15n % 2n ** 64n), nextSlot: 77n });
+    const changed = (at, value) => {
+        const copy = frame.slice(), view = new DataView(copy.buffer);
+        if (typeof value === 'bigint') view.setBigUint64(at, value, true); else view.setUint8(at, value);
+        return copy;
+    };
+    for (const [label, bytes] of [['tag 0', changed(0, 0)], ['tag 2', changed(0, 2)], ['16,383 words', changed(1, 16383n)], ['16,385 words', changed(1, 16385n)],
+        ['no bits', changed(131081, 0n)], ['one bit more', changed(131081, 1048577n)], ['the next slot at the top', changed(131089, 2n ** 64n - 1n)], ['the next slot at 0', changed(131089, 0n)]]) {
+        sameAsKit('slot history with ' + label, attempt(() => history.decode(bytes)), attempt(() => artemisHistory.decode(bytes)));
+    }
+
+    const hash = '7yCfKTaamnrmkAfefSgsonQ6rtwCfVaxQJircWb9K4Qj';
+    const values = {
+        clock: { slot: 1n, epochStartTimestamp: -2n, epoch: 3n, leaderScheduleEpoch: 4n, unixTimestamp: 5n },
+        epochRewards: { distributionStartingBlockHeight: 1n, numPartitions: 2n, parentBlockhash: hash, totalPoints: 3n, totalRewards: 4n, distributedRewards: 5n, active: true },
+        epochSchedule: { slotsPerEpoch: 432000n, leaderScheduleSlotOffset: 432000n, warmup: false, firstNormalEpoch: 0n, firstNormalSlot: 0n },
+        rent: { lamportsPerByteYear: 3480n, exemptionThreshold: 2, burnPercent: 50 }
+    };
+    // What one side takes the other takes, and what one refuses the other refuses with the same code and context.
+    const tried = [
+        ['clock', { ...values.clock, slot: -1n }], ['clock', { ...values.clock, slot: 2n ** 64n }], ['clock', { ...values.clock, unixTimestamp: 2n ** 63n }],
+        ['clock', { ...values.clock, unixTimestamp: -(2n ** 63n) - 1n }], ['clock', { ...values.clock, slot: 1.5 }], ['clock', { ...values.clock, slot: '5' }],
+        ['clock', { ...values.clock, slot: undefined }], ['clock', { epoch: 1n }], ['clock', { ...values.clock, slot: NaN }], ['clock', { ...values.clock, slot: Infinity }],
+        ['clock', { ...values.clock, slot: 2 ** 64 }], ['clock', { ...values.clock, slot: -0 }], ['clock', { ...values.clock, slot: 5 }],
+        ['rent', { ...values.rent, burnPercent: 256 }], ['rent', { ...values.rent, burnPercent: -1 }], ['rent', { ...values.rent, burnPercent: 1.5 }], ['rent', { ...values.rent, burnPercent: 101 }],
+        ['rent', { ...values.rent, lamportsPerByteYear: 5 }], ['rent', { ...values.rent, lamportsPerByteYear: -1n }], ['rent', { ...values.rent, exemptionThreshold: '2' }],
+        ['rent', { ...values.rent, exemptionThreshold: 2n }], ['rent', { ...values.rent, exemptionThreshold: -0 }],
+        ['epochRewards', { ...values.epochRewards, totalPoints: 2n ** 128n }], ['epochRewards', { ...values.epochRewards, totalPoints: -1n }],
+        ['epochRewards', { ...values.epochRewards, active: 1 }], ['epochRewards', { ...values.epochRewards, active: 'yes' }], ['epochRewards', { ...values.epochRewards, totalRewards: 4 }],
+        ['epochSchedule', { ...values.epochSchedule, warmup: 1 }], ['epochSchedule', { ...values.epochSchedule, warmup: undefined }],
+        ['lastRestartSlot', { lastRestartSlot: -5n }], ['lastRestartSlot', {}], ['lastRestartSlot', null],
+        ['slotHashes', [{ slot: -1n, hash }]], ['slotHashes', [null]], ['slotHashes', 'not a list'], ['slotHashes', []],
+        ['recentBlockhashes', [{ blockhash: hash, feeCalculator: { lamportsPerSignature: 5 } }]],
+        ['stakeHistory', [{ epoch: 1n, stakeHistory: { effective: 1, activating: 2n, deactivating: 3n } }]],
+        ['slotHistory', { bits: [0n, 0n], nextSlot: 1n }], ['slotHistory', { bits: new Array(16385).fill(0n), nextSlot: 1n }], ['slotHistory', { bits: new Array(16384).fill(-1n), nextSlot: 1n }]
+    ];
+    for (const [name, value] of tried) {
+        const label = name + ' given ' + JSON.stringify(value, (_, v) => typeof v === 'bigint' ? v + 'n' : v)?.slice(0, 100);
+        sameAsKit(label, attempt(() => kitSysvarCodec(name).encode(value)), attempt(() => artemisSysvarsNs.artemisSysvarCodec(name).encode(value)));
+    }
+    // A blockhash Kit 8.6.0 cannot encode is refused with the address codes, although Kit names 4 and 5 as
+    // the blockhash codes, and has used them since. Artemis uses those; the rest of the context is the same.
+    assert.equal(kitGaps.SOLANA_ERROR__BLOCKHASH_STRING_LENGTH_OUT_OF_RANGE, 4);
+    assert.equal(kitGaps.SOLANA_ERROR__INVALID_BLOCKHASH_BYTE_LENGTH, 5);
+    const blockhashCodes = new Map([[kitGaps.SOLANA_ERROR__ADDRESSES__STRING_LENGTH_OUT_OF_RANGE, 4], [kitGaps.SOLANA_ERROR__ADDRESSES__INVALID_BYTE_LENGTH, 5]]);
+    let renumbered = 0;
+    const blockhashes = ['', 'notbase58!', 'z'.repeat(44), '0'.repeat(32), '1'.repeat(45), '1'.repeat(31), hash.slice(1), hash + '1'];
+    const encodings = [
+        [hashText => kitSysvarCodec('epochRewards').encode({ ...values.epochRewards, parentBlockhash: hashText }), hashText => artemisSysvarsNs.artemisSysvarCodec('epochRewards').encode({ ...values.epochRewards, parentBlockhash: hashText })],
+        [hashText => kitSysvarCodec('slotHashes').encode([{ slot: 1n, hash: hashText }]), hashText => artemisSysvarsNs.artemisSysvarCodec('slotHashes').encode([{ slot: 1n, hash: hashText }])],
+        [hashText => kitSysvarCodec('recentBlockhashes').encode([{ blockhash: hashText, feeCalculator: { lamportsPerSignature: 0n } }]), hashText => artemisSysvarsNs.artemisSysvarCodec('recentBlockhashes').encode([{ blockhash: hashText, feeCalculator: { lamportsPerSignature: 0n } }])]
+    ];
+    for (const [kitEncode, artemisEncode] of encodings) {
+        for (const hashText of blockhashes) {
+            const kit = attempt(() => kitEncode(hashText));
+            if (blockhashCodes.has(kit.error?.context?.__code)) renumbered++;
+            sameAsKit('a blockhash of ' + JSON.stringify(hashText), kit, attempt(() => artemisEncode(hashText)), code => blockhashCodes.get(code) ?? code);
+        }
+    }
+    // Six of the eight texts in each of the three places: an invalid character is a base58 refusal on both sides,
+    // and a hash one digit short still holds 32 bytes.
+    assert.equal(renumbered, 18);
+});
+
+test("the sysvar fetchers send what Kit's send and answer what Kit's answer, and the readers find what Kit's lists hold", async () => {
+    const source = keyStream(8608), slot = 534355293n, SYSVAR_OWNER = 'Sysvar1111111111111111111111111111111111111';
+    const word = () => new DataView(source.bytes(8).buffer).getBigUint64(0, true);
+    const hashOf = () => encodeArtemisAddress(source.bytes(32));
+    // A cluster's sysvars as the runtime keeps them: the lists newest first, slot hashes with slots skipped.
+    const slotHashes = [], skipped = [];
+    for (let at = slot - 1n; slotHashes.length < 512; at--) {
+        if (source.int(10) === 0) skipped.push(at);
+        else slotHashes.push({ slot: at, hash: hashOf() });
+    }
+    const records = {
+        clock: { slot, epochStartTimestamp: 1765900000n, epoch: 1236n, leaderScheduleEpoch: 1237n, unixTimestamp: 1766070000n },
+        epochRewards: kitSysvarCodec('epochRewards').decode(sysvarAccountBytes('epochRewards', source)),
+        epochSchedule: { slotsPerEpoch: 432000n, leaderScheduleSlotOffset: 432000n, warmup: false, firstNormalEpoch: 0n, firstNormalSlot: 0n },
+        lastRestartSlot: { lastRestartSlot: slot - 900000n },
+        recentBlockhashes: Array.from({ length: 150 }, () => ({ blockhash: hashOf(), feeCalculator: { lamportsPerSignature: 5000n } })),
+        rent: { lamportsPerByteYear: 2575n, exemptionThreshold: 1, burnPercent: 50 },
+        slotHashes,
+        slotHistory: { bits: Array.from({ length: 16384 }, word), nextSlot: slot + 1n },
+        stakeHistory: Array.from({ length: 512 }, (_, i) => ({ epoch: 1235n - BigInt(i), stakeHistory: { effective: word() >> 4n, activating: word() >> 20n, deactivating: word() >> 20n } }))
+    };
+    const store = new Map(SYSVAR_NAMES.map(name => [artemisSysvarsNs.ARTEMIS_SYSVAR_ADDRESSES[name], kitSysvarCodec(name).encode(records[name])]));
+    const nameAt = new Map(SYSVAR_NAMES.map(name => [artemisSysvarsNs.ARTEMIS_SYSVAR_ADDRESSES[name], name]));
+    // What a node parses a sysvar into (Agave's SysvarAccountType): a list for slot hashes, stake history and recent
+    // blockhashes, with fees as text, and a record for the others.
+    const parsedInfo = {
+        slotHashes: () => records.slotHashes.map(({ slot, hash }) => ({ slot, hash })),
+        stakeHistory: () => records.stakeHistory.map(({ epoch, stakeHistory }) => ({ epoch, stakeHistory: { ...stakeHistory } })),
+        recentBlockhashes: () => records.recentBlockhashes.map(({ blockhash, feeCalculator }) => ({ blockhash, feeCalculator: { lamportsPerSignature: String(feeCalculator.lamportsPerSignature) } })),
+        rent: () => ({ lamportsPerByte: '2575' })
+    };
+    const requests = [];
+    const answer = (key, encoding) => {
+        const bytes = store.get(key), name = nameAt.get(key);
+        const parsed = name in parsedInfo ? { info: parsedInfo[name](), type: name } : { info: { size: bytes.length }, type: 'sysvar' };
+        return {
+            data: encoding === 'jsonParsed' ? { parsed, program: 'sysvar', space: BigInt(bytes.length) } : [Buffer.from(bytes).toString('base64'), 'base64'],
+            executable: false, lamports: 1009200n, owner: SYSVAR_OWNER, rentEpoch: 18446744073709551615n, space: BigInt(bytes.length)
+        };
+    };
+    const host = { async request(body) {
+        const { id, method, params } = codec.fromJson(body);
+        requests.push({ method, params });
+        const encoding = params[1]?.encoding;
+        let value;
+        if (method === 'getAccountInfo') value = store.has(params[0]) ? answer(params[0], encoding) : null;
+        else if (method === 'getMultipleAccounts') value = params[0].map(key => store.has(key) ? answer(key, encoding) : null);
+        else throw new Error('Unexpected ' + method);
+        return codec.toJson({ jsonrpc: '2.0', id, result: { context: { slot }, value } });
+    } };
+    const kitRpc = createSolanaRpcFromTransport(createArtemisKitRpcTransport(host, codec)), artemisRpc = createArtemisRpc(host);
+    const config = { commitment: 'confirmed', minContextSlot: 5n, note: 1 };
+    for (const name of SYSVAR_NAMES) {
+        const expected = await kitSysvars['fetchSysvar' + sysvarPart(name)](kitRpc, config), sent = requests.at(-1);
+        assert.deepStrictEqual(expected, records[name], name);
+        for (const rpc of [artemisRpc, kitRpc]) {
+            assert.deepStrictEqual(await artemisSysvarsNs.fetchArtemisSysvar(rpc, name, config), expected, name);
+            assert.deepStrictEqual(requests.at(-1), sent, name);
+        }
+    }
+
+    // A missing sysvar, and one that does not decode.
+    const clockAddress = kitSysvars.SYSVAR_CLOCK_ADDRESS, clockBytes = store.get(clockAddress);
+    store.delete(clockAddress);
+    const missing = await attemptLater(() => kitSysvars.fetchSysvarClock(kitRpc));
+    for (const rpc of [artemisRpc, kitRpc]) sameAsKit('a missing clock', missing, await attemptLater(() => artemisSysvarsNs.fetchArtemisSysvar(rpc, 'clock')));
+    store.set(clockAddress, clockBytes.subarray(0, 12));
+    const short = await attemptLater(() => kitSysvars.fetchSysvarClock(kitRpc));
+    for (const rpc of [artemisRpc, kitRpc]) {
+        const artemisShort = await attemptLater(() => artemisSysvarsNs.fetchArtemisSysvar(rpc, 'clock'));
+        sameAsKit('a clock cut short', short, artemisShort);
+        // Kit 8.6.0 drops the decoder's error; here it is kept as the cause, and it is the error Kit's decoder throws.
+        assert.equal(short.error.cause, undefined);
+        sameAsKit('why the clock did not decode', attempt(() => kitSysvars.getSysvarClockDecoder().decode(clockBytes.subarray(0, 12))), { error: artemisShort.error.cause });
+    }
+    store.set(clockAddress, clockBytes);
+
+    // Sysvar accounts as they are, in bytes or parsed by the node; the lists stay lists.
+    for (const name of ['rent', 'clock', 'slotHashes', 'stakeHistory', 'recentBlockhashes']) {
+        const where = artemisSysvarsNs.ARTEMIS_SYSVAR_ADDRESSES[name];
+        const encoded = await kitSysvars.fetchEncodedSysvarAccount(kitRpc, where, config), parsed = await kitSysvars.fetchJsonParsedSysvarAccount(kitRpc, where, config);
+        assert.equal(Array.isArray(parsed.data), Array.isArray(parsedInfo[name]?.()), name);
+        for (const rpc of [artemisRpc, kitRpc]) {
+            assert.deepStrictEqual(await artemisAccountsNs.fetchArtemisAccount(rpc, where, null, config), encoded, name);
+            assert.deepStrictEqual(await artemisAccountsNs.fetchArtemisParsedAccount(rpc, where, config), parsed, name);
+        }
+    }
+
+    // All nine in one request, of one slot.
+    const all = await artemisSysvarsNs.fetchArtemisSysvars(artemisRpc, SYSVAR_NAMES, { commitment: 'finalized' });
+    assert.equal(all.slot, slot);
+    for (const name of SYSVAR_NAMES) assert.deepStrictEqual(all[name], records[name], name);
+    assert.equal(requests.at(-1).method, 'getMultipleAccounts');
+    assert.deepStrictEqual(requests.at(-1).params[0], SYSVAR_NAMES.map(name => artemisSysvarsNs.ARTEMIS_SYSVAR_ADDRESSES[name]));
+    assert.equal(requests.at(-1).params[1].encoding, 'base64');
+
+    // Read in place: each entry where Kit's list has it, and nothing where it has none.
+    const readers = await artemisSysvarsNs.fetchArtemisSysvars(kitRpc, ['slotHashes', 'slotHistory', 'stakeHistory'], { inPlace: true });
+    assert.equal(readers.slotHashes.length, records.slotHashes.length);
+    records.slotHashes.forEach((entry, i) => {
+        assert.equal(readers.slotHashes.slotAt(i), entry.slot);
+        assert.equal(readers.slotHashes.hashAt(i), entry.hash);
+        assert.equal(readers.slotHashes.find(entry.slot), entry.hash);
+        assert.equal(readers.slotHashes.indexOf(entry.slot), i);
+    });
+    assert.ok(skipped.length > 30);
+    for (const gap of [...skipped, slot, slot + 1n, records.slotHashes.at(-1).slot - 1n, 0n]) {
+        assert.equal(readers.slotHashes.find(gap), null, String(gap));
+        assert.equal(readers.slotHashes.indexOf(gap), -1, String(gap));
+    }
+    assert.equal(readers.stakeHistory.length, records.stakeHistory.length);
+    records.stakeHistory.forEach((entry, i) => {
+        assert.equal(readers.stakeHistory.epochAt(i), entry.epoch);
+        assert.deepStrictEqual(readers.stakeHistory.entryAt(i), { epoch: entry.epoch, ...entry.stakeHistory });
+        assert.deepStrictEqual(readers.stakeHistory.find(entry.epoch), { epoch: entry.epoch, ...entry.stakeHistory });
+    });
+    for (const epoch of [1236n, 1235n - 512n, 0n]) assert.equal(readers.stakeHistory.find(epoch), null, String(epoch));
+    const { bits, nextSlot } = records.slotHistory, newest = nextSlot - 1n, oldest = nextSlot - 1048576n;
+    const bitOf = at => (bits[Number((at % 1048576n) >> 6n)] >> (at % 64n)) & 1n;
+    assert.equal(readers.slotHistory.nextSlot, nextSlot);
+    assert.equal(readers.slotHistory.newest, newest);
+    assert.equal(readers.slotHistory.oldest, oldest);
+    for (let i = 0; i < 4000; i++) {
+        const at = oldest - 8n + BigInt(source.int(1048592));
+        const expected = at > newest ? 'future' : at < oldest ? 'tooOld' : bitOf(at) === 1n ? 'found' : 'notFound';
+        assert.equal(readers.slotHistory.check(at), expected, String(at));
+        assert.equal(readers.slotHistory.has(at), expected === 'found', String(at));
+    }
+});
+
+test("a stake account's delegation is read where Kit's stake client reads it", () => {
+    const source = keyStream(8609), encoder = kitStakeClient.getStakeStateV2Encoder(), decoder = kitStakeClient.getStakeStateV2Decoder();
+    const word = () => new DataView(source.bytes(8).buffer).getBigUint64(0, true);
+    const key = () => encodeArtemisAddress(source.bytes(32));
+    const history = kitSysvarCodec('stakeHistory').decode(kitSysvarCodec('stakeHistory').encode(Array.from({ length: 80 }, (_, i) => ({
+        epoch: 559n - BigInt(i), stakeHistory: { effective: 400000000000000000n + word() % 10n ** 15n, activating: word() % 10n ** 15n, deactivating: word() % 10n ** 15n }
+    }))));
+    const meta = () => ({ rentExemptReserve: 2282880n, authorized: { staker: key(), withdrawer: key() }, lockup: { unixTimestamp: 0n, epoch: 0n, custodian: key() } });
+    const epochOf = () => [0n, 2n ** 64n - 1n, 470n + BigInt(source.int(100))][source.int(3)];
+    let delegated = 0;
+    for (let round = 0; round < 400; round++) {
+        const activationEpoch = epochOf(), deactivationEpoch = source.int(2) === 0 ? 2n ** 64n - 1n : epochOf();
+        const delegation = { voterPubkey: key(), stake: word() % 10n ** 14n, activationEpoch, deactivationEpoch, reserved: Array.from(source.bytes(8)) };
+        const bytes = new Uint8Array(200);
+        bytes.set(encoder.encode({ __kind: 'Stake', fields: [meta(), { delegation, creditsObserved: word() }, { bits: source.int(4) }] }));
+        const read = decoder.decode(bytes).fields[1].delegation;
+        const options = { epoch: 470n + BigInt(source.int(100)), history };
+        const status = artemisSysvarsNs.artemisStakeActivation(bytes, options);
+        // Kit's decoded delegation is taken as it is, and gives the same figures as the account's bytes.
+        assert.deepStrictEqual(artemisSysvarsNs.artemisStakeActivation(read, options), status);
+        assert.deepStrictEqual(artemisSysvarsNs.artemisStakeActivation(delegation, options), status);
+        if (status.effective + status.activating + status.deactivating > 0n) delegated++;
+    }
+    assert.ok(delegated > 150, String(delegated));
+    // An initialized account has delegated nothing.
+    const initialized = new Uint8Array(200);
+    initialized.set(encoder.encode({ __kind: 'Initialized', fields: [meta()] }));
+    assert.deepStrictEqual(artemisSysvarsNs.artemisStakeActivation(initialized, { epoch: 500n, history }), { effective: 0n, activating: 0n, deactivating: 0n });
+});
+
+test("promises settle as Kit's do; an abortable promise lets go of its signal, where Kit's keeps a listener for every call", async () => {
+    const outcomeOf = promise => Promise.resolve(promise).then(value => ({ value }), error => ({ error }));
+    const within = (promise, ms = 25) => Promise.race([outcomeOf(promise), new Promise(resolve => setTimeout(() => resolve('pending'), ms))]);
+    const never = () => new Promise(() => {});
+    const reason = new Error('mine');
+    const shape = result => result === 'pending' || 'value' in result ? result
+        : { error: result.error === reason || typeof result.error === 'string' ? result.error : result.error.constructor.name + ' ' + result.error.name };
+    const races = [
+        () => [Promise.resolve(1), Promise.resolve(2)], () => [never(), Promise.resolve(2)], () => [Promise.reject(new RangeError('first')), Promise.resolve(2)],
+        () => [3, Promise.resolve(2)], () => [null, never()], () => [{ then(resolve) { resolve('thenable'); } }, Promise.resolve(2)],
+        () => [new Promise(resolve => setTimeout(() => resolve('slow'), 15)), new Promise(resolve => setTimeout(() => resolve('fast'), 1))],
+        () => new Set([never(), Promise.resolve('from a set')]), () => (function* () { yield never(); yield Promise.resolve('from a generator'); })(),
+        () => [], () => [never()], () => 5, () => null, () => undefined, () => ({ length: 2 }), () => 'ab'
+    ];
+    for (const [i, make] of races.entries()) {
+        const kit = await within(kitGaps.safeRace(make())), artemis = await within(artemisPromisesNs.artemisSafeRace(make()));
+        assert.deepStrictEqual(shape(artemis), shape(kit), 'race ' + i);
+    }
+    const abortable = [
+        ['no signal', get => get(Promise.resolve(5))],
+        ['a signal that does not abort', get => get(Promise.resolve(5), new AbortController().signal)],
+        ['a signal aborted before', get => { const control = new AbortController(); control.abort(); return get(Promise.resolve(5), control.signal); }],
+        ['a signal aborted before with a reason', get => { const control = new AbortController(); control.abort(reason); return get(Promise.resolve(5), control.signal); }],
+        ['an abort while waiting', get => { const control = new AbortController(), pending = get(never(), control.signal); control.abort('text'); return pending; }],
+        ['an abort without a reason while waiting', get => { const control = new AbortController(), pending = get(never(), control.signal); control.abort(); return pending; }],
+        ['a failure, then an abort', get => { const control = new AbortController(), pending = get(Promise.reject(reason), control.signal); control.abort(); return pending; }],
+        ['a value, then an abort', async get => { const control = new AbortController(), value = await get(new Promise(resolve => setTimeout(() => resolve(9), 2)), control.signal); control.abort(); return value; }],
+        ['a promise that never settles', get => get(never(), new AbortController().signal)]
+    ];
+    for (const [label, run] of abortable) {
+        const kit = await within(run(kitGaps.getAbortablePromise)), artemis = await within(run(artemisPromisesNs.getArtemisAbortablePromise));
+        assert.deepStrictEqual(shape(artemis), shape(kit), label);
+    }
+    // A thousand calls on one signal: Kit 8.6.0 leaves a listener for each, Artemis none.
+    const kitControl = new AbortController(), artemisControl = new AbortController();
+    await Promise.all(Array.from({ length: 1000 }, (_, i) => kitGaps.getAbortablePromise(Promise.resolve(i), kitControl.signal)));
+    await Promise.all(Array.from({ length: 1000 }, (_, i) => artemisPromisesNs.getArtemisAbortablePromise(Promise.resolve(i), artemisControl.signal)));
+    await new Promise(resolve => setTimeout(resolve, 1));
+    assert.equal(abortListeners(kitControl.signal, 'abort').length, 1000);
+    assert.equal(abortListeners(artemisControl.signal, 'abort').length, 0);
+    // One still waiting holds one listener, and an abort takes it off.
+    const waiting = artemisPromisesNs.getArtemisAbortablePromise(never(), artemisControl.signal);
+    assert.equal(abortListeners(artemisControl.signal, 'abort').length, 1);
+    artemisControl.abort();
+    await outcomeOf(waiting);
+    assert.equal(abortListeners(artemisControl.signal, 'abort').length, 0);
+    // A promise the caller drops reports its rejection on both sides, from a failure or from an abort. A signal with
+    // only addEventListener, as a small stand-in has, gives its value on both and leaves no rejection behind.
+    const unhandledDuring = async run => {
+        const saved = process.listeners('unhandledRejection'), heard = [], hear = reason => heard.push(reason);
+        process.removeAllListeners('unhandledRejection');
+        process.on('unhandledRejection', hear);
+        try {
+            await run();
+            for (let i = 0; i < 3; i++) await new Promise(resolve => setTimeout(resolve, 2));
+        } finally {
+            process.removeListener('unhandledRejection', hear);
+            for (const listener of saved) process.on('unhandledRejection', listener);
+        }
+        return heard.map(error => error.message);
+    };
+    for (const [label, run, expected] of [
+        ['a failure, dropped', get => { get(Promise.reject(new Error('operation failed')), new AbortController().signal); }, ['operation failed']],
+        ['an abort, dropped', get => { const control = new AbortController(); get(never(), control.signal); control.abort(new Error('cancelled')); }, ['cancelled']],
+        ['a signal aborted before, dropped', get => { const control = new AbortController(); control.abort(new Error('before')); get(never(), control.signal); }, ['before']],
+        ['a failure, handled', async get => { await outcomeOf(get(Promise.reject(new Error('handled')), new AbortController().signal)); }, []],
+        ['a signal with only addEventListener', async get => { assert.equal(await get(Promise.resolve(42), { aborted: false, addEventListener() {} }), 42); }, []],
+        ['a signal that fails to remove a listener', async get => {
+            assert.equal(await get(Promise.resolve(42), { aborted: false, addEventListener() {}, removeEventListener() { throw new Error('refused'); } }), 42);
+        }, []]
+    ]) {
+        assert.deepStrictEqual(await unhandledDuring(() => run(kitGaps.getAbortablePromise)), expected, 'Kit: ' + label);
+        assert.deepStrictEqual(await unhandledDuring(() => run(artemisPromisesNs.getArtemisAbortablePromise)), expected, label);
+    }
+    const aborted = new AbortController();
+    aborted.abort();
+    for (const value of [aborted.signal.reason, Object.assign(new Error('x'), { name: 'AbortError' }), new Error('AbortError'), null, undefined, 'AbortError',
+        { name: 'AbortError' }, new DOMException('x', 'TimeoutError'), new DOMException('x', 'AbortError'), new TypeError('x')]) {
+        assert.equal(artemisPromisesNs.isArtemisAbortError(value), kitGaps.isAbortError(value), String(value));
+    }
+});
+
+// verify.sh runs this file with --expose-gc. Promise.race is measured too, so a heap that could not show a leak fails the test.
+test("neither Kit's race nor Artemis's keeps the races that are over, where Promise.race keeps each", { skip: typeof gc !== 'function' }, async () => {
+    const settle = async () => {
+        for (let i = 0; i < 2; i++) {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            gc();
+        }
+    };
+    const bytesPerRace = async (race, count) => {
+        const shared = new Promise(() => {});
+        for (let i = 0; i < 500; i++) await race([shared, Promise.resolve(i)]);
+        await settle();
+        const before = process.memoryUsage().heapUsed;
+        for (let i = 0; i < count; i++) assert.equal(await race([shared, Promise.resolve(i)]), i);
+        await settle();
+        const after = process.memoryUsage().heapUsed;
+        // The contender that never settles is still in use when the heap is read.
+        assert.equal(typeof shared.then, 'function');
+        return (after - before) / count;
+    };
+    const leaking = await bytesPerRace(list => Promise.race(list), 20000);
+    assert.ok(leaking > 100, 'Promise.race keeps ' + leaking.toFixed(1) + ' bytes a race, too few for this heap to show a leak');
+    for (const [label, race] of [['Kit', kitGaps.safeRace], ['Artemis', artemisPromisesNs.artemisSafeRace]]) {
+        const kept = await bytesPerRace(race, 20000);
+        assert.ok(kept < 50, label + "'s race keeps " + kept.toFixed(1) + ' bytes a race');
+    }
+});
+
+test("pipe is Kit's pipe: the same values, the same order and receivers, the same failures", () => {
+    for (let count = 0; count <= 12; count++) {
+        const seen = { kit: [], artemis: [] };
+        const steps = side => Array.from({ length: count }, (_, i) => function (value) { seen[side].push([i, this]); return value * 3 + i; });
+        assert.equal(artemisPipe(1, ...steps('artemis')), kitGaps.pipe(1, ...steps('kit')), String(count));
+        assert.deepStrictEqual(seen.artemis, seen.kit, String(count));
+    }
+    const failure = new Error('stop'), after = { kit: 0, artemis: 0 };
+    assert.throws(() => kitGaps.pipe(1, () => { throw failure; }, () => after.kit++), error => error === failure);
+    assert.throws(() => artemisPipe(1, () => { throw failure; }, () => after.artemis++), error => error === failure);
+    assert.deepStrictEqual(after, { kit: 0, artemis: 0 });
+    sameAsKit('a step that is not a function', attempt(() => kitGaps.pipe(1, x => x, 5)), attempt(() => artemisPipe(1, x => x, 5)));
+});
+
+test("account helpers are Kit's: parsed and base58 records, decoding, the four checks, and parsed reads", async () => {
+    assert.equal(artemisAccountsNs.ARTEMIS_BASE_ACCOUNT_SIZE, kitGaps.BASE_ACCOUNT_SIZE);
+    const where = '11111111111111111111111111111111', TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+    const parsedAnswers = [
+        null,
+        { data: { parsed: { info: { decimals: 6, supply: '1000' }, type: 'mint' }, program: 'spl-token', space: 82n }, executable: false, lamports: 1461600n, owner: TOKEN, rentEpoch: 0n, space: 82n },
+        { data: { parsed: { info: { a: 1 } }, program: '', space: 1n }, executable: true, lamports: 0n, owner: where, rentEpoch: 0n, space: 1n },
+        { data: { parsed: { type: 'none' }, program: 'p', space: 0n }, executable: false, lamports: 1n, owner: where, rentEpoch: 0n, space: 0n },
+        { data: { parsed: { info: { parsedAccountMeta: 'own' }, type: 't' }, program: 'p', space: 0n }, executable: false, lamports: 1n, owner: where, rentEpoch: 0n, space: 0n },
+        { data: { parsed: { info: { parsedAccountMeta: 'own' } }, program: '', space: 0n }, executable: false, lamports: 1n, owner: where, rentEpoch: 0n, space: 0n },
+        { data: { parsed: { info: null, type: 't' }, program: 'p', space: 0n }, executable: false, lamports: 1n, owner: where },
+        // The lists a node sends for slot hashes and stake history, one with entries and one without.
+        { data: { parsed: { info: [{ slot: 7n, hash: '4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi' }, { slot: 5n, hash: '11111111111111111111111111111111' }], type: 'slotHashes' }, program: 'sysvar', space: 20488n },
+            executable: false, lamports: 143487360n, owner: 'Sysvar1111111111111111111111111111111111111', rentEpoch: 0n, space: 20488n },
+        { data: { parsed: { info: [], type: 'stakeHistory' }, program: 'sysvar', space: 16392n }, executable: false, lamports: 1n, owner: where, rentEpoch: 0n, space: 16392n }
+    ];
+    for (const [i, answer] of parsedAnswers.entries()) {
+        const kitInput = structuredClone(answer), artemisInput = structuredClone(answer);
+        const kit = kitGaps.parseJsonRpcAccount(where, kitInput), artemis = artemisAccountsNs.parseArtemisParsedAccount(where, artemisInput);
+        assert.deepStrictEqual(artemis, kit, 'parsed ' + i);
+        assert.deepStrictEqual(Object.keys(artemis), Object.keys(kit));
+        if (kit.exists) assert.equal(Array.isArray(artemis.data), Array.isArray(kit.data), 'parsed ' + i);
+        assert.equal(Object.isFrozen(artemis), Object.isFrozen(kit));
+        // Kit writes parsedAccountMeta into the node's answer; here the answer is left as it was.
+        assert.deepStrictEqual(artemisInput, answer, 'parsed ' + i);
+    }
+    const base58Answers = [
+        null, { data: ['3yZe7d', 'base58'], executable: false, lamports: 5n, owner: where, space: 4n }, { data: '2VfUX', executable: true, lamports: 0n, owner: where, space: 4n },
+        { data: ['', 'base58'], executable: false, lamports: 1n, owner: where, space: 0n }, { data: ['1112', 'base58'], executable: false, lamports: 1n, owner: where, space: 4n },
+        { data: ['0OIl', 'base58'], executable: false, lamports: 1n, owner: where, space: 0n }, { data: '3yZ+7d', executable: false, lamports: 1n, owner: where, space: 0n }
+    ];
+    for (const [i, answer] of base58Answers.entries()) {
+        sameAsKit('base58 ' + i, attempt(() => kitGaps.parseBase58RpcAccount(where, answer)), attempt(() => artemisAccountsNs.parseArtemisBase58Account(where, answer)));
+    }
+
+    const clockCodec = kitSysvars.getSysvarClockCodec(), clockBytes = clockCodec.encode({ slot: 1n, epochStartTimestamp: 2n, epoch: 3n, leaderScheduleEpoch: 4n, unixTimestamp: 5n });
+    const encoded = Object.freeze({ executable: false, lamports: 1n, programAddress: where, space: 40n, address: where, data: clockBytes, exists: true });
+    const missing = Object.freeze({ address: 'missing', exists: false }), short = { ...encoded, address: 'short', data: clockBytes.subarray(0, 12) }, bare = { address: 'bare', data: clockBytes };
+    for (const [label, account] of [['an account', encoded], ['a missing account', missing], ['a short account', short], ['an account without exists', bare]]) {
+        for (const decoder of [clockCodec, artemisSysvarsNs.artemisSysvarCodec('clock')]) {
+            const kit = attempt(() => kitGaps.decodeAccount(account, decoder)), artemis = attempt(() => artemisAccountsNs.decodeArtemisAccount(account, decoder));
+            sameAsKit('decoding ' + label, kit, artemis);
+            if ('value' in kit) assert.equal(Object.isFrozen(artemis.value), Object.isFrozen(kit.value), label);
+        }
+    }
+    const decoded = kitGaps.decodeAccount(encoded, clockCodec);
+    for (const [i, account] of [encoded, missing, decoded, bare, short, { ...encoded, exists: 1 }, { ...encoded, exists: 0 }].entries()) {
+        sameAsKit('assertAccountExists ' + i, attempt(() => kitGaps.assertAccountExists(account)), attempt(() => artemisAccountsNs.assertArtemisAccountExists(account)));
+        sameAsKit('assertAccountDecoded ' + i, attempt(() => kitGaps.assertAccountDecoded(account)), attempt(() => artemisAccountsNs.assertArtemisAccountDecoded(account)));
+    }
+    for (const [i, list] of [[], [encoded], [missing], [encoded, missing, decoded, { ...missing, address: 'other' }], [decoded, bare, missing, short]].entries()) {
+        sameAsKit('assertAccountsExist ' + i, attempt(() => kitGaps.assertAccountsExist(list)), attempt(() => artemisAccountsNs.assertArtemisAccountsExist(list)));
+        sameAsKit('assertAccountsDecoded ' + i, attempt(() => kitGaps.assertAccountsDecoded(list)), attempt(() => artemisAccountsNs.assertArtemisAccountsDecoded(list)));
+    }
+
+    // Parsed reads: one request each as Kit sends it, and the same records, parsed or in bytes.
+    const keys = Array.from({ length: 60 }, (_, i) => planAddress(7000 + i));
+    const answerFor = key => {
+        const i = keys.indexOf(key);
+        return i % 3 === 0 ? null : i % 3 === 1 ? parsedAnswers[1 + (i % 2)] : { data: [Buffer.from([i]).toString('base64'), 'base64'], executable: false, lamports: 1n, owner: where, rentEpoch: 0n, space: 1n };
+    };
+    const asked = [];
+    const parsedHost = { async request(body) {
+        const { id, method, params } = codec.fromJson(body);
+        asked.push({ method, params });
+        const value = method === 'getAccountInfo' ? answerFor(params[0]) : params[0].map(answerFor);
+        return codec.toJson({ jsonrpc: '2.0', id, result: { context: { slot: 9n }, value } });
+    } };
+    const kitParsedRpc = createSolanaRpcFromTransport(createArtemisKitRpcTransport(parsedHost, codec)), artemisParsedRpc = createArtemisRpc(parsedHost);
+    for (const [i, key] of keys.slice(0, 6).entries()) {
+        const expected = await kitGaps.fetchJsonParsedAccount(kitParsedRpc, key, { commitment: 'confirmed' }), sent = asked.at(-1);
+        for (const rpc of [artemisParsedRpc, kitParsedRpc]) {
+            assert.deepStrictEqual(await artemisAccountsNs.fetchArtemisParsedAccount(rpc, key, { commitment: 'confirmed' }), expected, 'parsed read ' + i);
+            assert.deepStrictEqual(asked.at(-1), sent, 'parsed read ' + i);
+        }
+    }
+    const expected = await kitGaps.fetchJsonParsedAccounts(kitParsedRpc, keys, { commitment: 'confirmed' }), sent = asked.at(-1);
+    for (const rpc of [artemisParsedRpc, kitParsedRpc]) {
+        const list = await artemisAccountsNs.fetchArtemisParsedAccounts(rpc, keys, { commitment: 'confirmed' });
+        assert.deepStrictEqual(list, expected);
+        // An ordinary array, as Kit's, of records frozen as Kit's are.
+        assert.equal(Object.isFrozen(list), Object.isFrozen(expected));
+        assert.deepStrictEqual(list.map(Object.isFrozen), expected.map(Object.isFrozen));
+        assert.deepStrictEqual(asked.at(-1), sent);
+    }
+    // Past 100 accounts Kit still sends one request, which a node refuses; here they go in requests of 100 and come back in order.
+    const many = Array.from({ length: 250 }, (_, i) => keys[(i * 7) % keys.length]), before = asked.length;
+    const kitMany = await kitGaps.fetchJsonParsedAccounts(kitParsedRpc, many);
+    assert.equal(asked.length - before, 1);
+    assert.deepStrictEqual(await artemisAccountsNs.fetchArtemisParsedAccounts(artemisParsedRpc, many), kitMany);
+    assert.deepStrictEqual(asked.slice(before + 1).map(request => request.params[0].length), [100, 100, 50]);
+});
+
+test('devnet sysvars are of one slot and read alike here and by Kit; the rent minimum and the epoch arithmetic are the node\'s', { skip: !live }, async () => {
+    const endpoint = process.env.ARTEMIS_DEVNET_RPC || 'https://api.devnet.solana.com';
+    const kit = createSolanaRpc(endpoint), artemis = createArtemisRpc(endpoint);
+    const all = await artemisSysvarsNs.fetchArtemisSysvars(artemis, ['clock', 'epochRewards', 'epochSchedule', 'lastRestartSlot', 'rent', 'slotHashes', 'stakeHistory'], { commitment: 'finalized' });
+    // The clock is of the slot the node read at, slot hashes begin with its parent, and stake history ends with the epoch before.
+    assert.equal(all.clock.slot, all.slot);
+    assert.ok(all.slotHashes[0].slot < all.slot);
+    assert.equal(all.stakeHistory[0].epoch, all.clock.epoch - 1n);
+    // What does not change from slot to slot is what Kit reads.
+    for (const name of ['rent', 'epochSchedule', 'lastRestartSlot']) {
+        assert.deepStrictEqual(await kitSysvars['fetchSysvar' + sysvarPart(name)](kit, { commitment: 'finalized' }), all[name], name);
+    }
+    // The rent-exempt minimum worked out here is the node's answer, without asking it.
+    for (const space of [0, 1, 128, 165, 200, 3000, 10485760]) {
+        assert.equal(artemisSysvarsNs.artemisRentExemptMinimum(all.rent, space), await kit.getMinimumBalanceForRentExemption(BigInt(space)).send(), 'space ' + space);
+    }
+    // The cluster's schedule from getEpochSchedule, not the sysvar's, puts the clock in its epoch.
+    const schedule = artemisSysvarsNs.artemisEpochSchedule(await kit.getEpochSchedule().send());
+    assert.equal(schedule.getEpoch(all.clock.slot), all.clock.epoch);
+    const info = await kit.getEpochInfo({ commitment: 'finalized' }).send();
+    assert.deepStrictEqual(schedule.getEpochAndSlotIndex(info.absoluteSlot), [info.epoch, info.slotIndex]);
+    assert.equal(schedule.getSlotsInEpoch(info.epoch), info.slotsInEpoch);
+    // Slot history holds the bank's own slot and its parent, and none of the slots skipped between them.
+    const readers = await artemisSysvarsNs.fetchArtemisSysvars(artemis, ['slotHistory', 'slotHashes'], { commitment: 'finalized', inPlace: true });
+    const parent = readers.slotHashes.slotAt(0);
+    assert.equal(readers.slotHistory.check(readers.slot), 'found');
+    assert.equal(readers.slotHistory.check(parent), 'found');
+    for (let skipped = parent + 1n; skipped < readers.slot; skipped++) assert.equal(readers.slotHistory.check(skipped), 'notFound', String(skipped));
+    assert.equal(readers.slotHistory.check(readers.slot + 1n), 'future');
+    assert.equal(readers.slotHistory.check(readers.slotHistory.oldest - 1n), 'tooOld');
+});
+
+test('devnet stake accounts delegated to a validator add up, to the lamport, to the stake getVoteAccounts reports for it', { skip: !live, timeout: 300000 }, async t => {
+    const endpoint = process.env.ARTEMIS_DEVNET_RPC || 'https://api.devnet.solana.com';
+    const kit = createSolanaRpc(endpoint), artemis = createArtemisRpc(endpoint);
+    const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const { epoch } = await kit.getEpochInfo({ commitment: 'finalized' }).send();
+    const { current } = await kit.getVoteAccounts({ commitment: 'finalized' }).send();
+    // The public node answers getProgramAccounts on the stake program for validators with few delegations,
+    // spaced out; it refuses larger ones, and calls close together, with 429.
+    const ranked = current.filter(vote => vote.activatedStake > 0n).sort((a, b) => (a.activatedStake < b.activatedStake ? -1 : a.activatedStake > b.activatedStake ? 1 : 0));
+    // What the node's limits refuse, or an account closed between the scan and the read, says nothing of the sums:
+    // that validator is passed over. Anything else is a failure.
+    const refused = error => error?.status === 429 || error?.context?.statusCode === 429 || error?.context?.__code === -32429 ||
+        /\b429\b|too many requests|rate limit/i.test(String(error?.message));
+    const closed = error => error?.context?.__code === errorsNs.ARTEMIS_SOLANA_ERROR_CODES.ACCOUNTS__ONE_OR_MORE_ACCOUNTS_NOT_FOUND;
+    // Two validators at least, and eight stake accounts among them, with no attempt begun past the last 70 seconds.
+    const started = Date.now(), lastStart = 230000;
+    let matched = 0, accounts = 0, asked = 0, passedOver = 0;
+    for (const vote of ranked.slice(0, 8)) {
+        if (matched >= 2 && accounts >= 8) break;
+        if (asked++ > 0) await pause(25000);
+        if (Date.now() - started > lastStart) break;
+        let delegated, activations;
+        try {
+            delegated = await kit.getProgramAccounts(address('Stake11111111111111111111111111111111111111'), {
+                commitment: 'finalized', encoding: 'base64', dataSlice: { offset: 0, length: 0 },
+                filters: [{ dataSize: 200n }, { memcmp: { offset: 124n, bytes: vote.votePubkey, encoding: 'base58' } }]
+            }).send();
+            activations = await artemisSysvarsNs.fetchArtemisStakeActivations(artemis, delegated.map(entry => entry.pubkey), { commitment: 'finalized' });
+        } catch (error) {
+            if (!refused(error) && !closed(error)) throw error;
+            t.diagnostic(vote.votePubkey + ': ' + error.message);
+            passedOver++;
+            continue;
+        }
+        if (activations.epoch !== epoch) {
+            t.skip('an epoch began during the check');
+            return;
+        }
+        const effective = activations.activations.reduce((sum, entry) => sum + entry.effective, 0n);
+        assert.equal(effective, vote.activatedStake, vote.votePubkey);
+        matched++;
+        accounts += delegated.length;
+    }
+    t.diagnostic(matched + ' validators, ' + accounts + ' stake accounts, ' + passedOver + ' passed over');
+    if (matched < 2 && (passedOver > 0 || Date.now() - started > lastStart)) {
+        t.skip('the node refused too many requests to check two validators: ' + matched);
+        return;
+    }
+    assert.ok(matched >= 2, 'too few validators could be read: ' + matched);
+});

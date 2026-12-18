@@ -110,13 +110,13 @@ export type ArtemisStoreSource<TStore> = (() => TStore) | { reactiveStore(): TSt
  */
 export function createArtemisSlotTrackedStore<TInitial, TNotification, TValue>(input: {
     readonly initialValueSource: ArtemisStoreSource<{
-        getState(): { readonly status: string; readonly data?: ArtemisSlotted<TInitial>; readonly error?: unknown };
+        getState(): { readonly status: string; readonly data?: ArtemisSlotted<TInitial> | undefined; readonly error?: unknown };
         subscribe(listener: () => void): () => void;
         withSignal(signal: any): { dispatch(): void };
     }>;
     readonly initialValueMapper: (value: TInitial) => TValue;
     readonly streamSource: ArtemisStoreSource<{
-        getState(): { readonly status: string; readonly data?: ArtemisSlotted<TNotification>; readonly error?: unknown };
+        getState(): { readonly status: string; readonly data?: ArtemisSlotted<TNotification> | undefined; readonly error?: unknown };
         subscribe(listener: () => void): () => void;
         withSignal(signal: any): { connect(): void };
     }>;

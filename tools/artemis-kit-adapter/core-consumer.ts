@@ -746,3 +746,68 @@ void [fileRound, slotTrackedRound];
 decodeArtemisKeyFile(5);
 // @ts-expect-error both mappers give the same kind of value
 iterateArtemisSlotTracked({ abortSignal: new AbortController().signal, rpcRequest: clientRpc.getBalance("x"), rpcValueMapper: (v: bigint) => v, rpcSubscriptionRequest: { subscribe: async () => (async function* () { yield { context: { slot: 1n }, value: 5 }; })() }, rpcSubscriptionValueMapper: (v: number) => String(v) }).next().then((step: IteratorResult<SlotTrackedItem<bigint>>) => step);
+
+// Sysvars, promises, pipe and the rest of Kit's accounts package, through the index and the subpaths.
+import * as sysvarIndex from "@selenus/artemis-core";
+import {
+    ARTEMIS_SYSVAR_ADDRESSES, artemisSysvarCodec, artemisEpochSchedule, artemisRentExemptMinimum, artemisStakeActivation,
+    readArtemisSlotHistory, readArtemisSlotHashes, readArtemisStakeHistory, fetchArtemisSysvar, fetchArtemisSysvars, fetchArtemisStakeActivations,
+    type ArtemisSysvarName, type ArtemisSysvarRecords, type ArtemisSlotHistoryCheck, type ArtemisStakeStatus, type ArtemisStakeActivations
+} from "@selenus/artemis-core/sysvars";
+import { artemisSafeRace, getArtemisAbortablePromise, isArtemisAbortError } from "@selenus/artemis-core/promises";
+import { artemisPipe } from "@selenus/artemis-core/functional";
+import {
+    ARTEMIS_BASE_ACCOUNT_SIZE, decodeArtemisAccount, assertArtemisAccountExists, assertArtemisAccountsExist, assertArtemisAccountDecoded, assertArtemisAccountsDecoded,
+    fetchArtemisParsedAccount, fetchArtemisParsedAccounts, parseArtemisParsedAccount, parseArtemisBase58Account, type ArtemisJsonParsedData
+} from "@selenus/artemis-core/accounts";
+const sysvarCodecViaIndex: typeof artemisSysvarCodec = sysvarIndex.artemisSysvarCodec;
+const sysvarPipeViaIndex: typeof artemisPipe = sysvarIndex.artemisPipe;
+const sysvarRaceViaIndex: typeof artemisSafeRace = sysvarIndex.artemisSafeRace;
+const sysvarParsedViaIndex: typeof fetchArtemisParsedAccount = sysvarIndex.fetchArtemisParsedAccount;
+const sysvarNames: ArtemisSysvarName[] = ["clock", "epochRewards", "epochSchedule", "lastRestartSlot", "recentBlockhashes", "rent", "slotHashes", "slotHistory", "stakeHistory"];
+const sysvarAddress: string = ARTEMIS_SYSVAR_ADDRESSES.slotHashes;
+const sysvarRent: ArtemisSysvarRecords["rent"] = artemisSysvarCodec("rent").decode(new Uint8Array(17));
+const sysvarRentBytes: Uint8Array = artemisSysvarCodec("rent").encode({ lamportsPerByteYear: 3480n, exemptionThreshold: 2, burnPercent: 50 });
+const sysvarMinimum: bigint = artemisRentExemptMinimum({ lamportsPerByte: "2575" }, 0);
+const sysvarCheck: ArtemisSlotHistoryCheck = readArtemisSlotHistory(new Uint8Array(131097)).check(5);
+const sysvarHashSlot: bigint = readArtemisSlotHashes(new Uint8Array(8)).slotAt(0);
+const sysvarStakeHistory = readArtemisStakeHistory(new Uint8Array(8));
+const sysvarSchedule = artemisEpochSchedule({ slotsPerEpoch: 432000, leaderScheduleSlotOffset: 432000, warmup: false, firstNormalEpoch: 0, firstNormalSlot: 0 });
+const sysvarEpochAndIndex: [bigint, bigint] = sysvarSchedule.getEpochAndSlotIndex(534355293);
+const sysvarStatus: ArtemisStakeStatus = artemisStakeActivation({ stake: "5", activationEpoch: 0, deactivationEpoch: 18446744073709551615n }, { epoch: 1n, history: sysvarStakeHistory, newRateEpoch: null });
+const sysvarPiped: string = artemisPipe(1, n => n + 1, n => String(n));
+void [sysvarCodecViaIndex, sysvarPipeViaIndex, sysvarRaceViaIndex, sysvarParsedViaIndex, sysvarNames, sysvarAddress, sysvarRent, sysvarRentBytes, sysvarMinimum, sysvarCheck, sysvarHashSlot, sysvarEpochAndIndex, sysvarStatus, sysvarPiped, ARTEMIS_BASE_ACCOUNT_SIZE satisfies 128];
+async function sysvarFetching(signal: AbortSignal): Promise<unknown[]> {
+    const clock = await fetchArtemisSysvar(structuralRpc, "clock", { abortSignal: signal, commitment: "confirmed" });
+    const readers = await fetchArtemisSysvars(structuralRpc, ["rent", "slotHistory"], { inPlace: true, minContextSlot: clock.slot });
+    const present: boolean = readers.slotHistory.has(clock.slot);
+    const records = await fetchArtemisSysvars(structuralRpc, ["clock", "stakeHistory"]);
+    const newestEpoch: bigint | undefined = records.stakeHistory[0]?.epoch;
+    const activations: ArtemisStakeActivations<"a" | "b"> = await fetchArtemisStakeActivations(structuralRpc, ["a", "b"] as const, { maxConcurrentRequests: 2 });
+    const given = await fetchArtemisStakeActivations({ getMultipleAccounts: (addresses: readonly string[], config: object) => structuralRpc.getMultipleAccounts(addresses, config) }, ["c"], { epochSchedule: sysvarSchedule });
+    const abortable: number = await getArtemisAbortablePromise(Promise.resolve(1), signal);
+    const raced: string | number = await artemisSafeRace([Promise.resolve("a"), Promise.resolve(2)]);
+    const raw = await fetchArtemisAccount(structuralRpc, ARTEMIS_SYSVAR_ADDRESSES.clock);
+    const decoded = decodeArtemisAccount(raw, artemisSysvarCodec("clock"));
+    const decodedSlot: bigint | undefined = decoded.exists ? decoded.data.slot : undefined;
+    const parsed = await fetchArtemisParsedAccount<{ readonly lamportsPerByte: string }>(structuralRpc, ARTEMIS_SYSVAR_ADDRESSES.rent);
+    const price: string | undefined = parsed.exists && !(parsed.data instanceof Uint8Array) ? parsed.data.lamportsPerByte : undefined;
+    const many = await fetchArtemisParsedAccounts(structuralRpc, ["a", "b"], { maxConcurrentRequests: 2 });
+    assertArtemisAccountsExist(many);
+    assertArtemisAccountsDecoded(many);
+    const one = parseArtemisParsedAccount("a", null);
+    assertArtemisAccountExists(one);
+    assertArtemisAccountDecoded(one);
+    const shaped: ArtemisJsonParsedData = one.data;
+    const base58 = parseArtemisBase58Account("a", null);
+    return [present, newestEpoch, activations.activations[0]?.state, given.epoch, abortable, raced, decodedSlot, price, shaped.parsedAccountMeta, base58.exists, isArtemisAbortError(null)];
+}
+void sysvarFetching;
+// @ts-expect-error a schedule needs warmup
+artemisEpochSchedule({ slotsPerEpoch: 1, leaderScheduleSlotOffset: 1, firstNormalEpoch: 0, firstNormalSlot: 0 });
+// @ts-expect-error a list sysvar has no fixed size
+void artemisSysvarCodec("slotHashes").fixedSize;
+// @ts-expect-error without a schedule the RPC must answer getEpochSchedule
+fetchArtemisStakeActivations({ getMultipleAccounts: structuralRpc.getMultipleAccounts }, []);
+// @ts-expect-error space is a number of bytes
+artemisRentExemptMinimum({ lamportsPerByte: 2575 }, "165");
