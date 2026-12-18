@@ -3565,17 +3565,17 @@ test('devnet lookup tables are fetched as Kit fetches them', { skip: !live }, as
     // The public endpoint limits bursts: wait between requests and ask once more after a refusal.
     const retry = async run => { await pause(); try { return await run(); } catch (error) { if (error instanceof artemisTables.ArtemisLookupTableError) throw error; await pause(); await pause(); return run(); } };
     const config = { maxSupportedTransactionVersion: 1, commitment: 'confirmed' };
-    // Tables that recent lookup table instructions created or extended.
-    const recent = await retry(() => rpc.getSignaturesForAddress(PROGRAM, { limit: 10 }).send());
+    // Tables that recent lookup table instructions created or extended. Closing a table is an instruction of the same program, so look far enough back to pass a run of those.
+    const recent = await retry(() => rpc.getSignaturesForAddress(PROGRAM, { limit: 40 }).send());
     const candidates = new Set();
     for (const { signature, err } of recent) {
-        if (err || candidates.size >= 4) continue;
+        if (err || candidates.size >= 12) continue;
         const response = await retry(() => rpc.getTransaction(signature, { ...config, encoding: 'base64' }).send());
         if (!response) continue;
         for (const each of artemisReading.readArtemisTransaction(response).instructions) if (each.programAddress === PROGRAM && each.accounts?.length) candidates.add(each.accounts[0].address);
     }
     const inBytes = await retry(() => rpc.getMultipleAccounts([...candidates], { encoding: 'base64', commitment: 'confirmed' }).send());
-    const tables = [...candidates].filter((_, i) => inBytes.value[i]?.owner === PROGRAM);
+    const tables = [...candidates].filter((_, i) => inBytes.value[i]?.owner === PROGRAM).slice(0, 4);
     assert.ok(tables.length > 0, 'no recent lookup table still exists');
     const ours = await retry(() => artemisTables.fetchArtemisLookupTables(rpc, tables, { commitment: 'confirmed' }));
     const theirs = await retry(() => kitNs.fetchAddressesForLookupTables(tables, kitRpc, { commitment: 'confirmed' }));

@@ -203,88 +203,129 @@ function artemisSha512(bytes) {
 
 // ---- The field GF(2^255 - 19) ---------------------------------------------
 
-// Fifteen signed limbs of 17 bits in doubles: 15 * 17 is exactly 255, so the
-// wrap constant is 19 and a column of fifteen products stays below 2^53 for
-// limbs up to 2^20 in magnitude. Sums and differences of up to four products
-// feed the next product without a carry in between.
+// Thirteen signed limbs in doubles. Limb i starts at bit ceil(255 * i / 13),
+// so the limbs are 20 and 19 bits wide and 255 bits fill them exactly: the
+// wrap constant is 19. Two limbs whose starts add up to one bit more than
+// the start of the limb their product lands in give a product that counts
+// twice, so a term is taken with 1, 2, 19 or 38, and a column of thirteen
+// terms stays below 2^53 while each limb of both factors is within eight
+// times half its width. Carried limbs are within about half their width, so
+// sums and differences of up to four products feed the next product without
+// a carry in between. Thirteen limbs make 169 terms where fifteen limbs of
+// 17 bits make 225.
 //
 // Every product ends with two passes in which each limb hands its excess to
 // the next, then one more step from limb 0. The excess is the limb divided by
-// the radix and rounded to nearest, which adding and subtracting 1.5 * 2^52
+// its radix and rounded to nearest, which adding and subtracting 1.5 * 2^52
 // does exactly for magnitudes below 2^51 without a call to Math.floor.
-const RADIX = 131072, INV = 1 / 131072, MAGIC = 6755399441055744;
-const fe = () => new Float64Array(15);
+const R20 = 1048576, INV20 = 1 / 1048576, R19 = 524288, INV19 = 1 / 524288, MAGIC = 6755399441055744;
+const LIMB_WIDTH = Uint8Array.of(20, 20, 19, 20, 20, 19, 20, 19, 20, 20, 19, 20, 19);
+const LIMB_RADIX = Float64Array.from(LIMB_WIDTH, width => 2 ** width), LIMB_INV = Float64Array.from(LIMB_WIDTH, width => 2 ** -width);
+const fe = () => new Float64Array(13);
 
 function fmul(o, a, b) {
-    const a0 = a[0], a1 = a[1], a2 = a[2], a3 = a[3], a4 = a[4], a5 = a[5], a6 = a[6], a7 = a[7],
-        a8 = a[8], a9 = a[9], a10 = a[10], a11 = a[11], a12 = a[12], a13 = a[13], a14 = a[14];
-    const b0 = b[0], b1 = b[1], b2 = b[2], b3 = b[3], b4 = b[4], b5 = b[5], b6 = b[6], b7 = b[7],
-        b8 = b[8], b9 = b[9], b10 = b[10], b11 = b[11], b12 = b[12], b13 = b[13], b14 = b[14];
-    const c1 = 19 * b1, c2 = 19 * b2, c3 = 19 * b3, c4 = 19 * b4, c5 = 19 * b5, c6 = 19 * b6, c7 = 19 * b7,
-        c8 = 19 * b8, c9 = 19 * b9, c10 = 19 * b10, c11 = 19 * b11, c12 = 19 * b12, c13 = 19 * b13, c14 = 19 * b14;
-    let t0 = a0*b0 + a1*c14 + a2*c13 + a3*c12 + a4*c11 + a5*c10 + a6*c9 + a7*c8 + a8*c7 + a9*c6 + a10*c5 + a11*c4 + a12*c3 + a13*c2 + a14*c1;
-    let t1 = a0*b1 + a1*b0 + a2*c14 + a3*c13 + a4*c12 + a5*c11 + a6*c10 + a7*c9 + a8*c8 + a9*c7 + a10*c6 + a11*c5 + a12*c4 + a13*c3 + a14*c2;
-    let t2 = a0*b2 + a1*b1 + a2*b0 + a3*c14 + a4*c13 + a5*c12 + a6*c11 + a7*c10 + a8*c9 + a9*c8 + a10*c7 + a11*c6 + a12*c5 + a13*c4 + a14*c3;
-    let t3 = a0*b3 + a1*b2 + a2*b1 + a3*b0 + a4*c14 + a5*c13 + a6*c12 + a7*c11 + a8*c10 + a9*c9 + a10*c8 + a11*c7 + a12*c6 + a13*c5 + a14*c4;
-    let t4 = a0*b4 + a1*b3 + a2*b2 + a3*b1 + a4*b0 + a5*c14 + a6*c13 + a7*c12 + a8*c11 + a9*c10 + a10*c9 + a11*c8 + a12*c7 + a13*c6 + a14*c5;
-    let t5 = a0*b5 + a1*b4 + a2*b3 + a3*b2 + a4*b1 + a5*b0 + a6*c14 + a7*c13 + a8*c12 + a9*c11 + a10*c10 + a11*c9 + a12*c8 + a13*c7 + a14*c6;
-    let t6 = a0*b6 + a1*b5 + a2*b4 + a3*b3 + a4*b2 + a5*b1 + a6*b0 + a7*c14 + a8*c13 + a9*c12 + a10*c11 + a11*c10 + a12*c9 + a13*c8 + a14*c7;
-    let t7 = a0*b7 + a1*b6 + a2*b5 + a3*b4 + a4*b3 + a5*b2 + a6*b1 + a7*b0 + a8*c14 + a9*c13 + a10*c12 + a11*c11 + a12*c10 + a13*c9 + a14*c8;
-    let t8 = a0*b8 + a1*b7 + a2*b6 + a3*b5 + a4*b4 + a5*b3 + a6*b2 + a7*b1 + a8*b0 + a9*c14 + a10*c13 + a11*c12 + a12*c11 + a13*c10 + a14*c9;
-    let t9 = a0*b9 + a1*b8 + a2*b7 + a3*b6 + a4*b5 + a5*b4 + a6*b3 + a7*b2 + a8*b1 + a9*b0 + a10*c14 + a11*c13 + a12*c12 + a13*c11 + a14*c10;
-    let t10 = a0*b10 + a1*b9 + a2*b8 + a3*b7 + a4*b6 + a5*b5 + a6*b4 + a7*b3 + a8*b2 + a9*b1 + a10*b0 + a11*c14 + a12*c13 + a13*c12 + a14*c11;
-    let t11 = a0*b11 + a1*b10 + a2*b9 + a3*b8 + a4*b7 + a5*b6 + a6*b5 + a7*b4 + a8*b3 + a9*b2 + a10*b1 + a11*b0 + a12*c14 + a13*c13 + a14*c12;
-    let t12 = a0*b12 + a1*b11 + a2*b10 + a3*b9 + a4*b8 + a5*b7 + a6*b6 + a7*b5 + a8*b4 + a9*b3 + a10*b2 + a11*b1 + a12*b0 + a13*c14 + a14*c13;
-    let t13 = a0*b13 + a1*b12 + a2*b11 + a3*b10 + a4*b9 + a5*b8 + a6*b7 + a7*b6 + a8*b5 + a9*b4 + a10*b3 + a11*b2 + a12*b1 + a13*b0 + a14*c14;
-    let t14 = a0*b14 + a1*b13 + a2*b12 + a3*b11 + a4*b10 + a5*b9 + a6*b8 + a7*b7 + a8*b6 + a9*b5 + a10*b4 + a11*b3 + a12*b2 + a13*b1 + a14*b0;
-    let k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14;
-    k0 = (t0 * INV + MAGIC) - MAGIC, k1 = (t1 * INV + MAGIC) - MAGIC, k2 = (t2 * INV + MAGIC) - MAGIC, k3 = (t3 * INV + MAGIC) - MAGIC, k4 = (t4 * INV + MAGIC) - MAGIC, k5 = (t5 * INV + MAGIC) - MAGIC, k6 = (t6 * INV + MAGIC) - MAGIC, k7 = (t7 * INV + MAGIC) - MAGIC, k8 = (t8 * INV + MAGIC) - MAGIC, k9 = (t9 * INV + MAGIC) - MAGIC, k10 = (t10 * INV + MAGIC) - MAGIC, k11 = (t11 * INV + MAGIC) - MAGIC, k12 = (t12 * INV + MAGIC) - MAGIC, k13 = (t13 * INV + MAGIC) - MAGIC, k14 = (t14 * INV + MAGIC) - MAGIC;
-    t0 += 19 * k14 - k0 * RADIX; t1 += k0 - k1 * RADIX; t2 += k1 - k2 * RADIX; t3 += k2 - k3 * RADIX; t4 += k3 - k4 * RADIX; t5 += k4 - k5 * RADIX; t6 += k5 - k6 * RADIX; t7 += k6 - k7 * RADIX; t8 += k7 - k8 * RADIX; t9 += k8 - k9 * RADIX; t10 += k9 - k10 * RADIX; t11 += k10 - k11 * RADIX; t12 += k11 - k12 * RADIX; t13 += k12 - k13 * RADIX; t14 += k13 - k14 * RADIX;
-    k0 = (t0 * INV + MAGIC) - MAGIC, k1 = (t1 * INV + MAGIC) - MAGIC, k2 = (t2 * INV + MAGIC) - MAGIC, k3 = (t3 * INV + MAGIC) - MAGIC, k4 = (t4 * INV + MAGIC) - MAGIC, k5 = (t5 * INV + MAGIC) - MAGIC, k6 = (t6 * INV + MAGIC) - MAGIC, k7 = (t7 * INV + MAGIC) - MAGIC, k8 = (t8 * INV + MAGIC) - MAGIC, k9 = (t9 * INV + MAGIC) - MAGIC, k10 = (t10 * INV + MAGIC) - MAGIC, k11 = (t11 * INV + MAGIC) - MAGIC, k12 = (t12 * INV + MAGIC) - MAGIC, k13 = (t13 * INV + MAGIC) - MAGIC, k14 = (t14 * INV + MAGIC) - MAGIC;
-    t0 += 19 * k14 - k0 * RADIX; t1 += k0 - k1 * RADIX; t2 += k1 - k2 * RADIX; t3 += k2 - k3 * RADIX; t4 += k3 - k4 * RADIX; t5 += k4 - k5 * RADIX; t6 += k5 - k6 * RADIX; t7 += k6 - k7 * RADIX; t8 += k7 - k8 * RADIX; t9 += k8 - k9 * RADIX; t10 += k9 - k10 * RADIX; t11 += k10 - k11 * RADIX; t12 += k11 - k12 * RADIX; t13 += k12 - k13 * RADIX; t14 += k13 - k14 * RADIX;
-    k0 = (t0 * INV + MAGIC) - MAGIC;
-    o[0] = t0 - k0 * RADIX; o[1] = t1 + k0; o[2] = t2; o[3] = t3; o[4] = t4; o[5] = t5; o[6] = t6; o[7] = t7; o[8] = t8; o[9] = t9; o[10] = t10; o[11] = t11; o[12] = t12; o[13] = t13; o[14] = t14;
+    const a0 = a[0], a1 = a[1], a2 = a[2], a3 = a[3], a4 = a[4], a5 = a[5], a6 = a[6], a7 = a[7], a8 = a[8], a9 = a[9], a10 = a[10], a11 = a[11], a12 = a[12];
+    const b0 = b[0], b1 = b[1], b2 = b[2], b3 = b[3], b4 = b[4], b5 = b[5], b6 = b[6], b7 = b[7], b8 = b[8], b9 = b[9], b10 = b[10], b11 = b[11], b12 = b[12];
+    const d1 = 2 * b1, d2 = 2 * b2, d3 = 2 * b3, d4 = 2 * b4, d5 = 2 * b5, d6 = 2 * b6, d7 = 2 * b7, d9 = 2 * b9, d10 = 2 * b10, c3 = 19 * b3, c4 = 19 * b4, c6 = 19 * b6, c7 = 19 * b7, c8 = 19 * b8, c9 = 19 * b9, c10 = 19 * b10, c11 = 19 * b11, c12 = 19 * b12, e1 = 38 * b1, e2 = 38 * b2, e3 = 38 * b3, e4 = 38 * b4, e5 = 38 * b5, e6 = 38 * b6, e7 = 38 * b7, e8 = 38 * b8, e9 = 38 * b9, e10 = 38 * b10, e11 = 38 * b11, e12 = 38 * b12;
+    let t0 = a0*b0 + a1*e12 + a2*e11 + a3*e10 + a4*e9 + a5*e8 + a6*e7 + a7*e6 + a8*e5 + a9*e4 + a10*e3 + a11*e2 + a12*e1;
+    let t1 = a0*b1 + a1*b0 + a2*e12 + a3*c11 + a4*e10 + a5*e9 + a6*c8 + a7*e7 + a8*c6 + a9*e5 + a10*e4 + a11*c3 + a12*e2;
+    let t2 = a0*b2 + a1*b1 + a2*b0 + a3*c12 + a4*c11 + a5*e10 + a6*c9 + a7*c8 + a8*c7 + a9*c6 + a10*e5 + a11*c4 + a12*c3;
+    let t3 = a0*b3 + a1*d2 + a2*d1 + a3*b0 + a4*e12 + a5*e11 + a6*e10 + a7*e9 + a8*c8 + a9*e7 + a10*e6 + a11*e5 + a12*e4;
+    let t4 = a0*b4 + a1*b3 + a2*d2 + a3*b1 + a4*b0 + a5*e12 + a6*c11 + a7*e10 + a8*c9 + a9*c8 + a10*e7 + a11*c6 + a12*e5;
+    let t5 = a0*b5 + a1*b4 + a2*b3 + a3*b2 + a4*b1 + a5*b0 + a6*c12 + a7*c11 + a8*c10 + a9*c9 + a10*c8 + a11*c7 + a12*c6;
+    let t6 = a0*b6 + a1*d5 + a2*d4 + a3*b3 + a4*d2 + a5*d1 + a6*b0 + a7*e12 + a8*c11 + a9*e10 + a10*e9 + a11*c8 + a12*e7;
+    let t7 = a0*b7 + a1*b6 + a2*d5 + a3*b4 + a4*b3 + a5*d2 + a6*b1 + a7*b0 + a8*c12 + a9*c11 + a10*e10 + a11*c9 + a12*c8;
+    let t8 = a0*b8 + a1*d7 + a2*d6 + a3*d5 + a4*d4 + a5*d3 + a6*d2 + a7*d1 + a8*b0 + a9*e12 + a10*e11 + a11*e10 + a12*e9;
+    let t9 = a0*b9 + a1*b8 + a2*d7 + a3*b6 + a4*d5 + a5*d4 + a6*b3 + a7*d2 + a8*b1 + a9*b0 + a10*e12 + a11*c11 + a12*e10;
+    let t10 = a0*b10 + a1*b9 + a2*b8 + a3*b7 + a4*b6 + a5*d5 + a6*b4 + a7*b3 + a8*b2 + a9*b1 + a10*b0 + a11*c12 + a12*c11;
+    let t11 = a0*b11 + a1*d10 + a2*d9 + a3*b8 + a4*d7 + a5*d6 + a6*d5 + a7*d4 + a8*b3 + a9*d2 + a10*d1 + a11*b0 + a12*e12;
+    let t12 = a0*b12 + a1*b11 + a2*d10 + a3*b9 + a4*b8 + a5*d7 + a6*b6 + a7*d5 + a8*b4 + a9*b3 + a10*d2 + a11*b1 + a12*b0;
+    let k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12;
+    k0 = (t0 * INV20 + MAGIC) - MAGIC, k1 = (t1 * INV20 + MAGIC) - MAGIC, k2 = (t2 * INV19 + MAGIC) - MAGIC, k3 = (t3 * INV20 + MAGIC) - MAGIC, k4 = (t4 * INV20 + MAGIC) - MAGIC, k5 = (t5 * INV19 + MAGIC) - MAGIC, k6 = (t6 * INV20 + MAGIC) - MAGIC, k7 = (t7 * INV19 + MAGIC) - MAGIC, k8 = (t8 * INV20 + MAGIC) - MAGIC, k9 = (t9 * INV20 + MAGIC) - MAGIC, k10 = (t10 * INV19 + MAGIC) - MAGIC, k11 = (t11 * INV20 + MAGIC) - MAGIC, k12 = (t12 * INV19 + MAGIC) - MAGIC;
+    t0 += 19 * k12 - k0 * R20; t1 += k0 - k1 * R20; t2 += k1 - k2 * R19; t3 += k2 - k3 * R20; t4 += k3 - k4 * R20; t5 += k4 - k5 * R19; t6 += k5 - k6 * R20; t7 += k6 - k7 * R19; t8 += k7 - k8 * R20; t9 += k8 - k9 * R20; t10 += k9 - k10 * R19; t11 += k10 - k11 * R20; t12 += k11 - k12 * R19;
+    k0 = (t0 * INV20 + MAGIC) - MAGIC, k1 = (t1 * INV20 + MAGIC) - MAGIC, k2 = (t2 * INV19 + MAGIC) - MAGIC, k3 = (t3 * INV20 + MAGIC) - MAGIC, k4 = (t4 * INV20 + MAGIC) - MAGIC, k5 = (t5 * INV19 + MAGIC) - MAGIC, k6 = (t6 * INV20 + MAGIC) - MAGIC, k7 = (t7 * INV19 + MAGIC) - MAGIC, k8 = (t8 * INV20 + MAGIC) - MAGIC, k9 = (t9 * INV20 + MAGIC) - MAGIC, k10 = (t10 * INV19 + MAGIC) - MAGIC, k11 = (t11 * INV20 + MAGIC) - MAGIC, k12 = (t12 * INV19 + MAGIC) - MAGIC;
+    t0 += 19 * k12 - k0 * R20; t1 += k0 - k1 * R20; t2 += k1 - k2 * R19; t3 += k2 - k3 * R20; t4 += k3 - k4 * R20; t5 += k4 - k5 * R19; t6 += k5 - k6 * R20; t7 += k6 - k7 * R19; t8 += k7 - k8 * R20; t9 += k8 - k9 * R20; t10 += k9 - k10 * R19; t11 += k10 - k11 * R20; t12 += k11 - k12 * R19;
+    k0 = (t0 * INV20 + MAGIC) - MAGIC;
+    o[0] = t0 - k0 * R20; o[1] = t1 + k0; o[2] = t2; o[3] = t3; o[4] = t4; o[5] = t5; o[6] = t6; o[7] = t7; o[8] = t8; o[9] = t9; o[10] = t10; o[11] = t11; o[12] = t12;
 }
 function fsq(o, a) {
-    const a0 = a[0], a1 = a[1], a2 = a[2], a3 = a[3], a4 = a[4], a5 = a[5], a6 = a[6], a7 = a[7],
-        a8 = a[8], a9 = a[9], a10 = a[10], a11 = a[11], a12 = a[12], a13 = a[13], a14 = a[14];
-    let t0 = a0*a0 + 38 * (a1*a14 + a2*a13 + a3*a12 + a4*a11 + a5*a10 + a6*a9 + a7*a8);
-    let t1 = 2 * (a0*a1) + 38 * (a2*a14 + a3*a13 + a4*a12 + a5*a11 + a6*a10 + a7*a9) + 19 * a8*a8;
-    let t2 = 2 * (a0*a2) + a1*a1 + 38 * (a3*a14 + a4*a13 + a5*a12 + a6*a11 + a7*a10 + a8*a9);
-    let t3 = 2 * (a0*a3 + a1*a2) + 38 * (a4*a14 + a5*a13 + a6*a12 + a7*a11 + a8*a10) + 19 * a9*a9;
-    let t4 = 2 * (a0*a4 + a1*a3) + a2*a2 + 38 * (a5*a14 + a6*a13 + a7*a12 + a8*a11 + a9*a10);
-    let t5 = 2 * (a0*a5 + a1*a4 + a2*a3) + 38 * (a6*a14 + a7*a13 + a8*a12 + a9*a11) + 19 * a10*a10;
-    let t6 = 2 * (a0*a6 + a1*a5 + a2*a4) + a3*a3 + 38 * (a7*a14 + a8*a13 + a9*a12 + a10*a11);
-    let t7 = 2 * (a0*a7 + a1*a6 + a2*a5 + a3*a4) + 38 * (a8*a14 + a9*a13 + a10*a12) + 19 * a11*a11;
-    let t8 = 2 * (a0*a8 + a1*a7 + a2*a6 + a3*a5) + a4*a4 + 38 * (a9*a14 + a10*a13 + a11*a12);
-    let t9 = 2 * (a0*a9 + a1*a8 + a2*a7 + a3*a6 + a4*a5) + 38 * (a10*a14 + a11*a13) + 19 * a12*a12;
-    let t10 = 2 * (a0*a10 + a1*a9 + a2*a8 + a3*a7 + a4*a6) + a5*a5 + 38 * (a11*a14 + a12*a13);
-    let t11 = 2 * (a0*a11 + a1*a10 + a2*a9 + a3*a8 + a4*a7 + a5*a6) + 38 * (a12*a14) + 19 * a13*a13;
-    let t12 = 2 * (a0*a12 + a1*a11 + a2*a10 + a3*a9 + a4*a8 + a5*a7) + a6*a6 + 38 * (a13*a14);
-    let t13 = 2 * (a0*a13 + a1*a12 + a2*a11 + a3*a10 + a4*a9 + a5*a8 + a6*a7) + 19 * a14*a14;
-    let t14 = 2 * (a0*a14 + a1*a13 + a2*a12 + a3*a11 + a4*a10 + a5*a9 + a6*a8) + a7*a7;
-    let k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14;
-    k0 = (t0 * INV + MAGIC) - MAGIC, k1 = (t1 * INV + MAGIC) - MAGIC, k2 = (t2 * INV + MAGIC) - MAGIC, k3 = (t3 * INV + MAGIC) - MAGIC, k4 = (t4 * INV + MAGIC) - MAGIC, k5 = (t5 * INV + MAGIC) - MAGIC, k6 = (t6 * INV + MAGIC) - MAGIC, k7 = (t7 * INV + MAGIC) - MAGIC, k8 = (t8 * INV + MAGIC) - MAGIC, k9 = (t9 * INV + MAGIC) - MAGIC, k10 = (t10 * INV + MAGIC) - MAGIC, k11 = (t11 * INV + MAGIC) - MAGIC, k12 = (t12 * INV + MAGIC) - MAGIC, k13 = (t13 * INV + MAGIC) - MAGIC, k14 = (t14 * INV + MAGIC) - MAGIC;
-    t0 += 19 * k14 - k0 * RADIX; t1 += k0 - k1 * RADIX; t2 += k1 - k2 * RADIX; t3 += k2 - k3 * RADIX; t4 += k3 - k4 * RADIX; t5 += k4 - k5 * RADIX; t6 += k5 - k6 * RADIX; t7 += k6 - k7 * RADIX; t8 += k7 - k8 * RADIX; t9 += k8 - k9 * RADIX; t10 += k9 - k10 * RADIX; t11 += k10 - k11 * RADIX; t12 += k11 - k12 * RADIX; t13 += k12 - k13 * RADIX; t14 += k13 - k14 * RADIX;
-    k0 = (t0 * INV + MAGIC) - MAGIC, k1 = (t1 * INV + MAGIC) - MAGIC, k2 = (t2 * INV + MAGIC) - MAGIC, k3 = (t3 * INV + MAGIC) - MAGIC, k4 = (t4 * INV + MAGIC) - MAGIC, k5 = (t5 * INV + MAGIC) - MAGIC, k6 = (t6 * INV + MAGIC) - MAGIC, k7 = (t7 * INV + MAGIC) - MAGIC, k8 = (t8 * INV + MAGIC) - MAGIC, k9 = (t9 * INV + MAGIC) - MAGIC, k10 = (t10 * INV + MAGIC) - MAGIC, k11 = (t11 * INV + MAGIC) - MAGIC, k12 = (t12 * INV + MAGIC) - MAGIC, k13 = (t13 * INV + MAGIC) - MAGIC, k14 = (t14 * INV + MAGIC) - MAGIC;
-    t0 += 19 * k14 - k0 * RADIX; t1 += k0 - k1 * RADIX; t2 += k1 - k2 * RADIX; t3 += k2 - k3 * RADIX; t4 += k3 - k4 * RADIX; t5 += k4 - k5 * RADIX; t6 += k5 - k6 * RADIX; t7 += k6 - k7 * RADIX; t8 += k7 - k8 * RADIX; t9 += k8 - k9 * RADIX; t10 += k9 - k10 * RADIX; t11 += k10 - k11 * RADIX; t12 += k11 - k12 * RADIX; t13 += k12 - k13 * RADIX; t14 += k13 - k14 * RADIX;
-    k0 = (t0 * INV + MAGIC) - MAGIC;
-    o[0] = t0 - k0 * RADIX; o[1] = t1 + k0; o[2] = t2; o[3] = t3; o[4] = t4; o[5] = t5; o[6] = t6; o[7] = t7; o[8] = t8; o[9] = t9; o[10] = t10; o[11] = t11; o[12] = t12; o[13] = t13; o[14] = t14;
+    const a0 = a[0], a1 = a[1], a2 = a[2], a3 = a[3], a4 = a[4], a5 = a[5], a6 = a[6], a7 = a[7], a8 = a[8], a9 = a[9], a10 = a[10], a11 = a[11], a12 = a[12];
+    let t0 = a0*a0 + 76 * (a1*a12 + a2*a11 + a3*a10 + a4*a9 + a5*a8 + a6*a7);
+    let t1 = 2 * a0*a1 + 38 * (a3*a11 + a6*a8 + a7*a7) + 76 * (a2*a12 + a4*a10 + a5*a9);
+    let t2 = a1*a1 + 2 * a0*a2 + 38 * (a3*a12 + a4*a11 + a6*a9 + a7*a8) + 76 * a5*a10;
+    let t3 = 2 * a0*a3 + 4 * a1*a2 + 19 * a8*a8 + 76 * (a4*a12 + a5*a11 + a6*a10 + a7*a9);
+    let t4 = 2 * (a0*a4 + a1*a3 + a2*a2) + 38 * (a6*a11 + a8*a9) + 76 * (a5*a12 + a7*a10);
+    let t5 = 2 * (a0*a5 + a1*a4 + a2*a3) + 19 * a9*a9 + 38 * (a6*a12 + a7*a11 + a8*a10);
+    let t6 = a3*a3 + 2 * a0*a6 + 4 * (a1*a5 + a2*a4) + 38 * a8*a11 + 76 * (a7*a12 + a9*a10);
+    let t7 = 2 * (a0*a7 + a1*a6 + a3*a4) + 4 * a2*a5 + 38 * (a8*a12 + a9*a11 + a10*a10);
+    let t8 = 2 * (a0*a8 + a4*a4) + 4 * (a1*a7 + a2*a6 + a3*a5) + 76 * (a9*a12 + a10*a11);
+    let t9 = 2 * (a0*a9 + a1*a8 + a3*a6) + 4 * (a2*a7 + a4*a5) + 19 * a11*a11 + 76 * a10*a12;
+    let t10 = 2 * (a0*a10 + a1*a9 + a2*a8 + a3*a7 + a4*a6 + a5*a5) + 38 * a11*a12;
+    let t11 = 2 * (a0*a11 + a3*a8) + 4 * (a1*a10 + a2*a9 + a4*a7 + a5*a6) + 38 * a12*a12;
+    let t12 = a6*a6 + 2 * (a0*a12 + a1*a11 + a3*a9 + a4*a8) + 4 * (a2*a10 + a5*a7);
+    let k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12;
+    k0 = (t0 * INV20 + MAGIC) - MAGIC, k1 = (t1 * INV20 + MAGIC) - MAGIC, k2 = (t2 * INV19 + MAGIC) - MAGIC, k3 = (t3 * INV20 + MAGIC) - MAGIC, k4 = (t4 * INV20 + MAGIC) - MAGIC, k5 = (t5 * INV19 + MAGIC) - MAGIC, k6 = (t6 * INV20 + MAGIC) - MAGIC, k7 = (t7 * INV19 + MAGIC) - MAGIC, k8 = (t8 * INV20 + MAGIC) - MAGIC, k9 = (t9 * INV20 + MAGIC) - MAGIC, k10 = (t10 * INV19 + MAGIC) - MAGIC, k11 = (t11 * INV20 + MAGIC) - MAGIC, k12 = (t12 * INV19 + MAGIC) - MAGIC;
+    t0 += 19 * k12 - k0 * R20; t1 += k0 - k1 * R20; t2 += k1 - k2 * R19; t3 += k2 - k3 * R20; t4 += k3 - k4 * R20; t5 += k4 - k5 * R19; t6 += k5 - k6 * R20; t7 += k6 - k7 * R19; t8 += k7 - k8 * R20; t9 += k8 - k9 * R20; t10 += k9 - k10 * R19; t11 += k10 - k11 * R20; t12 += k11 - k12 * R19;
+    k0 = (t0 * INV20 + MAGIC) - MAGIC, k1 = (t1 * INV20 + MAGIC) - MAGIC, k2 = (t2 * INV19 + MAGIC) - MAGIC, k3 = (t3 * INV20 + MAGIC) - MAGIC, k4 = (t4 * INV20 + MAGIC) - MAGIC, k5 = (t5 * INV19 + MAGIC) - MAGIC, k6 = (t6 * INV20 + MAGIC) - MAGIC, k7 = (t7 * INV19 + MAGIC) - MAGIC, k8 = (t8 * INV20 + MAGIC) - MAGIC, k9 = (t9 * INV20 + MAGIC) - MAGIC, k10 = (t10 * INV19 + MAGIC) - MAGIC, k11 = (t11 * INV20 + MAGIC) - MAGIC, k12 = (t12 * INV19 + MAGIC) - MAGIC;
+    t0 += 19 * k12 - k0 * R20; t1 += k0 - k1 * R20; t2 += k1 - k2 * R19; t3 += k2 - k3 * R20; t4 += k3 - k4 * R20; t5 += k4 - k5 * R19; t6 += k5 - k6 * R20; t7 += k6 - k7 * R19; t8 += k7 - k8 * R20; t9 += k8 - k9 * R20; t10 += k9 - k10 * R19; t11 += k10 - k11 * R20; t12 += k11 - k12 * R19;
+    k0 = (t0 * INV20 + MAGIC) - MAGIC;
+    o[0] = t0 - k0 * R20; o[1] = t1 + k0; o[2] = t2; o[3] = t3; o[4] = t4; o[5] = t5; o[6] = t6; o[7] = t7; o[8] = t8; o[9] = t9; o[10] = t10; o[11] = t11; o[12] = t12;
 }
+/** o = a^(2^count): squaring after squaring with the limbs kept in variables. */
 function fsqn(o, a, count) {
-    fsq(o, a);
-    for (let i = 1; i < count; i++) fsq(o, o);
+    let a0 = a[0], a1 = a[1], a2 = a[2], a3 = a[3], a4 = a[4], a5 = a[5], a6 = a[6], a7 = a[7], a8 = a[8], a9 = a[9], a10 = a[10], a11 = a[11], a12 = a[12];
+    let t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12;
+    for (; count > 0; count--) {
+        t0 = a0*a0 + 76 * (a1*a12 + a2*a11 + a3*a10 + a4*a9 + a5*a8 + a6*a7);
+        t1 = 2 * a0*a1 + 38 * (a3*a11 + a6*a8 + a7*a7) + 76 * (a2*a12 + a4*a10 + a5*a9);
+        t2 = a1*a1 + 2 * a0*a2 + 38 * (a3*a12 + a4*a11 + a6*a9 + a7*a8) + 76 * a5*a10;
+        t3 = 2 * a0*a3 + 4 * a1*a2 + 19 * a8*a8 + 76 * (a4*a12 + a5*a11 + a6*a10 + a7*a9);
+        t4 = 2 * (a0*a4 + a1*a3 + a2*a2) + 38 * (a6*a11 + a8*a9) + 76 * (a5*a12 + a7*a10);
+        t5 = 2 * (a0*a5 + a1*a4 + a2*a3) + 19 * a9*a9 + 38 * (a6*a12 + a7*a11 + a8*a10);
+        t6 = a3*a3 + 2 * a0*a6 + 4 * (a1*a5 + a2*a4) + 38 * a8*a11 + 76 * (a7*a12 + a9*a10);
+        t7 = 2 * (a0*a7 + a1*a6 + a3*a4) + 4 * a2*a5 + 38 * (a8*a12 + a9*a11 + a10*a10);
+        t8 = 2 * (a0*a8 + a4*a4) + 4 * (a1*a7 + a2*a6 + a3*a5) + 76 * (a9*a12 + a10*a11);
+        t9 = 2 * (a0*a9 + a1*a8 + a3*a6) + 4 * (a2*a7 + a4*a5) + 19 * a11*a11 + 76 * a10*a12;
+        t10 = 2 * (a0*a10 + a1*a9 + a2*a8 + a3*a7 + a4*a6 + a5*a5) + 38 * a11*a12;
+        t11 = 2 * (a0*a11 + a3*a8) + 4 * (a1*a10 + a2*a9 + a4*a7 + a5*a6) + 38 * a12*a12;
+        t12 = a6*a6 + 2 * (a0*a12 + a1*a11 + a3*a9 + a4*a8) + 4 * (a2*a10 + a5*a7);
+        k0 = (t0 * INV20 + MAGIC) - MAGIC, k1 = (t1 * INV20 + MAGIC) - MAGIC, k2 = (t2 * INV19 + MAGIC) - MAGIC, k3 = (t3 * INV20 + MAGIC) - MAGIC, k4 = (t4 * INV20 + MAGIC) - MAGIC, k5 = (t5 * INV19 + MAGIC) - MAGIC, k6 = (t6 * INV20 + MAGIC) - MAGIC, k7 = (t7 * INV19 + MAGIC) - MAGIC, k8 = (t8 * INV20 + MAGIC) - MAGIC, k9 = (t9 * INV20 + MAGIC) - MAGIC, k10 = (t10 * INV19 + MAGIC) - MAGIC, k11 = (t11 * INV20 + MAGIC) - MAGIC, k12 = (t12 * INV19 + MAGIC) - MAGIC;
+        t0 += 19 * k12 - k0 * R20; t1 += k0 - k1 * R20; t2 += k1 - k2 * R19; t3 += k2 - k3 * R20; t4 += k3 - k4 * R20; t5 += k4 - k5 * R19; t6 += k5 - k6 * R20; t7 += k6 - k7 * R19; t8 += k7 - k8 * R20; t9 += k8 - k9 * R20; t10 += k9 - k10 * R19; t11 += k10 - k11 * R20; t12 += k11 - k12 * R19;
+        k0 = (t0 * INV20 + MAGIC) - MAGIC, k1 = (t1 * INV20 + MAGIC) - MAGIC, k2 = (t2 * INV19 + MAGIC) - MAGIC, k3 = (t3 * INV20 + MAGIC) - MAGIC, k4 = (t4 * INV20 + MAGIC) - MAGIC, k5 = (t5 * INV19 + MAGIC) - MAGIC, k6 = (t6 * INV20 + MAGIC) - MAGIC, k7 = (t7 * INV19 + MAGIC) - MAGIC, k8 = (t8 * INV20 + MAGIC) - MAGIC, k9 = (t9 * INV20 + MAGIC) - MAGIC, k10 = (t10 * INV19 + MAGIC) - MAGIC, k11 = (t11 * INV20 + MAGIC) - MAGIC, k12 = (t12 * INV19 + MAGIC) - MAGIC;
+        t0 += 19 * k12 - k0 * R20; t1 += k0 - k1 * R20; t2 += k1 - k2 * R19; t3 += k2 - k3 * R20; t4 += k3 - k4 * R20; t5 += k4 - k5 * R19; t6 += k5 - k6 * R20; t7 += k6 - k7 * R19; t8 += k7 - k8 * R20; t9 += k8 - k9 * R20; t10 += k9 - k10 * R19; t11 += k10 - k11 * R20; t12 += k11 - k12 * R19;
+        k0 = (t0 * INV20 + MAGIC) - MAGIC;
+        a0 = t0 - k0 * R20; a1 = t1 + k0; a2 = t2; a3 = t3; a4 = t4; a5 = t5; a6 = t6; a7 = t7; a8 = t8; a9 = t9; a10 = t10; a11 = t11; a12 = t12;
+    }
+    o[0] = a0; o[1] = a1; o[2] = a2; o[3] = a3; o[4] = a4; o[5] = a5; o[6] = a6; o[7] = a7; o[8] = a8; o[9] = a9; o[10] = a10; o[11] = a11; o[12] = a12;
 }
-function fadd(o, a, b) { for (let i = 0; i < 15; i++) o[i] = a[i] + b[i]; }
-function fsub(o, a, b) { for (let i = 0; i < 15; i++) o[i] = a[i] - b[i]; }
-function fcopy(o, a) { for (let i = 0; i < 15; i++) o[i] = a[i]; }
+function fadd(o, a, b) {
+    o[0] = a[0] + b[0]; o[1] = a[1] + b[1]; o[2] = a[2] + b[2]; o[3] = a[3] + b[3]; o[4] = a[4] + b[4]; o[5] = a[5] + b[5]; o[6] = a[6] + b[6]; o[7] = a[7] + b[7]; o[8] = a[8] + b[8]; o[9] = a[9] + b[9]; o[10] = a[10] + b[10]; o[11] = a[11] + b[11]; o[12] = a[12] + b[12];
+}
+function fsub(o, a, b) {
+    o[0] = a[0] - b[0]; o[1] = a[1] - b[1]; o[2] = a[2] - b[2]; o[3] = a[3] - b[3]; o[4] = a[4] - b[4]; o[5] = a[5] - b[5]; o[6] = a[6] - b[6]; o[7] = a[7] - b[7]; o[8] = a[8] - b[8]; o[9] = a[9] - b[9]; o[10] = a[10] - b[10]; o[11] = a[11] - b[11]; o[12] = a[12] - b[12];
+}
+function fcopy(o, a) {
+    o[0] = a[0]; o[1] = a[1]; o[2] = a[2]; o[3] = a[3]; o[4] = a[4]; o[5] = a[5]; o[6] = a[6]; o[7] = a[7]; o[8] = a[8]; o[9] = a[9]; o[10] = a[10]; o[11] = a[11]; o[12] = a[12];
+}
+function fnegate(o) {
+    o[0] = -o[0]; o[1] = -o[1]; o[2] = -o[2]; o[3] = -o[3]; o[4] = -o[4]; o[5] = -o[5]; o[6] = -o[6]; o[7] = -o[7]; o[8] = -o[8]; o[9] = -o[9]; o[10] = -o[10]; o[11] = -o[11]; o[12] = -o[12];
+}
 function fone(o) { o.fill(0); o[0] = 1; }
 
 function funpack(o, bytes, at) {
-    for (let i = 0; i < 15; i++) {
-        const bit = 17 * i, j = at + (bit >> 3);
-        o[i] = ((bytes[j] | (bytes[j + 1] << 8) | (bytes[j + 2] << 16)) >>> (bit & 7)) & 0x1ffff;
-    }
+    o[0] = (bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16)) & 0xfffff;
+    o[1] = ((bytes[at + 2] | (bytes[at + 3] << 8) | (bytes[at + 4] << 16)) >>> 4) & 0xfffff;
+    o[2] = (bytes[at + 5] | (bytes[at + 6] << 8) | (bytes[at + 7] << 16)) & 0x7ffff;
+    o[3] = ((bytes[at + 7] | (bytes[at + 8] << 8) | (bytes[at + 9] << 16)) >>> 3) & 0xfffff;
+    o[4] = ((bytes[at + 9] | (bytes[at + 10] << 8) | (bytes[at + 11] << 16) | (bytes[at + 12] << 24)) >>> 7) & 0xfffff;
+    o[5] = ((bytes[at + 12] | (bytes[at + 13] << 8) | (bytes[at + 14] << 16)) >>> 3) & 0x7ffff;
+    o[6] = ((bytes[at + 14] | (bytes[at + 15] << 8) | (bytes[at + 16] << 16) | (bytes[at + 17] << 24)) >>> 6) & 0xfffff;
+    o[7] = ((bytes[at + 17] | (bytes[at + 18] << 8) | (bytes[at + 19] << 16)) >>> 2) & 0x7ffff;
+    o[8] = ((bytes[at + 19] | (bytes[at + 20] << 8) | (bytes[at + 21] << 16) | (bytes[at + 22] << 24)) >>> 5) & 0xfffff;
+    o[9] = ((bytes[at + 22] | (bytes[at + 23] << 8) | (bytes[at + 24] << 16)) >>> 1) & 0xfffff;
+    o[10] = ((bytes[at + 24] | (bytes[at + 25] << 8) | (bytes[at + 26] << 16)) >>> 5) & 0x7ffff;
+    o[11] = (bytes[at + 27] | (bytes[at + 28] << 8) | (bytes[at + 29] << 16)) & 0xfffff;
+    o[12] = ((bytes[at + 29] | (bytes[at + 30] << 8) | (bytes[at + 31] << 16)) >>> 4) & 0x7ffff;
 }
 const packed = fe();
 /** Write the one canonical encoding: fully carried, and reduced below the prime. */
@@ -293,18 +334,18 @@ function fpack(out, at, a) {
     fcopy(t, a);
     for (let pass = 0; pass < 3; pass++) {
         let c = 0;
-        for (let i = 0; i < 15; i++) { const v = t[i] + c; c = Math.floor(v * INV); t[i] = v - c * RADIX; }
+        for (let i = 0; i < 13; i++) { const v = t[i] + c; c = Math.floor(v * LIMB_INV[i]); t[i] = v - c * LIMB_RADIX[i]; }
         t[0] += 19 * c;
     }
     // Adding 19 overflows 2^255 exactly when the value is at least the prime.
     let c = 19;
-    for (let i = 0; i < 15; i++) c = Math.floor((t[i] + c) * INV);
+    for (let i = 0; i < 13; i++) c = Math.floor((t[i] + c) * LIMB_INV[i]);
     c *= 19;
-    for (let i = 0; i < 15; i++) { const v = t[i] + c; c = Math.floor(v * INV); t[i] = v - c * RADIX; }
+    for (let i = 0; i < 13; i++) { const v = t[i] + c; c = Math.floor(v * LIMB_INV[i]); t[i] = v - c * LIMB_RADIX[i]; }
     let acc = 0, bits = 0;
-    for (let i = 0; i < 15; i++) {
+    for (let i = 0; i < 13; i++) {
         acc += t[i] * (1 << bits);
-        bits += 17;
+        bits += LIMB_WIDTH[i];
         while (bits >= 8) { out[at++] = acc & 255; acc >>>= 8; bits -= 8; }
     }
     out[at] = acc;
@@ -379,7 +420,7 @@ function decompress(x, y, bytes, at) {
         if (!fzero(rW)) return false;
         fmul(x, x, SQRTM1);
     }
-    if (fodd(x) !== bytes[at + 31] >>> 7) for (let i = 0; i < 15; i++) x[i] = -x[i];
+    if (fodd(x) !== bytes[at + 31] >>> 7) fnegate(x);
     return true;
 }
 // Squares and inverses modulo the prime without raising to a power. The pair
@@ -487,24 +528,29 @@ function isSquare(a) {
     const sign = walk(walked, false);
     return sign < 0 ? -1 : 1 - sign;
 }
+/** The inverse the walk left in jD, as field limbs. */
+function walkedInverse(o) {
+    let acc = 0, bits = 0, k = 0;
+    for (let i = 0; i < 10; i++) {
+        acc += jD[i] * (1 << bits);
+        bits += 26;
+        while (k < 13 && bits >= LIMB_WIDTH[k]) {
+            const high = Math.floor(acc * LIMB_INV[k]);
+            bits -= LIMB_WIDTH[k];
+            o[k] = acc - high * LIMB_RADIX[k];
+            acc = high;
+            k++;
+        }
+    }
+    o[0] += 19 * acc;
+}
 /** o = 1 / z for a public z, and zero for zero, as the chain of squarings gives. */
 function finvPublic(o, z) {
     fpack(walked, 0, z);
     let any = 0;
     for (let i = 0; i < 32; i++) any |= walked[i];
     if (any === 0 || walk(walked, true) < 0) { finv(o, z); return; }
-    let acc = 0, bits = 0, k = 0;
-    for (let i = 0; i < 10; i++) {
-        acc += jD[i] * (1 << bits);
-        bits += 26;
-        while (bits >= 17 && k < 15) {
-            const high = Math.floor(acc / RADIX);
-            o[k++] = acc - high * RADIX;
-            acc = high;
-            bits -= 17;
-        }
-    }
-    o[0] += 19 * acc;
+    walkedInverse(o);
 }
 const curveX = fe(), curveY = fe();
 /**
@@ -577,6 +623,30 @@ function pcompress(out, at, p, open) {
     fpack(out, at, cY);
     out[at + 31] ^= fodd(cX) << 7;
 }
+const cMask = fe();
+/**
+ * The encoding of a point that a secret scalar produced. Its z says something
+ * about that scalar, so the walk, whose time depends on what it inverts, is
+ * never given z itself. It is given z times a mask: 255 secret bits that are
+ * as good as random and independent of the scalar. The product is then spread
+ * evenly over the field whatever z is, and its inverse times the mask is the
+ * inverse of z. A product of zero, or a walk that does not finish, takes the
+ * fixed chain of squarings.
+ */
+function pcompressMasked(out, at, p, mask, maskAt) {
+    funpack(cMask, mask, maskAt);
+    fmul(cZ, p.Z, cMask);
+    fpack(walked, 0, cZ);
+    let any = 0;
+    for (let i = 0; i < 32; i++) any |= walked[i];
+    if (any === 0 || walk(walked, true) < 0) finv(cZ, p.Z);
+    else { walkedInverse(cZ); fmul(cZ, cZ, cMask); }
+    fmul(cX, p.X, cZ);
+    fmul(cY, p.Y, cZ);
+    fpack(out, at, cY);
+    out[at + 31] ^= fodd(cX) << 7;
+    walked.fill(0); cMask.fill(0); jD.fill(0); jE.fill(0); jF.fill(0); jG.fill(0);
+}
 
 // Tables of a point's multiples, for the base point and for keys that
 // signatures are checked against. A chain holds S^i * P for consecutive i,
@@ -585,15 +655,15 @@ function pcompress(out, at, p, open) {
 // (y + x, y - x, 2dxy) in 32-bit integers. Every point here is public.
 const mP = point(), mQ = point(), mThree = point(), mFive = point(), mPlus = fe(), mMinus = fe(), mT2d = fe();
 function readChain(p, chain, index) {
-    const at = 60 * index;
-    for (let k = 0; k < 15; k++) { p.X[k] = chain[at + k]; p.Y[k] = chain[at + 15 + k]; p.Z[k] = chain[at + 30 + k]; p.T[k] = chain[at + 45 + k]; }
+    const at = 52 * index;
+    for (let k = 0; k < 13; k++) { p.X[k] = chain[at + k]; p.Y[k] = chain[at + 13 + k]; p.Z[k] = chain[at + 26 + k]; p.T[k] = chain[at + 39 + k]; }
 }
 /** Start a chain of `length` entries at the affine point (x, y). */
 function startChain(x, y, length) {
-    const chain = new Float64Array(60 * length);
-    chain.set(x, 0); chain.set(y, 15); chain[30] = 1;
+    const chain = new Float64Array(52 * length);
+    chain.set(x, 0); chain.set(y, 13); chain[26] = 1;
     fmul(mP.T, x, y);
-    chain.set(mP.T, 45);
+    chain.set(mP.T, 39);
     return chain;
 }
 /** Fill entries from + 1 to `to`: each is the one before it doubled `spacing` times. */
@@ -601,15 +671,14 @@ function extendChain(chain, from, to, spacing) {
     readChain(mP, chain, from);
     for (let i = from + 1; i <= to; i++) {
         for (let k = 0; k < spacing; k++) pdouble(mP, mP, k < spacing - 1);
-        chain.set(mP.X, 60 * i); chain.set(mP.Y, 60 * i + 15); chain.set(mP.Z, 60 * i + 30); chain.set(mP.T, 60 * i + 45);
+        chain.set(mP.X, 52 * i); chain.set(mP.Y, 52 * i + 13); chain.set(mP.Z, 52 * i + 26); chain.set(mP.T, 52 * i + 39);
     }
 }
 /** Write the table rows for the listed chain entries, with one inversion for all of their points. */
 function fillRows(table, chain, rows) {
     const count = 8 * rows.length;
-    const xs = new Float64Array(15 * count), ys = new Float64Array(15 * count), zs = new Float64Array(15 * count);
-    const before = new Float64Array(15 * count);
-    const keep = (index, from) => { xs.set(from.X, 15 * index); ys.set(from.Y, 15 * index); zs.set(from.Z, 15 * index); };
+    const xs = new Float64Array(13 * count), ys = new Float64Array(13 * count), zs = new Float64Array(13 * count);
+    const keep = (index, from) => { xs.set(from.X, 13 * index); ys.set(from.Y, 13 * index); zs.set(from.Z, 13 * index); };
     for (let n = 0; n < rows.length; n++) {
         const at = 8 * n;
         readChain(mP, chain, rows[n]);
@@ -623,21 +692,26 @@ function fillRows(table, chain, rows) {
         padd(mThree, mThree, mPlus, mMinus, mT2d, mP.Z, false); keep(at + 6, mThree);
         pdouble(mQ, mQ, true); keep(at + 7, mQ);
     }
+    settle(table, xs, ys, zs, count, k => (8 * rows[k >> 3] + (k & 7)) * 39);
+}
+/** Write `count` projective points as affine table entries at the places given, with one inversion for all. */
+function settle(table, xs, ys, zs, count, place) {
+    const before = new Float64Array(13 * count);
     const running = fe(), inverse = fe(), x = fe(), y = fe(), z = fe();
     fone(running);
-    for (let k = 0; k < count; k++) { before.set(running, 15 * k); fmul(running, running, zs.subarray(15 * k, 15 * k + 15)); }
+    for (let k = 0; k < count; k++) { before.set(running, 13 * k); fmul(running, running, zs.subarray(13 * k, 13 * k + 13)); }
     finvPublic(running, running);
     for (let k = count - 1; k >= 0; k--) {
-        const from = 15 * k, to = (8 * rows[k >> 3] + (k & 7)) * 45;
-        for (let i = 0; i < 15; i++) { z[i] = zs[from + i]; x[i] = xs[from + i]; y[i] = ys[from + i]; inverse[i] = before[from + i]; }
+        const from = 13 * k, to = place(k);
+        for (let i = 0; i < 13; i++) { z[i] = zs[from + i]; x[i] = xs[from + i]; y[i] = ys[from + i]; inverse[i] = before[from + i]; }
         fmul(inverse, running, inverse);
         fmul(running, running, z);
         fmul(x, x, inverse); fmul(y, y, inverse);
         fmul(mT2d, x, y); fmul(mT2d, mT2d, D2);
-        for (let i = 0; i < 15; i++) {
+        for (let i = 0; i < 13; i++) {
             table[to + i] = y[i] + x[i];
-            table[to + 15 + i] = y[i] - x[i];
-            table[to + 30 + i] = mT2d[i];
+            table[to + 13 + i] = y[i] - x[i];
+            table[to + 26 + i] = mT2d[i];
         }
     }
 }
@@ -645,13 +719,13 @@ function fillRows(table, chain, rows) {
 let baseTable = null;
 function baseMultiples() {
     if (baseTable !== null) return baseTable;
-    const chain = startChain(BX, BY, 32), table = new Int32Array(45 * 256);
+    const chain = startChain(BX, BY, 32), table = new Int32Array(39 * 256);
     extendChain(chain, 0, 31, 8);
     fillRows(table, chain, Array.from({ length: 32 }, (_, i) => i));
     return baseTable = table;
 }
 
-const digits = new Int8Array(64), chosen = new Int32Array(45);
+const digits = new Int8Array(64), chosen = new Int32Array(39);
 const sPlus = fe(), sMinus = fe(), sT2d = fe();
 /**
  * Read digit * 256^row * B without indexing by the digit: every candidate is
@@ -663,18 +737,18 @@ function selectBase(table, row, digit) {
     const m1 = -(((magnitude ^ 1) - 1) >>> 31), m2 = -(((magnitude ^ 2) - 1) >>> 31), m3 = -(((magnitude ^ 3) - 1) >>> 31),
         m4 = -(((magnitude ^ 4) - 1) >>> 31), m5 = -(((magnitude ^ 5) - 1) >>> 31), m6 = -(((magnitude ^ 6) - 1) >>> 31),
         m7 = -(((magnitude ^ 7) - 1) >>> 31), m8 = -(((magnitude ^ 8) - 1) >>> 31);
-    for (let k = 0, at = row * 360; k < 45; k++, at++) {
-        chosen[k] = (table[at] & m1) | (table[at + 45] & m2) | (table[at + 90] & m3) | (table[at + 135] & m4) |
-            (table[at + 180] & m5) | (table[at + 225] & m6) | (table[at + 270] & m7) | (table[at + 315] & m8);
+    for (let k = 0, at = row * 312; k < 39; k++, at++) {
+        chosen[k] = (table[at] & m1) | (table[at + 39] & m2) | (table[at + 78] & m3) | (table[at + 117] & m4) |
+            (table[at + 156] & m5) | (table[at + 195] & m6) | (table[at + 234] & m7) | (table[at + 273] & m8);
     }
     const zero = -((magnitude - 1) >>> 31);
     chosen[0] |= 1 & zero;
-    chosen[15] |= 1 & zero;
-    for (let k = 0; k < 15; k++) {
-        const swap = (chosen[k] ^ chosen[15 + k]) & negative;
+    chosen[13] |= 1 & zero;
+    for (let k = 0; k < 13; k++) {
+        const swap = (chosen[k] ^ chosen[13 + k]) & negative;
         sPlus[k] = chosen[k] ^ swap;
-        sMinus[k] = chosen[15 + k] ^ swap;
-        sT2d[k] = (chosen[30 + k] ^ negative) - negative;
+        sMinus[k] = chosen[13 + k] ^ swap;
+        sT2d[k] = (chosen[26 + k] ^ negative) - negative;
     }
 }
 /** The 64 base-16 digits of a canonical scalar, each from -8 to 8, lowest first. */
@@ -703,56 +777,75 @@ function scalarBase(r, scalar) {
 /** r = r + digit * 256^row * P, or minus that, read straight from P's table: for public digits only. */
 function addPublic(r, table, row, digit, negate) {
     if (digit === 0) return;
-    const at = (8 * row + (digit < 0 ? -digit : digit) - 1) * 45;
-    for (let k = 0; k < 15; k++) {
+    const at = (8 * row + (digit < 0 ? -digit : digit) - 1) * 39;
+    for (let k = 0; k < 13; k++) {
         sPlus[k] = table[at + k];
-        sMinus[k] = table[at + 15 + k];
-        sT2d[k] = table[at + 30 + k];
+        sMinus[k] = table[at + 13 + k];
+        sT2d[k] = table[at + 26 + k];
     }
     padd(r, r, sPlus, sMinus, sT2d, undefined, (digit < 0) !== negate);
 }
 
-const naf = new Int8Array(256);
-const oddMultiples = Array.from({ length: 8 }, () => ({ plus: fe(), minus: fe(), z: fe(), t2d: fe() }));
+const oddMultiples = () => Array.from({ length: 8 }, () => ({ plus: fe(), minus: fe(), z: fe(), t2d: fe() }));
 const twice = point(), walker = point(), twicePlus = fe(), twiceMinus = fe(), twiceT2d = fe();
 function cache(entry, p) {
     fadd(entry.plus, p.Y, p.X); fsub(entry.minus, p.Y, p.X); fcopy(entry.z, p.Z); fmul(entry.t2d, p.T, D2);
 }
-/** r = scalar * p for public inputs only: the steps taken depend on the scalar. */
-function scalarPublic(r, scalar, p) {
-    for (let i = 0; i < 256; i++) naf[i] = 1 & (scalar[i >> 3] >> (i & 7));
-    for (let i = 0; i < 256; i++) {
-        if (naf[i] === 0) continue;
-        for (let b = 1; b <= 6 && i + b < 256; b++) {
-            if (naf[i + b] === 0) continue;
-            const shifted = naf[i + b] << b;
-            if (naf[i] + shifted <= 15) { naf[i] += shifted; naf[i + b] = 0; }
-            else if (naf[i] - shifted >= -15) {
-                naf[i] -= shifted;
-                for (let k = i + b; k < 256; k++) {
-                    if (naf[k] === 0) { naf[k] = 1; break; }
-                    naf[k] = 0;
-                }
-            } else break;
-        }
-    }
+/** p, 3p, 5p and so on to 15p, each ready to be added. */
+function oddOf(entries, p) {
     pdouble(twice, p);
     fadd(twicePlus, twice.Y, twice.X); fsub(twiceMinus, twice.Y, twice.X); fmul(twiceT2d, twice.T, D2);
     fcopy(walker.X, p.X); fcopy(walker.Y, p.Y); fcopy(walker.Z, p.Z); fcopy(walker.T, p.T);
-    cache(oddMultiples[0], walker);
+    cache(entries[0], walker);
     for (let i = 1; i < 8; i++) {
         padd(walker, walker, twicePlus, twiceMinus, twiceT2d, twice.Z, false);
-        cache(oddMultiples[i], walker);
+        cache(entries[i], walker);
     }
-    pidentity(r);
-    let i = 255;
-    while (i >= 0 && naf[i] === 0) i--;
-    for (; i >= 0; i--) {
-        const digit = naf[i];
-        pdouble(r, r, digit === 0 && i > 0);
-        if (digit === 0) continue;
-        const entry = oddMultiples[(digit > 0 ? digit : -digit) >> 1];
-        padd(r, r, entry.plus, entry.minus, entry.t2d, entry.z, digit < 0);
+}
+
+// The odd multiples of the base point to 127 times, and of 2^128 times the
+// base point, as affine table entries. Built on first use.
+let oddBase = null;
+function oddBaseMultiples() {
+    if (oddBase !== null) return oddBase;
+    const table = new Int32Array(128 * 39);
+    const xs = new Float64Array(13 * 128), ys = new Float64Array(13 * 128), zs = new Float64Array(13 * 128);
+    fcopy(mP.X, BX); fcopy(mP.Y, BY); fone(mP.Z); fmul(mP.T, BX, BY);
+    for (let half = 0; half < 2; half++) {
+        if (half === 1) for (let k = 0; k < 128; k++) pdouble(mP, mP, k < 127);
+        pdouble(mQ, mP);
+        fadd(mPlus, mQ.Y, mQ.X); fsub(mMinus, mQ.Y, mQ.X); fmul(mT2d, mQ.T, D2);
+        fcopy(mThree.X, mP.X); fcopy(mThree.Y, mP.Y); fcopy(mThree.Z, mP.Z); fcopy(mThree.T, mP.T);
+        for (let j = 0; j < 64; j++) {
+            if (j > 0) padd(mThree, mThree, mPlus, mMinus, mT2d, mQ.Z, false);
+            const at = 13 * (64 * half + j);
+            xs.set(mThree.X, at); ys.set(mThree.Y, at); zs.set(mThree.Z, at);
+        }
+    }
+    settle(table, xs, ys, zs, 128, k => 39 * k);
+    return oddBase = table;
+}
+
+/** Signed odd digits of at most `most` for the `length` bytes at `at`, lowest first, with zeros between them. */
+const SLID = 257;
+function slide(out, bytes, at, length, most) {
+    const bits = 8 * length, end = bits + 1;
+    for (let i = 0; i < bits; i++) out[i] = 1 & (bytes[at + (i >> 3)] >> (i & 7));
+    for (let i = bits; i < SLID; i++) out[i] = 0;
+    for (let i = 0; i < end; i++) {
+        if (out[i] === 0) continue;
+        for (let b = 1; b <= 7 && i + b < end; b++) {
+            if (out[i + b] === 0) continue;
+            const shifted = out[i + b] << b;
+            if (out[i] + shifted <= most) { out[i] += shifted; out[i + b] = 0; }
+            else if (out[i] - shifted >= -most) {
+                out[i] -= shifted;
+                for (let k = i + b; k < end; k++) {
+                    if (out[k] === 0) { out[k] = 1; break; }
+                    out[k] = 0;
+                }
+            } else break;
+        }
     }
 }
 
@@ -835,7 +928,7 @@ function scalarBelowOrder(bytes, at) {
 
 const hash = new Uint8Array(64), nonce = new Uint8Array(32), challenge = new Uint8Array(32), encoded = new Uint8Array(32);
 const nonceLimbs = new Float64Array(13), challengeLimbs = new Float64Array(13);
-const work = point(), other = point(), keyPoint = point();
+const work = point(), keyPoint = point(), noncePoint = point();
 
 /** Expand a seed into the secret scalar, the nonce prefix and the public key. */
 function expand(seed, scalar, prefix, publicKey) {
@@ -848,7 +941,7 @@ function expand(seed, scalar, prefix, publicKey) {
     for (let i = 0; i < 13; i++) scalar[i] = wide[i];
     sstore(nonce, 0, wide);
     scalarBase(work, nonce);
-    pcompress(publicKey, 0, work);
+    pcompressMasked(publicKey, 0, work, hash, 32);
     scrub();
 }
 /** Clear everything a signature or key expansion leaves in shared scratch. */
@@ -864,7 +957,7 @@ function signInto(out, scalar, prefix, publicKey, message) {
     for (let i = 0; i < 13; i++) nonceLimbs[i] = wide[i];
     sstore(nonce, 0, wide);
     scalarBase(work, nonce);
-    pcompress(encoded, 0, work);
+    pcompressMasked(encoded, 0, work, hash, 0);
     digest512(hash, encoded, publicKey, message);
     sload(hash, 0, 64, 25);
     sreduce(25);
@@ -880,32 +973,150 @@ function signInto(out, scalar, prefix, publicKey, message) {
     sstore(out, 32, wide);
     scrub();
 }
+// ---- Two short scalars in place of the challenge ---------------------------
+
+// A check asks whether S*B - k*A - R is the neutral point, and the cost of
+// asking is the 253 doublings that carry k. For an odd u, that point is
+// neutral exactly when u times it is: u is prime to the order of every point
+// on the curve, which divides eight times the group order. And when v is
+// u*k modulo eight times the group order, u times the point is
+// (u*S)*B - v*A - u*R with nothing left over, whatever part of small order
+// the key has. Euclid's algorithm on eight times the group order and k passes
+// through pairs (u, v) of about 128 bits each, and of two neighbouring pairs
+// at least one has an odd u. With u*S cut in two at bit 128 and the base
+// point's multiples from there in a table, four scalars of half the length
+// share 128 doublings.
+const EIGHT_ORDERS = new Float64Array(13);
+for (let i = 0; i < 6; i++) EIGHT_ORDERS[i] = 8 * DELTA[i];
+EIGHT_ORDERS[12] = 8;
+scarry(EIGHT_ORDERS, 13);
+const eA = new Float64Array(13), eB = new Float64Array(13), eC = new Float64Array(13), eD = new Float64Array(13);
+const shortU = new Float64Array(13), shortV = new Float64Array(13);
+/**
+ * Leave |u| in shortU and v in shortV for the challenge k, thirteen canonical
+ * limbs, and return whether u is negative. Remainders are r and the numbers
+ * that multiply k to give them are t, whose signs alternate. A quotient is
+ * guessed from the leading limbs, never above the true one, and the division
+ * step repeats until the remainder is below the divisor.
+ */
+function shorten(k) {
+    let r0 = eA, r1 = eB, t0 = eC, t1 = eD, negative = false, n = 12;
+    for (let i = 0; i < 13; i++) { r0[i] = EIGHT_ORDERS[i]; r1[i] = k[i]; t0[i] = 0; t1[i] = 0; }
+    t1[0] = 1;
+    for (;;) {
+        let m = 12;
+        while (m > 6 && r1[m] === 0) m--;
+        if (m === 6 && r1[6] < 4) break;
+        for (;;) {
+            while (n > 0 && r0[n] === 0) n--;
+            if (n < m) break;
+            let q, shift = 0;
+            if (n === m) {
+                let i = n;
+                while (i > 0 && r0[i] === r1[i]) i--;
+                if (r0[i] < r1[i]) break;
+                q = Math.floor((r0[n] * SR + r0[n - 1]) / (r1[n] * SR + r1[n - 1] + 1));
+                if (q === 0) q = 1;
+            } else {
+                q = Math.floor((r0[n] * SR + r0[n - 1]) / (r1[m] + 1));
+                if (q >= SR) q = SR - 1;
+                shift = n - m - 1;
+            }
+            let c = 0;
+            for (let i = 0; i <= m; i++) { const v = r0[i + shift] - q * r1[i] + c; c = Math.floor(v * SINV); r0[i + shift] = v - c * SR; }
+            for (let i = m + shift + 1; c !== 0; i++) { const v = r0[i] + c; c = Math.floor(v * SINV); r0[i] = v - c * SR; }
+            for (let i = 0; i + shift < 13; i++) { const v = t0[i + shift] + q * t1[i] + c; c = Math.floor(v * SINV); t0[i + shift] = v - c * SR; }
+        }
+        let t = r0; r0 = r1; r1 = t;
+        t = t0; t0 = t1; t1 = t;
+        negative = !negative;
+        n = m;
+    }
+    if ((t1[0] & 1) === 0) { t1 = t0; r1 = r0; negative = !negative; }
+    for (let i = 0; i < 13; i++) { shortU[i] = t1[i]; shortV[i] = r1[i]; }
+    return negative;
+}
+
+const slidKey = new Int8Array(SLID), slidNonce = new Int8Array(SLID), slidLow = new Int8Array(SLID), slidHigh = new Int8Array(SLID);
+const keyMultiples = oddMultiples(), nonceMultiples = oddMultiples();
+const signatureLimbs = new Float64Array(13), scalarBytes = new Uint8Array(32);
+function bytesUsed(bytes) {
+    let length = 32;
+    while (length > 1 && bytes[length - 1] === 0) length--;
+    return length;
+}
+/** r = r + digit * P for an odd digit, from P's table of odd multiples at `at`. */
+function addOdd(r, table, at, digit) {
+    at += 39 * ((digit < 0 ? -digit : digit) >> 1);
+    for (let k = 0; k < 13; k++) {
+        sPlus[k] = table[at + k];
+        sMinus[k] = table[at + 13 + k];
+        sT2d[k] = table[at + 26 + k];
+    }
+    padd(r, r, sPlus, sMinus, sT2d, undefined, digit < 0);
+}
+/** Whether 32 bytes hold a y coordinate below the prime, the sign bit aside. */
+function belowPrime(bytes, at) {
+    if ((bytes[at + 31] & 127) !== 127) return true;
+    for (let i = 1; i < 31; i++) if (bytes[at + i] !== 255) return true;
+    return bytes[at] < 237;
+}
 /**
  * The validator's rule: S below the group order, neither the key nor R of
- * small order, and R equal byte for byte to the encoding of S*B - k*A.
+ * small order, and R equal byte for byte to the encoding of S*B - k*A. R's
+ * bytes are that encoding exactly when they are the one encoding of a point
+ * and the point is S*B - k*A, which is what is checked here.
  */
 function verifyBytes(publicKey, signature, message) {
     if (!scalarBelowOrder(signature, 32)) return false;
     if (smallOrder(publicKey, 0) || smallOrder(signature, 0)) return false;
+    if (!belowPrime(signature, 0)) return false;
     if (!decompress(keyPoint.X, keyPoint.Y, publicKey, 0)) return false;
+    if (!decompress(noncePoint.X, noncePoint.Y, signature, 0)) return false;
     encoded.set(signature.subarray(0, 32));
     digest512(hash, encoded, publicKey, message);
     sload(hash, 0, 64, 25);
     sreduce(25);
-    sstore(challenge, 0, wide);
-    for (let i = 0; i < 15; i++) keyPoint.X[i] = -keyPoint.X[i];
-    fone(keyPoint.Z);
-    fmul(keyPoint.T, keyPoint.X, keyPoint.Y);
-    scalarPublic(other, challenge, keyPoint);
-    const base = baseMultiples();
-    recode(digits, signature, 32);
+    const negative = shorten(wide);
+    sload(signature, 32, 32, 13);
+    for (let i = 0; i < 13; i++) signatureLimbs[i] = wide[i];
+    wide.fill(0);
+    for (let i = 0; i < 13; i++) {
+        const u = shortU[i];
+        if (u !== 0) for (let j = 0; j < 13; j++) wide[i + j] += u * signatureLimbs[j];
+    }
+    sreduce(26);
+    sstore(scalarBytes, 0, wide);
+    slide(slidLow, scalarBytes, 0, 16, 127);
+    slide(slidHigh, scalarBytes, 16, 16, 127);
+    sstore(scalarBytes, 0, shortU);
+    slide(slidNonce, scalarBytes, 0, bytesUsed(scalarBytes), 15);
+    sstore(scalarBytes, 0, shortV);
+    slide(slidKey, scalarBytes, 0, bytesUsed(scalarBytes), 15);
+    fone(keyPoint.Z); fmul(keyPoint.T, keyPoint.X, keyPoint.Y);
+    fone(noncePoint.Z); fmul(noncePoint.T, noncePoint.X, noncePoint.Y);
+    oddOf(keyMultiples, keyPoint);
+    oddOf(nonceMultiples, noncePoint);
+    const base = oddBaseMultiples();
+    let i = SLID - 1;
+    while (i > 0 && (slidKey[i] | slidNonce[i] | slidLow[i] | slidHigh[i]) === 0) i--;
     pidentity(work);
-    for (let i = 1; i < 64; i += 2) addPublic(work, base, i >> 1, digits[i], false);
-    for (let i = 0; i < 4; i++) pdouble(work, work, i < 3);
-    for (let i = 0; i < 64; i += 2) addPublic(work, base, i >> 1, digits[i], false);
-    fadd(sPlus, other.Y, other.X); fsub(sMinus, other.Y, other.X); fmul(sT2d, other.T, D2);
-    padd(work, work, sPlus, sMinus, sT2d, other.Z, false);
-    return encodesTo(work, signature);
+    for (; i >= 0; i--) {
+        const key = slidKey[i], nonce = slidNonce[i], low = slidLow[i], high = slidHigh[i];
+        pdouble(work, work, (key | nonce | low | high) === 0);
+        if (key !== 0) {
+            const entry = keyMultiples[(key < 0 ? -key : key) >> 1];
+            padd(work, work, entry.plus, entry.minus, entry.t2d, entry.z, (key > 0) !== negative);
+        }
+        if (nonce !== 0) {
+            const entry = nonceMultiples[(nonce < 0 ? -nonce : nonce) >> 1];
+            padd(work, work, entry.plus, entry.minus, entry.t2d, entry.z, nonce > 0);
+        }
+        if (low !== 0) addOdd(work, base, 0, low);
+        if (high !== 0) addOdd(work, base, 64 * 39, high);
+    }
+    fsub(tA, work.Y, work.Z);
+    return fzero(work.X) && fzero(tA);
 }
 /** Whether the point's encoding is the first 32 bytes of the signature. */
 function encodesTo(p, signature) {
@@ -922,7 +1133,7 @@ const FIRST_ROWS = [0, 4, 8, 12], LATER_ROWS = [1, 2, 3, 5, 6, 7, 9, 10, 11, 13,
 /** The first rows for a key, or null for a key no signature verifies under: small order, or off the curve. */
 function prepareKey(key) {
     if (smallOrder(key, 0) || !decompress(keyPoint.X, keyPoint.Y, key, 0)) return null;
-    const chain = startChain(keyPoint.X, keyPoint.Y, 16), table = new Int32Array(45 * 128);
+    const chain = startChain(keyPoint.X, keyPoint.Y, 16), table = new Int32Array(39 * 128);
     extendChain(chain, 0, 12, 16);
     fillRows(table, chain, FIRST_ROWS);
     return { table, chain, rows: 4 };
@@ -981,7 +1192,7 @@ const WIDEN_AFTER = 5;
  * A public key made ready to check many signatures. The first check builds a
  * table of the key's multiples, and from then on a check is a sum of table
  * entries with a few doublings in place of the whole chain. The table starts
- * small and is completed after five checks, to 23 KB. Results are those of
+ * small and is completed after five checks, to 20 KB. Results are those of
  * verifyArtemisSignature, signature for signature.
  */
 function createArtemisVerifier(publicKey) {
@@ -1185,7 +1396,7 @@ function walkWindow(out, x, y, m, from, count) {
         fadd(row.xp, wC, wE); fsub(row.xm, wC, wE);
         fadd(row.yp, wB, wA); fsub(row.ym, wB, wA);
         fcopy(row.u, wT); row.u[0] += 1;
-        for (let i = 0; i < 15; i++) row.v[i] = -wT[i];
+        for (let i = 0; i < 13; i++) row.v[i] = -wT[i];
         row.v[0] += 1;
         fmul(row.w, row.u, row.v);
         fcopy(row.before, wRun);

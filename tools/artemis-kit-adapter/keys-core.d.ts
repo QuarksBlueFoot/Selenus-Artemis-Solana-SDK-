@@ -53,7 +53,7 @@ export interface ArtemisVerifier {
  * Prepare a public key for repeated checks. The first check builds a table of
  * the key's multiples, at about a third more than one plain check; each one
  * after it is a sum of table entries, at roughly half the cost of a plain
- * check, and the table is completed after five checks, to 23 KB. A key that
+ * check, and the table is completed after five checks, to 20 KB. A key that
  * is not a point, or is of small order, makes a verifier that answers false.
  */
 export function createArtemisVerifier(publicKey: string | Uint8Array): ArtemisVerifier;

@@ -20,6 +20,10 @@ function power(base, exponent, m = P) {
     for (base = mod(base, m); exponent > 0n; exponent >>= 1n, base = base * base % m) if (exponent & 1n) result = result * base % m;
     return result;
 }
+// The field's limbs: limb i starts at bit ceil(255 * i / 13).
+const LIMB_START = Array.from({ length: 14 }, (_, i) => Math.ceil(255 * i / 13));
+const LIMB_WIDTH = Array.from({ length: 13 }, (_, i) => LIMB_START[i + 1] - LIMB_START[i]);
+const limbValue = limbs => { let v = 0n; for (let i = 0; i < 13; i++) v += BigInt(limbs[i]) << BigInt(LIMB_START[i]); return mod(v); };
 const little = bytes => { let v = 0n; for (let i = bytes.length - 1; i >= 0; i--) v = v << 8n | BigInt(bytes[i]); return v; };
 function random(seed) {
     let state = seed >>> 0;
@@ -306,8 +310,18 @@ test("a table is built once, with four rows at the first check and the other twe
     const pair = core.createArtemisKeyPair(source.bytes(32)), message = source.bytes(50), signature = pair.sign(message);
     // Signing built the base point's table, all 32 rows at once, and never builds it again.
     assert.deepEqual(core.filled, [32]);
+    assert.deepEqual(core.settled, [256]);
+    // The key and the signature were each encoded through one masked walk, and a second signature takes one more.
+    assert.equal(core.walks[0], 3, "one walk for the table, one for the key, one for the signature");
     pair.sign(source.bytes(10));
+    assert.equal(core.walks[0], 4);
+    // A plain check builds the base point's odd multiples, 128 of them, at the first check only, and inverts nothing after that.
     assert.equal(core.verifyArtemisSignature(pair.address, signature, message), true);
+    assert.deepEqual(core.settled, [256, 128]);
+    assert.equal(core.walks[0], 5);
+    for (let again = 0; again < 3; again++) assert.equal(core.verifyArtemisSignature(pair.address, signature, message), true);
+    assert.deepEqual(core.settled, [256, 128]);
+    assert.equal(core.walks[0], 5);
     assert.deepEqual(core.filled, [32]);
     const verifier = core.createArtemisVerifier(pair.address);
     assert.deepEqual(core.filled, [32], "nothing is built before the first check");
@@ -323,8 +337,8 @@ test("a table is built once, with four rows at the first check and the other twe
     const key = decodeArtemisAddress(pair.address);
     const prepared = core.prepareKey(key);
     assert.equal(prepared.rows, 4);
-    assert.equal(prepared.chain.length, 16 * 60);
-    assert.equal(prepared.table.length, 16 * 8 * 45);
+    assert.equal(prepared.chain.length, 16 * 52);
+    assert.equal(prepared.table.length, 16 * 8 * 39);
     const small = prepared.table.slice();
     const changed = signature.slice();
     changed[40] ^= 1;
@@ -335,7 +349,7 @@ test("a table is built once, with four rows at the first check and the other twe
     assert.equal(prepared.chain, null);
     // The first rows are where they were, and every other row is now filled.
     for (let row = 0; row < 16; row++) {
-        const before = small.subarray(row * 360, row * 360 + 360), now = prepared.table.subarray(row * 360, row * 360 + 360);
+        const before = small.subarray(row * 312, row * 312 + 312), now = prepared.table.subarray(row * 312, row * 312 + 312);
         if (row % 4 === 0) assert.deepEqual(now, before, "row " + row);
         else {
             assert.ok(before.every(value => value === 0), "row " + row + " was empty");
@@ -521,9 +535,12 @@ function internals(turns) {
         source = shortened;
     }
     // Table building is counted, so a test can see when a table is built and when it is completed.
-    const counted = source.replace("function fillRows(table, chain, rows) {", "const filled = [];\nfunction fillRows(table, chain, rows) {\n    filled.push(rows.length);");
-    assert.notEqual(counted, source);
-    const exposed = counted.replace("module.exports = {", "module.exports = { fmul, fsq, fpack, funpack, finv, finvPublic, isSquare, fe, wide, sreduce, sstore, scalarBelowOrder, hash, nonce, nonceLimbs, digits, chosen, W512, block512, state512, folded, filled, prepareKey, widenKey, verifyPrepared,");
+    // So are the tables that are settled with one inversion, and the inverses read from a walk.
+    const counted = source.replace("function fillRows(table, chain, rows) {", "const filled = [];\nfunction fillRows(table, chain, rows) {\n    filled.push(rows.length);")
+        .replace("function settle(table, xs, ys, zs, count, place) {", "const settled = [];\nfunction settle(table, xs, ys, zs, count, place) {\n    settled.push(count);")
+        .replace("function walkedInverse(o) {", "const walks = [0];\nfunction walkedInverse(o) {\n    walks[0]++;");
+    for (const name of ["filled", "settled", "walks"]) assert.ok(counted.includes("const " + name + " = "), name);
+    const exposed = counted.replace("module.exports = {", "module.exports = { fmul, fsq, fsqn, fpack, funpack, finv, finvPublic, isSquare, fe, shorten, shortU, shortV, slide, SLID, scalarBase, point, pcompress, pcompressMasked, walked, cMask, jD, jE, jF, jG, wide, sreduce, sstore, scalarBelowOrder, hash, nonce, nonceLimbs, digits, chosen, W512, block512, state512, folded, filled, settled, walks, prepareKey, widenKey, verifyPrepared,");
     assert.notEqual(exposed, source);
     const module = { exports: {} };
     new Function("module", "require", exposed)(module, name => { assert.equal(name, "./address-core.js"); return require(name); });
@@ -532,16 +549,21 @@ function internals(turns) {
 
 test("field products are exact for limbs at the stated bound", () => {
     const core = internals(), source = random(71);
-    const value = limbs => { let v = 0n; for (let i = 14; i >= 0; i--) v = (v << 17n) + BigInt(limbs[i]); return mod(v); };
+    const value = limbValue;
     const packedValue = limbs => { const out = new Uint8Array(32); core.fpack(out, 0, limbs); return little(out); };
-    const bound = 1 << 20;
+    // The stated bound: every limb within eight times half its width.
     const element = kind => {
         const limbs = core.fe();
-        for (let i = 0; i < 15; i++) {
+        for (let i = 0; i < 13; i++) {
+            const bound = 4 * 2 ** LIMB_WIDTH[i];
             limbs[i] = kind === 0 ? bound : kind === 1 ? -bound : kind === 2 ? (i % 2 ? bound : -bound) : source.int(2 * bound + 1) - bound;
         }
         return limbs;
     };
+    const carried = (limbs, what) => {
+        for (let k = 0; k < 13; k++) assert.ok(Number.isInteger(limbs[k]) && Math.abs(limbs[k]) <= 0.8 * 2 ** LIMB_WIDTH[k], what + " limb " + k + ": " + limbs[k]);
+    };
+    assert.equal(LIMB_WIDTH.join(), "20,20,19,20,20,19,20,19,20,20,19,20,19");
     const out = core.fe();
     for (let i = 0; i < 3000; i++) {
         const a = element(i < 9 ? i % 3 : 3), b = element(i < 9 ? (i / 3 | 0) : 3);
@@ -549,10 +571,20 @@ test("field products are exact for limbs at the stated bound", () => {
         assert.equal(packedValue(a), va);
         core.fmul(out, a, b);
         assert.equal(packedValue(out), va * vb % P);
-        for (let k = 0; k < 15; k++) assert.ok(Number.isInteger(out[k]) && Math.abs(out[k]) <= 1 << 17, "product limb " + out[k]);
+        carried(out, "product");
         core.fsq(out, a);
         assert.equal(packedValue(out), va * va % P);
-        for (let k = 0; k < 15; k++) assert.ok(Number.isInteger(out[k]) && Math.abs(out[k]) <= 1 << 17, "square limb " + out[k]);
+        carried(out, "square");
+        // Squaring again and again in one call gives the limbs that separate squarings give.
+        const count = 1 + i % 7, again = core.fe(), apart = core.fe();
+        core.fsqn(again, a, count);
+        core.fsq(apart, a);
+        for (let k = 1; k < count; k++) core.fsq(apart, apart);
+        assert.deepEqual(again, apart);
+        assert.equal(packedValue(again), power(va, 1n << BigInt(count)));
+        const self = a.slice();
+        core.fsqn(self, self, count);
+        assert.deepEqual(self, apart);
         // Outputs may alias inputs.
         const alias = a.slice();
         core.fmul(alias, alias, b);
@@ -568,14 +600,14 @@ test("field products are exact for limbs at the stated bound", () => {
         for (let i = 0, rest = v; i < 32; i++, rest >>= 8n) bytes[i] = Number(rest & 255n);
         core.funpack(limbs, bytes, 0);
         assert.equal(packedValue(limbs), v % P);
-        for (let k = 0; k < 15; k++) limbs[k] = -limbs[k];
+        for (let k = 0; k < 13; k++) limbs[k] = -limbs[k];
         assert.equal(packedValue(limbs), mod(-v));
     }
 });
 
 test("squares and inverses from the walk equal the power forms", () => {
     const core = internals(), source = random(73);
-    const value = limbs => { let v = 0n; for (let i = 14; i >= 0; i--) v = (v << 17n) + BigInt(limbs[i]); return mod(v); };
+    const value = limbValue;
     const packedValue = limbs => { const out = new Uint8Array(32); core.fpack(out, 0, limbs); return little(out); };
     const fromValue = v => {
         const bytes = new Uint8Array(32), limbs = core.fe();
@@ -589,8 +621,8 @@ test("squares and inverses from the walk equal the power forms", () => {
     for (let k = 1n; k < 300n; k++) elements.push(fromValue(k), fromValue(P - k), fromValue((P - 1n) / 2n + k - 150n), fromValue(P / (2n * k + 1n)));
     for (let e = 1n; e < 255n; e++) for (const k of [-1n, 0n, 1n]) elements.push(fromValue((1n << e) + k), fromValue(P - (1n << e) + k));
     for (let i = 0; i < 2500; i++) {
-        const limbs = core.fe(), bound = i % 2 ? 1 << 20 : 1 << 17;
-        for (let k = 0; k < 15; k++) limbs[k] = source.int(2 * bound + 1) - bound;
+        const limbs = core.fe();
+        for (let k = 0; k < 13; k++) { const bound = (i % 2 ? 4 : 0.5) * 2 ** LIMB_WIDTH[k]; limbs[k] = source.int(2 * bound + 1) - bound; }
         elements.push(limbs);
     }
     const out = core.fe();
@@ -603,7 +635,7 @@ test("squares and inverses from the walk equal the power forms", () => {
         assert.equal(core.isSquare(limbs), square ? 1 : 0, String(v));
         core.finvPublic(out, limbs);
         assert.equal(packedValue(out) * v % P, 1n, String(v));
-        for (let k = 0; k < 15; k++) assert.ok(Number.isInteger(out[k]) && out[k] >= 0 && out[k] < (1 << 17) + 19 * 64, "inverse limb " + out[k]);
+        for (let k = 0; k < 13; k++) assert.ok(Number.isInteger(out[k]) && out[k] >= 0 && out[k] < 2 ** LIMB_WIDTH[k] + 19 * 64, "inverse limb " + out[k]);
         // The output may be the input.
         const alias = limbs.slice();
         core.finvPublic(alias, alias);
@@ -622,7 +654,7 @@ test("squares and inverses from the walk equal the power forms", () => {
     let unfinished = 0;
     for (let i = 0; i < 300; i++) {
         const limbs = short.fe(), bytes = source.bytes(32);
-        for (let k = 0; k < 15; k++) limbs[k] = source.int((1 << 18) + 1) - (1 << 17);
+        for (let k = 0; k < 13; k++) limbs[k] = source.int(2 ** LIMB_WIDTH[k] + 1) - 2 ** (LIMB_WIDTH[k] - 1);
         const v = value(limbs);
         if (short.isSquare(limbs) === -1) unfinished++;
         short.finvPublic(out, limbs);
@@ -698,7 +730,8 @@ test("scalar reduction is canonical at every boundary of the group order", () =>
 test("signing leaves no secret in shared scratch", () => {
     const core = internals();
     const pair = core.createArtemisKeyPair(new Uint8Array(32).fill(3));
-    const clean = () => [core.hash, core.nonce, core.nonceLimbs, core.digits, core.chosen, core.W512, core.block512, core.state512, core.wide, core.folded]
+    const clean = () => [core.hash, core.nonce, core.nonceLimbs, core.digits, core.chosen, core.W512, core.block512, core.state512, core.wide, core.folded,
+        core.walked, core.cMask, core.jD, core.jE, core.jF, core.jG]
         .every(buffer => buffer.every(value => value === 0));
     assert.equal(clean(), true);
     const signature = pair.sign(Uint8Array.of(1, 2, 3));
@@ -820,7 +853,7 @@ test("a search for a key that stays inside steps from one seed along the curve",
 test("every kind of walked candidate becomes a key that signs for its address", async () => {
     const message = Uint8Array.of(9, 8, 7);
     const core = internals();
-    const clean = () => [core.hash, core.nonce, core.nonceLimbs, core.digits, core.chosen, core.W512, core.block512, core.state512, core.wide, core.folded]
+    const clean = () => [core.hash, core.nonce, core.nonceLimbs, core.digits, core.chosen, core.W512, core.block512, core.state512, core.wide, core.folded, core.cMask]
         .every(buffer => buffer.every(value => value === 0));
     // A search that finds nothing leaves no trace either, in shared scratch or in the array the source filled.
     const held = [];
@@ -887,4 +920,178 @@ test("each walked key comes from a seed of its own", async () => {
     const repeat = await keys.grindArtemisKeyPairs({ amount: 2, matches: /./, maxAttempts: 4, random: bytes => bytes.fill(7) });
     assert.notEqual(repeat[0].address, repeat[1].address);
     for (const pair of repeat) pair.destroy();
+});
+
+// The curve again, without a division for every addition: (X, Y, Z, T) in bigint.
+const EIGHT_ORDERS = 8n * L;
+const lift = ([x, y]) => [x, y, 1n, mod(x * y)];
+function wideAdd(p, q) {
+    const a = mod((p[1] - p[0]) * (q[1] - q[0])), b = mod((p[1] + p[0]) * (q[1] + q[0]));
+    const c = mod(2n * D * p[3] % P * q[3]), d = mod(2n * p[2] * q[2]);
+    const e = b - a, f = d - c, g = d + c, h = b + a;
+    return [mod(e * f), mod(g * h), mod(f * g), mod(e * h)];
+}
+function wideMultiply(scalar, p) {
+    let sum = [0n, 1n, 1n, 0n];
+    for (let bit = 1n << 256n; bit > 0n; bit >>= 1n) {
+        sum = wideAdd(sum, sum);
+        if (scalar & bit) sum = wideAdd(sum, p);
+    }
+    return sum;
+}
+const narrow = p => { const z = inverse(p[2]); return [mod(p[0] * z), mod(p[1] * z)]; };
+const scalarBytes = value => { const out = new Uint8Array(32); for (let i = 0; i < 32; i++, value >>= 8n) out[i] = Number(value & 255n); return out; };
+const scalarLimbs = value => Float64Array.from({ length: 13 }, (_, i) => Number((value >> BigInt(21 * i)) & 0x1fffffn));
+const limbsScalar = limbs => { let v = 0n; for (let i = 12; i >= 0; i--) v = (v << 21n) + BigInt(limbs[i]); return v; };
+
+test("the challenge becomes an odd multiplier and a remainder of half its length", () => {
+    const core = internals(), source = random(4242);
+    const bits = value => value.toString(2).length;
+    const challenges = [0n, 1n, 2n, 3n, 7n, 8n, L - 1n, L - 2n, L, EIGHT_ORDERS - 1n, EIGHT_ORDERS - 2n, EIGHT_ORDERS / 2n, EIGHT_ORDERS / 2n + 1n];
+    // Around the powers of two, where the first remainder below 2^128 is met at once or late.
+    for (let e = 100n; e < 256n; e++) for (const k of [-1n, 0n, 1n]) if ((1n << e) + k < EIGHT_ORDERS) challenges.push((1n << e) + k);
+    // Fractions of eight times the order: a long quotient first, or a short one and then a long one.
+    for (let q = 2n; q < 200n; q++) for (const k of [-1n, 0n, 1n]) challenges.push(EIGHT_ORDERS / q + k, EIGHT_ORDERS - EIGHT_ORDERS / q + k, L * q % EIGHT_ORDERS / 3n + k);
+    for (let e = 1n; e < 250n; e += 3n) challenges.push((EIGHT_ORDERS >> e) + 1n, (EIGHT_ORDERS >> e) * 3n % EIGHT_ORDERS);
+    // Two numbers whose quotients are all one, which makes the most steps.
+    let previous = 1n, fibonacci = 1n;
+    while (fibonacci < EIGHT_ORDERS) { [previous, fibonacci] = [fibonacci, previous + fibonacci]; }
+    challenges.push(EIGHT_ORDERS * previous / fibonacci, EIGHT_ORDERS * (fibonacci - previous) / fibonacci);
+    for (let i = challenges.length - 1; i >= 0; i--) if (challenges[i] < 0n || challenges[i] >= EIGHT_ORDERS) challenges.splice(i, 1);
+    assert.ok(challenges.length > 1500);
+    const generated = challenges.length;
+    for (let i = 0; i < 4000; i++) challenges.push(little(source.bytes(32)) % (i % 4 === 0 ? EIGHT_ORDERS : L));
+    let longest = 0, evens = 0;
+    challenges.forEach((k, index) => {
+        const negative = core.shorten(scalarLimbs(k));
+        const u = limbsScalar(core.shortU), v = limbsScalar(core.shortV);
+        assert.equal(typeof negative, "boolean");
+        assert.equal(u & 1n, 1n, "an odd multiplier for " + k);
+        // v is u * k modulo eight times the order, with u's sign.
+        assert.equal(mod((negative ? -u : u) * k - v, EIGHT_ORDERS), 0n, k + " gives " + (negative ? "-" : "") + u + " and " + v);
+        assert.ok(v >= 0n && v < EIGHT_ORDERS && u < EIGHT_ORDERS);
+        for (const limbs of [core.shortU, core.shortV]) for (const limb of limbs) assert.ok(Number.isInteger(limb) && limb >= 0 && limb < 2097152);
+        // The two together are never longer than the modulus allows.
+        assert.ok(bits(u) + bits(v) <= 259, bits(u) + " and " + bits(v) + " bits for " + k);
+        if (index >= generated) {
+            longest = Math.max(longest, bits(u), bits(v));
+            // Euclid's remainders decide which pair it is: the first below 2^128, or the one before it.
+            let r0 = EIGHT_ORDERS, r1 = k, t0 = 0n, t1 = 1n;
+            while (r1 >= 1n << 128n) { const q = r0 / r1; [r0, r1] = [r1, r0 - q * r1]; [t0, t1] = [t1, t0 - q * t1]; }
+            if ((t1 & 1n) === 0n) { evens++; [r1, t1] = [r0, t0]; }
+            assert.equal(v, r1, String(k));
+            assert.equal(negative ? -u : u, t1, String(k));
+        }
+    });
+    assert.ok(longest >= 126 && longest <= 140, "generated challenges give scalars of about 128 bits: " + longest);
+    assert.ok(evens > 1000 && evens < 3000, "the pair before is taken about half the time: " + evens);
+});
+
+test("sliding digits name the scalar they were made from", () => {
+    const core = internals(), source = random(515);
+    const out = new Int8Array(core.SLID).fill(99);
+    for (let round = 0; round < 3000; round++) {
+        const length = round < 64 ? 1 + (round >> 1) : 1 + source.int(32), most = round % 2 ? 15 : 127;
+        const bytes = source.bytes(40), at = source.int(8);
+        if (round % 5 === 0) bytes.fill(255);
+        if (round % 7 === 0) bytes.fill(0, at, at + source.int(length + 1));
+        core.slide(out, bytes, at, length, most);
+        let value = 0n, last = -100;
+        for (let i = core.SLID - 1; i >= 0; i--) value = (value << 1n) + BigInt(out[i]);
+        assert.equal(value, little(bytes.subarray(at, at + length)), "round " + round);
+        for (let i = 0; i < core.SLID; i++) {
+            if (out[i] === 0) continue;
+            assert.ok(out[i] & 1 && Math.abs(out[i]) <= most, "digit " + out[i]);
+            assert.ok(i <= 8 * length, "nothing past one bit over the scalar");
+            // A digit of at most 15 is followed by four zeros, one of at most 127 by seven.
+            assert.ok(i - last > (most === 15 ? 4 : 7), "digits " + last + " and " + i);
+            last = i;
+        }
+    }
+});
+
+test("a masked encoding is the plain encoding, whatever the mask", () => {
+    const source = random(9090);
+    for (const core of [internals(), internals(3)]) {
+        const p = core.point(), plain = new Uint8Array(32), masked = new Uint8Array(32);
+        for (let round = 0; round < 60; round++) {
+            const scalar = scalarBytes(little(source.bytes(32)) % L);
+            core.scalarBase(p, scalar);
+            core.pcompress(plain, 0, p);
+            assert.deepEqual(plain, referenceBytes(narrow(wideMultiply(little(scalar), lift(BASE)))));
+            // Masks of every kind: generated, zero, one, the prime (zero again), all ones, and one inside a longer buffer.
+            const mask = round % 6 === 1 ? new Uint8Array(40) : round % 6 === 2 ? Uint8Array.of(1, ...new Uint8Array(39))
+                : round % 6 === 3 ? Uint8Array.of(0, 0, 0, 0, ...scalarBytes(P), 0, 0, 0, 0) : round % 6 === 4 ? new Uint8Array(40).fill(255) : source.bytes(40);
+            const at = round % 6 === 3 ? 4 : round % 9;
+            masked.fill(7);
+            core.pcompressMasked(masked, 0, p, mask, at);
+            assert.deepEqual(masked, plain, "round " + round);
+            for (const scratch of [core.walked, core.cMask, core.jD, core.jE, core.jF, core.jG]) assert.ok(scratch.every(value => value === 0));
+        }
+    }
+});
+
+test("a check with short scalars is the validator's rule when a key or a nonce has a part of small order", () => {
+    const source = random(2718);
+    const eighth = referencePoint(hex("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05"));
+    const small = [[0n, 1n]];
+    for (let i = 1; i < 8; i++) small.push(referenceAdd(small[i - 1], eighth));
+    assert.deepEqual(referenceAdd(small[7], eighth), [0n, 1n]);
+    assert.notDeepEqual(small[4], [0n, 1n]);
+    const base = lift(BASE);
+    let accepted = 0, refused = 0, mixedAccepted = 0;
+    for (let round = 0; round < 12; round++) {
+        const a = little(source.bytes(32)) % L, r = little(source.bytes(32)) % L, message = source.bytes(round * 9);
+        const pureKey = narrow(wideMultiply(a, base)), pureNonce = narrow(wideMultiply(r, base));
+        for (let i = 0; i < 8; i++) {
+            const key = referenceBytes(referenceAdd(pureKey, small[i]));
+            const verifier = keys.createArtemisVerifier(key);
+            for (let j = 0; j < 8; j++) {
+                const nonce = referenceBytes(referenceAdd(pureNonce, small[j]));
+                const k = little(crypto.createHash("sha512").update(nonce).update(key).update(message).digest()) % L;
+                const signature = new Uint8Array(64);
+                signature.set(nonce);
+                signature.set(scalarBytes((r + k * a) % L), 32);
+                // S*B - k*A is the pure nonce less k times the key's small part: it is R when j + k*i is a multiple of eight.
+                const expected = (BigInt(j) + k * BigInt(i)) % 8n === 0n;
+                assert.equal(keys.verifyArtemisSignature(key, signature, message), expected, `round ${round}, key part ${i}, nonce part ${j}`);
+                for (let check = 0; check < 7; check += 6) assert.equal(verifier.verify(signature, message), expected, `prepared, round ${round}, ${i}, ${j}`);
+                if (expected) { accepted++; if (i !== 0 || j !== 0) mixedAccepted++; } else refused++;
+                if (!expected) continue;
+                // An accepted signature stops verifying when any one thing in it changes.
+                const changed = signature.slice();
+                changed[source.int(64)] ^= 1 << source.int(8);
+                assert.equal(keys.verifyArtemisSignature(key, changed, message), false);
+                // R with p added to y is the same point in other bytes, and is refused whenever it can be written.
+                const high = little(nonce) & ((1n << 255n) - 1n);
+                if (high < 19n) assert.fail("a generated nonce has no second encoding");
+            }
+        }
+    }
+    assert.ok(accepted >= 60 && mixedAccepted > 40 && refused > 400, `${accepted} accepted, ${mixedAccepted} of them mixed, ${refused} refused`);
+});
+
+test("R is refused in every encoding but the one a point has", () => {
+    const pair = keys.createArtemisKeyPair(new Uint8Array(32).fill(21)), message = Uint8Array.of(4, 5, 6);
+    const signature = pair.sign(message);
+    // y of p + k for the small k that are coordinates of points, both signs.
+    let seen = 0;
+    for (let k = 0n; k < 19n; k++) {
+        for (const sign of [0, 0x80]) {
+            const bytes = scalarBytes(P + k);
+            bytes[31] |= sign;
+            if (!referenceOnCurve(bytes)) continue;
+            seen++;
+            const changed = signature.slice();
+            changed.set(bytes);
+            assert.equal(keys.verifyArtemisSignature(pair.publicKey, changed, message), false);
+            assert.equal(keys.createArtemisVerifier(pair.publicKey).verify(changed, message), false);
+        }
+    }
+    assert.ok(seen >= 8);
+    // An R that is no point at all.
+    const changed = signature.slice();
+    for (let i = 2; referenceOnCurve(changed.subarray(0, 32)); i++) changed.set(Uint8Array.of(i, ...new Uint8Array(31)));
+    assert.equal(keys.verifyArtemisSignature(pair.publicKey, changed, message), false);
+    assert.equal(keys.verifyArtemisSignature(pair.publicKey, signature, message), true);
 });
