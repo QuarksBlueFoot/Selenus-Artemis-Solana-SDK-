@@ -66,6 +66,91 @@ test("SHA-256 and SHA-512 match the platform at every length around a block boun
     assert.throws(() => keys.artemisSha512([1, 2, 3]), RangeError);
 });
 
+// SHA-512 by the book in bigint, its constants taken from the cube and square roots of the first
+// primes as the standard defines them. It builds messages that steer the sums the module forms.
+const M64 = (1n << 64n) - 1n, M32 = (1n << 32n) - 1n;
+function integerRoot(value, k) {
+    const n = BigInt(k);
+    let x = 1n << BigInt(Math.ceil(value.toString(2).length / k));
+    for (;;) { const y = ((n - 1n) * x + value / x ** (n - 1n)) / n; if (y >= x) return x; x = y; }
+}
+const PRIMES = [];
+for (let n = 2; PRIMES.length < 80; n++) if (PRIMES.every(p => n % p !== 0)) PRIMES.push(n);
+const K64 = PRIMES.map(p => integerRoot(BigInt(p) << 192n, 3) & M64);
+const IV64 = PRIMES.slice(0, 8).map(p => integerRoot(BigInt(p) << 128n, 2) & M64);
+const rotr = (x, n) => ((x >> n) | (x << (64n - n))) & M64;
+const bigSigma0 = x => rotr(x, 28n) ^ rotr(x, 34n) ^ rotr(x, 39n), bigSigma1 = x => rotr(x, 14n) ^ rotr(x, 18n) ^ rotr(x, 41n);
+const smallSigma0 = x => rotr(x, 1n) ^ rotr(x, 8n) ^ (x >> 7n), smallSigma1 = x => rotr(x, 19n) ^ rotr(x, 61n) ^ (x >> 6n);
+/** One round, with the three sums of 32-bit low halves the module adds in it: for t1, for e and for a. */
+function round512([a, b, c, d, e, f, g, h], k, w) {
+    const choice = (e & f) ^ (~e & M64 & g), majority = (a & b) ^ (a & c) ^ (b & c);
+    const t1 = (h + bigSigma1(e) + choice + k + w) & M64;
+    const sums = [(h & M32) + (bigSigma1(e) & M32) + (choice & M32) + (k & M32) + (w & M32), (d & M32) + (t1 & M32), (t1 & M32) + (bigSigma0(a) & M32) + (majority & M32)];
+    return { state: [(t1 + bigSigma0(a) + majority) & M64, a, b, c, (d + t1) & M64, e, f, g], sums };
+}
+function referenceSha512(message) {
+    const bytes = Array.from(message);
+    bytes.push(0x80);
+    while (bytes.length % 128 !== 112) bytes.push(0);
+    for (let i = 15; i >= 0; i--) bytes.push(Number((BigInt(message.length) * 8n >> BigInt(8 * i)) & 255n));
+    let state = IV64, first = null;
+    for (let at = 0; at < bytes.length; at += 128) {
+        const w = Array.from({ length: 16 }, (_, i) => bytes.slice(at + 8 * i, at + 8 * i + 8).reduce((x, byte) => x << 8n | BigInt(byte), 0n));
+        const scheduleSums = [], roundSums = [];
+        for (let j = 16; j < 80; j++) {
+            scheduleSums.push((w[j - 16] & M32) + (smallSigma0(w[j - 15]) & M32) + (w[j - 7] & M32) + (smallSigma1(w[j - 2]) & M32));
+            w.push((w[j - 16] + smallSigma0(w[j - 15]) + w[j - 7] + smallSigma1(w[j - 2])) & M64);
+        }
+        let s = state;
+        for (let j = 0; j < 80; j++) { const r = round512(s, K64[j], w[j]); s = r.state; roundSums.push(r.sums); }
+        if (first === null) first = { scheduleSums, roundSums };
+        state = state.map((x, i) => (x + s[i]) & M64);
+    }
+    return { digest: state.map(x => x.toString(16).padStart(16, "0")).join(""), first };
+}
+
+test("SHA-512 matches the platform when sums of 32-bit halves land exactly on a multiple of 2^32", () => {
+    // The module adds the low halves of up to five 64-bit words as doubles and divides by 2^32 for
+    // the carry. A random message puts such a sum on a multiple of 2^32 about once in 2^30, so these
+    // messages put every sum of one kind in the first block there. A round's word is chosen from
+    // the state before it; for the schedule, the sixteen words it makes next are chosen with low
+    // halves of zero and the message is worked back from them, as the expansion can be inverted.
+    // The additions that end a block are left out: a sum there lands on 2^32 only by a search of
+    // about 2^32 tries.
+    const source = random(512), high = () => BigInt(source.int(4294967296)) << 32n;
+    const toBytes = words => Uint8Array.from({ length: 128 }, (_, i) => Number((words[i >> 3] >> BigInt(56 - 8 * (i & 7))) & 255n));
+    let messages = 0;
+    for (let trial = 0; trial < 8; trial++) {
+        for (const kind of [0, 1, 2, "schedule"]) {
+            const words = [];
+            if (kind === "schedule") {
+                const w = [];
+                for (let j = 16; j < 32; j++) w[j] = high();
+                for (let j = 31; j >= 16; j--) w[j - 16] = (w[j] - smallSigma1(w[j - 2]) - w[j - 7] - smallSigma0(w[j - 15])) & M64;
+                words.push(...w.slice(0, 16));
+            } else {
+                let s = IV64;
+                for (let p = 0; p < 16; p++) {
+                    const top = high(), word = top | ((-round512(s, K64[p], top).sums[kind]) & M32);
+                    words.push(word);
+                    s = round512(s, K64[p], word).state;
+                }
+            }
+            const message = toBytes(words), reference = referenceSha512(message);
+            assert.equal(reference.digest, crypto.createHash("sha512").update(message).digest("hex"));
+            const sums = kind === "schedule" ? reference.first.scheduleSums.slice(0, 16) : reference.first.roundSums.slice(0, 16).map(three => three[kind]);
+            for (const sum of sums) assert.ok(sum > 0n && (sum & M32) === 0n, kind + ": " + sum);
+            assert.equal(toHex(keys.artemisSha512(message)), reference.digest, kind + " " + trial);
+            messages++;
+        }
+    }
+    assert.equal(messages, 32);
+    // The roots give the published constants.
+    assert.equal(K64[0], 0x428a2f98d728ae22n);
+    assert.equal(K64[79], 0x6c44198c4a475817n);
+    assert.equal(IV64[0], 0x6a09e667f3bcc908n);
+});
+
 test("RFC 8032 section 7.1 vectors", () => {
     const vectors = [
         ["9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "",
@@ -527,12 +612,18 @@ test("signature text is canonical Base58 in both directions", () => {
 
 // The arithmetic is checked at the edges of its stated bounds, where generated
 // keys never go, by loading the same source with its internals visible.
-function internals(turns) {
+function internals(turns, writtenOut) {
     let source = fs.readFileSync(path.join(__dirname, "keys-core.js"), "utf8");
     if (turns !== undefined) {
         const shortened = source.replace("JTURNS = 96", "JTURNS = " + turns);
         assert.notEqual(shortened, source);
         source = shortened;
+    }
+    if (writtenOut) {
+        // The point steps an interpreting engine is given, on this engine.
+        const forced = source.replace('const WRITTEN_OUT = typeof HermesInternal === "object" && HermesInternal !== null;', "const WRITTEN_OUT = true;");
+        assert.notEqual(forced, source);
+        source = forced;
     }
     // Table building is counted, so a test can see when a table is built and when it is completed.
     // So are the tables that are settled with one inversion, and the inverses read from a walk.
@@ -540,7 +631,7 @@ function internals(turns) {
         .replace("function settle(table, xs, ys, zs, count, place) {", "const settled = [];\nfunction settle(table, xs, ys, zs, count, place) {\n    settled.push(count);")
         .replace("function walkedInverse(o) {", "const walks = [0];\nfunction walkedInverse(o) {\n    walks[0]++;");
     for (const name of ["filled", "settled", "walks"]) assert.ok(counted.includes("const " + name + " = "), name);
-    const exposed = counted.replace("module.exports = {", "module.exports = { fmul, fsq, fsqn, fpack, funpack, finv, finvPublic, isSquare, fe, shorten, shortU, shortV, slide, SLID, scalarBase, point, pcompress, pcompressMasked, walked, cMask, jD, jE, jF, jG, wide, sreduce, sstore, scalarBelowOrder, hash, nonce, nonceLimbs, digits, chosen, W512, block512, state512, folded, filled, settled, walks, prepareKey, widenKey, verifyPrepared,");
+    const exposed = counted.replace("module.exports = {", "module.exports = { fmul, fsq, fsqn, fpack, funpack, finv, finvPublic, isSquare, fe, shorten, shortU, shortV, slide, SLID, scalarBase, point, pcompress, pcompressMasked, walked, cMask, jD, jE, jF, jG, wide, sreduce, sstore, scalarBelowOrder, hash, nonce, nonceLimbs, digits, sPlus, sMinus, sT2d, selectBase, baseBlended, baseMultiples, pdouble, padd, pdoubleCalled, paddCalled, pdoubleWritten, paddWritten, decompress, block512, state512, folded, filled, settled, walks, prepareKey, widenKey, verifyPrepared,");
     assert.notEqual(exposed, source);
     const module = { exports: {} };
     new Function("module", "require", exposed)(module, name => { assert.equal(name, "./address-core.js"); return require(name); });
@@ -730,7 +821,7 @@ test("scalar reduction is canonical at every boundary of the group order", () =>
 test("signing leaves no secret in shared scratch", () => {
     const core = internals();
     const pair = core.createArtemisKeyPair(new Uint8Array(32).fill(3));
-    const clean = () => [core.hash, core.nonce, core.nonceLimbs, core.digits, core.chosen, core.W512, core.block512, core.state512, core.wide, core.folded,
+    const clean = () => [core.hash, core.nonce, core.nonceLimbs, core.digits, core.sPlus, core.sMinus, core.sT2d, core.block512, core.state512, core.wide, core.folded,
         core.walked, core.cMask, core.jD, core.jE, core.jF, core.jG]
         .every(buffer => buffer.every(value => value === 0));
     assert.equal(clean(), true);
@@ -853,7 +944,7 @@ test("a search for a key that stays inside steps from one seed along the curve",
 test("every kind of walked candidate becomes a key that signs for its address", async () => {
     const message = Uint8Array.of(9, 8, 7);
     const core = internals();
-    const clean = () => [core.hash, core.nonce, core.nonceLimbs, core.digits, core.chosen, core.W512, core.block512, core.state512, core.wide, core.folded, core.cMask]
+    const clean = () => [core.hash, core.nonce, core.nonceLimbs, core.digits, core.block512, core.state512, core.wide, core.folded, core.cMask]
         .every(buffer => buffer.every(value => value === 0));
     // A search that finds nothing leaves no trace either, in shared scratch or in the array the source filled.
     const held = [];
@@ -1095,3 +1186,140 @@ test("R is refused in every encoding but the one a point has", () => {
     assert.equal(keys.verifyArtemisSignature(pair.publicKey, changed, message), false);
     assert.equal(keys.verifyArtemisSignature(pair.publicKey, signature, message), true);
 });
+
+test("a point step written out in full gives the point the called step gives", () => {
+    const core = internals(), source = random(606);
+    assert.equal(core.pdouble, core.pdoubleCalled);
+    assert.equal(core.padd, core.paddCalled);
+    assert.equal(internals(undefined, true).pdouble.name, "pdoubleWritten");
+    assert.equal(internals(undefined, true).padd.name, "paddWritten");
+    const encoded = limbs => { const out = new Uint8Array(32); core.fpack(out, 0, limbs); return toHex(out); };
+    const same = (a, b, skipT, what) => {
+        for (const name of skipT ? ["X", "Y", "Z"] : ["X", "Y", "Z", "T"]) {
+            assert.equal(encoded(a[name]), encoded(b[name]), what + " " + name);
+            for (let k = 0; k < 13; k++) assert.ok(Number.isInteger(a[name][k]) && Math.abs(a[name][k]) <= 0.82 * 2 ** LIMB_WIDTH[k], what + " " + name + " limb " + k);
+        }
+    };
+    const copy = p => { const q = core.point(); for (const name of ["X", "Y", "Z", "T"]) q[name].set(p[name]); return q; };
+    // A point with every limb moved off its carried value, so that the steps see what sums and differences leave.
+    const loosen = p => { const z = core.fe(); for (let k = 0; k < 13; k++) z[k] = source.int(2 ** LIMB_WIDTH[k]) - 2 ** (LIMB_WIDTH[k] - 1); z[0] |= 1; for (const name of ["X", "Y", "Z", "T"]) core.fmul(p[name], p[name], z); };
+    const scalar = new Uint8Array(32), other = core.point();
+    for (let round = 0; round < 160; round++) {
+        scalar.set(source.bytes(32)); scalar[31] &= 15;
+        const p = core.point();
+        core.scalarBase(p, scalar);
+        if (round % 2) loosen(p);
+        scalar.set(source.bytes(32)); scalar[31] &= 15;
+        core.scalarBase(other, scalar);
+        if (round % 4 > 1) loosen(other);
+        const plus = core.fe(), minus = core.fe(), t2d = core.fe(), d2 = core.fe(), z = round % 3 === 0 ? undefined : other.Z;
+        for (let k = 0; k < 13; k++) { plus[k] = other.Y[k] + other.X[k]; minus[k] = other.Y[k] - other.X[k]; }
+        core.funpack(d2, hex("59f1b226949bd6eb56b183829a14e00030d1f3eef2808e19e7fcdf56dcd90624"), 0);
+        core.fmul(t2d, other.T, d2);
+        if (z === undefined) {
+            // An entry over one: the affine point itself.
+            const inverse = core.fe(), x = core.fe(), y = core.fe();
+            core.finv(inverse, other.Z); core.fmul(x, other.X, inverse); core.fmul(y, other.Y, inverse);
+            for (let k = 0; k < 13; k++) { plus[k] = y[k] + x[k]; minus[k] = y[k] - x[k]; }
+            core.fmul(t2d, x, y); core.fmul(t2d, t2d, d2);
+        }
+        for (const skipT of [false, true]) {
+            const a = copy(p), b = copy(p);
+            core.pdoubleCalled(a, a, skipT); core.pdoubleWritten(b, b, skipT);
+            same(b, a, skipT, "doubling in place");
+            const c = core.point(), d = core.point();
+            core.pdoubleCalled(c, p, skipT); core.pdoubleWritten(d, p, skipT);
+            same(d, c, skipT, "doubling");
+            if (skipT) assert.equal(d.T.every(value => value === 0), true);
+        }
+        for (const subtract of [false, true]) {
+            const a = copy(p), b = copy(p);
+            core.paddCalled(a, a, plus, minus, t2d, z, subtract); core.paddWritten(b, b, plus, minus, t2d, z, subtract);
+            same(b, a, false, "sum in place");
+            const c = core.point(), d = core.point();
+            core.paddCalled(c, p, plus, minus, t2d, z, subtract); core.paddWritten(d, p, plus, minus, t2d, z, subtract);
+            same(d, c, false, "sum");
+        }
+        // A sum and a difference are different points unless what is added has order two.
+        const up = core.point(), down = core.point();
+        core.paddWritten(up, p, plus, minus, t2d, z, false); core.paddWritten(down, p, plus, minus, t2d, z, true);
+        const affine = q => { const out = new Uint8Array(32); core.pcompress(out, 0, q, true); return toHex(out); };
+        assert.notEqual(affine(up), affine(down));
+        core.paddWritten(up, up, plus, minus, t2d, z, true);
+        assert.equal(affine(up), affine(p));
+    }
+});
+
+test("keys, signatures and checks are the same with the point steps written out", () => {
+    const written = internals(undefined, true), source = random(707);
+    for (const vector of [
+        ["9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", "", "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"],
+        ["c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7", "af82", "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a"],
+    ]) {
+        const pair = written.createArtemisKeyPair(hex(vector[0]));
+        assert.equal(toHex(pair.sign(hex(vector[1]))), vector[2]);
+        assert.equal(written.verifyArtemisSignature(pair.publicKey, hex(vector[2]), hex(vector[1])), true);
+    }
+    for (let round = 0; round < 60; round++) {
+        const seed = source.bytes(32), message = source.bytes(source.int(300));
+        const pair = written.createArtemisKeyPair(seed), reference = keys.createArtemisKeyPair(seed);
+        assert.equal(pair.address, reference.address);
+        const signature = pair.sign(message);
+        assert.deepEqual(signature, reference.sign(message));
+        assert.equal(written.verifyArtemisSignature(pair.publicKey, signature, message), true);
+        const verifier = written.createArtemisVerifier(pair.publicKey);
+        for (let again = 0; again < 7; again++) assert.equal(verifier.verify(signature, message), true);
+        const bad = signature.slice();
+        bad[source.int(64)] ^= 1 << source.int(8);
+        assert.equal(written.verifyArtemisSignature(pair.publicKey, bad, message), keys.verifyArtemisSignature(pair.publicKey, bad, message));
+        assert.equal(verifier.verify(bad, message), false);
+    }
+});
+
+test("a table entry read by multiplying is the entry the table holds, for every row and digit", () => {
+    const core = internals();
+    const ints = core.baseMultiples(), blend = core.baseBlended();
+    assert.equal(blend.length, 21 * 256);
+    assert.equal(core.baseBlended(), blend);
+    const encoded = limbs => { const out = new Uint8Array(32); core.fpack(out, 0, limbs); return toHex(out); };
+    const held = core.fe(), negated = core.fe();
+    const entry = (row, magnitude, field) => { for (let k = 0; k < 13; k++) held[k] = ints[(8 * row + magnitude - 1) * 39 + 13 * field + k]; return encoded(held); };
+    const one = core.fe(); one[0] = 1;
+    for (let row = 0; row < 32; row++) {
+        for (let digit = -8; digit <= 8; digit++) {
+            core.selectBase(blend, row, digit);
+            for (const limbs of [core.sPlus, core.sMinus, core.sT2d])
+                for (let k = 0; k < 13; k++) assert.ok(Number.isInteger(limbs[k]) && Math.abs(limbs[k]) <= 2 * 2 ** LIMB_WIDTH[k], "limb " + k);
+            if (digit === 0) {
+                assert.equal(encoded(core.sPlus), encoded(one));
+                assert.equal(encoded(core.sMinus), encoded(one));
+                assert.equal(encoded(core.sT2d), encoded(core.fe()));
+                continue;
+            }
+            const magnitude = Math.abs(digit);
+            assert.equal(encoded(core.sPlus), entry(row, magnitude, digit > 0 ? 0 : 1), "row " + row + " digit " + digit);
+            assert.equal(encoded(core.sMinus), entry(row, magnitude, digit > 0 ? 1 : 0), "row " + row + " digit " + digit);
+            for (let k = 0; k < 13; k++) negated[k] = (digit > 0 ? 1 : -1) * ints[(8 * row + magnitude - 1) * 39 + 26 + k];
+            assert.equal(encoded(core.sT2d), encoded(negated), "row " + row + " digit " + digit);
+        }
+    }
+    // Every row and digit in use: a scalar times the base point against plain bigint arithmetic on the curve.
+    const add = (p, q) => {
+        const a = mod((p[1] - p[0]) * (q[1] - q[0])), b = mod((p[1] + p[0]) * (q[1] + q[0])), c = mod(2n * D * p[3] % P * q[3]), d = mod(2n * p[2] * q[2]);
+        const e = b - a, f = d - c, g = d + c, h = b + a;
+        return [mod(e * f), mod(g * h), mod(f * g), mod(e * h)];
+    };
+    const by = mod(4n * power(5n, P - 2n)), bx = 15112221349535400772501151409588531511454012693041857206046113283949847762202n;
+    const source = random(808), out = new Uint8Array(32), p = core.point();
+    for (let round = 0; round < 24; round++) {
+        const scalar = round === 0 ? new Uint8Array(32) : round === 1 ? new Uint8Array(32).fill(0x88) : source.bytes(32);
+        scalar[31] &= 15;
+        core.scalarBase(p, scalar);
+        core.pcompress(out, 0, p, true);
+        let acc = [0n, 1n, 1n, 0n], base = [bx, by, 1n, mod(bx * by)];
+        for (let k = little(scalar); k > 0n; k >>= 1n, base = add(base, base)) if (k & 1n) acc = add(acc, base);
+        const inverse = power(acc[2], P - 2n), x = mod(acc[0] * inverse), y = mod(acc[1] * inverse);
+        assert.equal(little(out), y | (x & 1n) << 255n, "scalar " + round);
+    }
+});
+

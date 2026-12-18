@@ -13,7 +13,7 @@
     "bench-realtime.cjs": "74106ca8f1ff18372fcad817719d665c93a578de",
     "binary-core.js": "1660116278c2d1aef32e71b85af7f239bde58f9b",
     "bench-layout.cjs": "2a909dd1ff7f87968e27efca545620803d17def4",
-    "keys-core.js": "60b6d391e8e96fd49ebe72c382f3192d17bda6b5",
+    "keys-core.js": "9befa6d4ea0d6cd9b6fe6e62b23771c3be8eca35",
     "signers-core.js": "8f1941654530111104ed020771638ad9eeb1e954",
     "bench-keys.cjs": "c47b283d4aabe70c20e377128bd8a4845aae8c46",
     "rpc-api-core.js": "23243aa42004dfd374ca2730002f90e5ae547485",
@@ -61,7 +61,8 @@
     "The SubtleCrypto runs were taken on December 16, 2026 on the same machine with nothing else running. Every row times a function of Kit 8.6.0; the columns differ only in what answers crypto.subtle: the host's own SubtleCrypto, @solana/webcrypto-ed25519-polyfill 8.6.0 (with @noble/ed25519 3.3.0) installed over a host made to refuse Ed25519, and Artemis installed to serve Ed25519 and the digests. All three produced the same address, signature, answers and signed transaction before timing. Eleven samples a row, with the order of the columns alternating. They used webcrypto-core.js at blob 874b682fa89906c5c4241695e5632287ea508894, which differs from the one recorded here by the wording of one comment.",
     "The errors and clients runs were taken on December 16, 2026 on the same machine, after the messages and the copying of clients were rewritten for Hermes. Each row requires the same code, context keys and cause, or the same client and prices, from both libraries before nine alternating rounds are timed. Kit's messages come from a table in a development build and are left out of a production build, so each Node version was run both ways; Artemis is the same code in both. Most of the cost of an error on Node, on either side, is the engine making the Error and capturing its stack trace a second time to leave the library's own frames out, and the samples of one row spread by a third or more, so rows whose medians are closer than that are not differences. The pricing row uses a node that answers on the next turn of the event loop, and requestsForTwelveSizes counts what each client asked it.",
     "The Base58 and lookup table runs were taken again on December 16, 2026 on the same machine, after the 32-byte address conversion was written out as fixed sums for Hermes, Base58 text of 32 bytes was routed through it, and the lookup table fetch became a plain function that answers a promise. They used address-core.js at blob b89c9376296c60857f2867bb0a590a017d764542. The other runs here were not taken again and used address-core.js at the blob recorded above; measured alone on this machine, the new conversion decodes an address 40 to 60 nanoseconds slower and encodes one 50 to 150 nanoseconds faster than the one those runs used. A phone was running its own benchmarks over USB while these were taken, and Kit's Base58 times on Node 26 came out near half of the earlier run's, so compare the libraries within a run and not one run with another.",
-    "The keys and webcrypto runs, and the search runs in bench-grind-results.json, were taken again on December 17, 2026 on the same machine with nothing else running, after three changes to keys-core.js: the field went from fifteen limbs of 17 bits to thirteen limbs of 20 and 19 bits; a plain verification replaced the challenge with two scalars of about 128 bits, so that four scalars share 128 doublings; and a signature and a key encode their point through the open inverse with z masked, in place of the chain of squarings. The benchmark files are unchanged. Before these changes the same benchmark gave, on Node 22.16.0, 59.2 microseconds for a key pair from a seed, 62.0 for a signature of 200 bytes, 182 for one verification from an address and 71.9 for a prepared verifier."
+    "The keys and webcrypto runs, and the search runs in bench-grind-results.json, were taken again on December 17, 2026 on the same machine with nothing else running, after three changes to keys-core.js: the field went from fifteen limbs of 17 bits to thirteen limbs of 20 and 19 bits; a plain verification replaced the challenge with two scalars of about 128 bits, so that four scalars share 128 doublings; and a signature and a key encode their point through the open inverse with z masked, in place of the chain of squarings. The benchmark files are unchanged. Before these changes the same benchmark gave, on Node 22.16.0, 59.2 microseconds for a key pair from a seed, 62.0 for a signature of 200 bytes, 182 for one verification from an address and 71.9 for a prepared verifier.",
+    "The keys and webcrypto runs, and the search runs in bench-grind-results.json, were taken again late on December 17, 2026 on the same machine, after keys-core.js was reworked for an engine that interprets bytecode: the carries of a product run in one chain and those of a square in two; the point doubling and addition were also written out with every field step inside them, a form chosen only where HermesInternal exists, so these Node runs use the small functions; a base multiplication reads its table by multiplying each candidate by one or by zero; SHA-256 and SHA-512 keep their state in local variables with sixteen rounds written out; and the walk no longer calls Math.imul. The benchmark files are unchanged. Earlier the same day the same benchmark gave, on Node 22.16.0, 42.9 microseconds for a key pair from a seed, 45.7 for a signature of 200 bytes, 114 for one verification from an address and 59.9 for a prepared verifier."
   ],
   "runs": [
     {
@@ -1045,17 +1046,17 @@
             "measurements": [
               {
                 "name": "artemis",
-                "median": 42.919,
+                "median": 33.584,
                 "awaited": false,
-                "iterations": 533,
-                "samples": [44.901, 43.656, 45.41, 41.365, 41.903, 42.919, 41.468, 41.267, 43.945, 42.563, 41.672, 43.075, 43.839, 42.334, 42.953]
+                "iterations": 479,
+                "samples": [35.066, 36.916, 36.037, 38.056, 35.358, 31.952, 31.827, 34.324, 32.107, 32.583, 34.744, 32.077, 31.72, 33.584, 32.299]
               },
               {
                 "name": "kit",
-                "median": 587.788,
+                "median": 608.004,
                 "awaited": true,
                 "iterations": 50,
-                "samples": [592.424, 568.118, 583.076, 579.322, 590.016, 564.622, 575.22, 588.544, 642.328, 582.416, 587.788, 554.03, 969.774, 955.568, 1004.95]
+                "samples": [608.004, 619.788, 646.778, 611.088, 605.868, 605.978, 606.482, 655.558, 692.594, 736.46, 576.826, 561.494, 637.712, 593.07, 596.078]
               }
             ]
           },
@@ -1064,17 +1065,17 @@
             "measurements": [
               {
                 "name": "artemis",
-                "median": 42.16,
+                "median": 32.721,
                 "awaited": false,
-                "iterations": 587,
-                "samples": [42.3, 41.655, 42.409, 41.849, 41.938, 42.699, 42.16, 42.65, 41.921, 42.059, 41.573, 42.271, 43.678, 42.113, 42.36]
+                "iterations": 746,
+                "samples": [33.418, 34.207, 39.428, 32.227, 32.721, 32.641, 32.687, 35.926, 32.766, 32.617, 32.518, 32.206, 32.318, 32.786, 32.849]
               },
               {
                 "name": "kit",
-                "median": 494.966,
+                "median": 541.082,
                 "awaited": true,
                 "iterations": 50,
-                "samples": [547.71, 482.526, 494.694, 481.328, 497.546, 488.398, 511.928, 514.768, 490.48, 531.04, 514.12, 478.198, 488.844, 494.966, 497.976]
+                "samples": [775.18, 587.272, 818.398, 555.658, 501, 566.55, 502.85, 505.126, 556.006, 541.066, 548.994, 503.294, 528.57, 541.082, 540.004]
               }
             ]
           },
@@ -1083,17 +1084,17 @@
             "measurements": [
               {
                 "name": "artemis",
-                "median": 45.711,
+                "median": 36.684,
                 "awaited": false,
-                "iterations": 548,
-                "samples": [46.064, 45.538, 46.272, 45.816, 45.586, 45.624, 45.738, 45.711, 45.528, 46.447, 48.057, 45.389, 45.643, 45.622, 46.408]
+                "iterations": 669,
+                "samples": [36.684, 38.533, 41.523, 38.112, 38.019, 36.4, 36.154, 36.833, 36.103, 37.41, 37.438, 36.415, 36.115, 36.472, 36.549]
               },
               {
                 "name": "kit",
-                "median": 40.127,
+                "median": 41.602,
                 "awaited": true,
-                "iterations": 630,
-                "samples": [45.113, 38.934, 41.696, 50.358, 39.69, 39.104, 39.22, 40.127, 48.387, 41.434, 39.034, 39.35, 40.415, 39.848, 40.262]
+                "iterations": 598,
+                "samples": [41.793, 40.263, 43.48, 40.444, 45.018, 41.875, 41.625, 41.602, 40.261, 38.554, 41.711, 40.226, 41.239, 46.254, 40.921]
               }
             ]
           },
@@ -1102,17 +1103,17 @@
             "measurements": [
               {
                 "name": "artemis",
-                "median": 59.517,
+                "median": 52.037,
                 "awaited": false,
-                "iterations": 421,
-                "samples": [59.534, 59.476, 60.246, 59.549, 58.996, 60.332, 59.445, 59.517, 59.257, 59.87, 59.408, 59.22, 59.963, 59.284, 65.044]
+                "iterations": 478,
+                "samples": [52.037, 52.695, 53.168, 52.184, 51.697, 53.825, 53.462, 53.053, 51.335, 51.715, 52.395, 51.217, 51.752, 51.508, 51.448]
               },
               {
                 "name": "kit",
-                "median": 42.55,
+                "median": 44.169,
                 "awaited": true,
-                "iterations": 387,
-                "samples": [41.179, 43.114, 42.505, 42.368, 47.529, 45.995, 40.97, 42.55, 43.841, 41.903, 42.564, 41.372, 48.07, 44.508, 41.247]
+                "iterations": 582,
+                "samples": [44.711, 45.482, 45.569, 42.875, 46.906, 42.268, 46.072, 44.169, 46.311, 47.632, 42.733, 40.894, 41.886, 41.241, 44.127]
               }
             ]
           },
@@ -1121,17 +1122,17 @@
             "measurements": [
               {
                 "name": "artemis",
-                "median": 116.404,
+                "median": 86.798,
                 "awaited": false,
-                "iterations": 217,
-                "samples": [118.752, 117.599, 115.353, 116.404, 114.889, 119.832, 115.988, 132.312, 118.951, 116.854, 114.531, 115.749, 117.529, 114.421, 115.066]
+                "iterations": 281,
+                "samples": [93.412, 86.626, 84.812, 85.181, 88.009, 87.088, 87.891, 86.87, 85.32, 83.556, 89.077, 85.278, 86.973, 86.798, 84.939]
               },
               {
                 "name": "kit",
-                "median": 99.027,
+                "median": 102.611,
                 "awaited": true,
-                "iterations": 239,
-                "samples": [100.056, 98.21, 100.67, 97.108, 99.027, 95.715, 103.911, 96.722, 102.4, 97.185, 101.985, 96.946, 108.874, 95.86, 100.1]
+                "iterations": 238,
+                "samples": [106.526, 100.542, 102.519, 101.323, 108.947, 109.845, 102.761, 123.571, 99.545, 97.34, 102.838, 98.369, 102.611, 102.329, 105.159]
               }
             ]
           },
@@ -1140,17 +1141,17 @@
             "measurements": [
               {
                 "name": "artemis",
-                "median": 8.5,
+                "median": 8.128,
                 "awaited": false,
-                "iterations": 2336,
-                "samples": [8.771, 8.665, 8.624, 8.5, 8.33, 8.25, 8.228, 8.806, 8.293, 9.059, 8.439, 8.534, 8.375, 8.395, 8.59]
+                "iterations": 2268,
+                "samples": [8.423, 8.164, 8.128, 8.237, 7.916, 7.959, 8.088, 8.463, 7.941, 8.019, 8.068, 8.135, 7.946, 8.213, 8.143]
               },
               {
                 "name": "kit",
-                "median": 383.152,
+                "median": 391.946,
                 "awaited": true,
-                "iterations": 62,
-                "samples": [386.065, 368.676, 437.297, 398.035, 412.152, 381.64, 383.152, 392.353, 366.302, 372.035, 376.087, 387.516, 388.598, 370.735, 363.65]
+                "iterations": 65,
+                "samples": [399.446, 389.123, 409.225, 388.811, 412.931, 395.682, 398.88, 387.169, 419.797, 399.625, 380.065, 380.882, 367.248, 371.56, 391.946]
               }
             ]
           },
@@ -1159,24 +1160,24 @@
             "measurements": [
               {
                 "name": "artemis",
-                "median": 47.95,
+                "median": 38.343,
                 "awaited": false,
-                "iterations": 477,
-                "samples": [47.878, 49.057, 47.806, 48.415, 47.442, 47.953, 49.326, 47.95, 49.662, 48.555, 47.328, 48.919, 47.215, 46.664, 44.52]
+                "iterations": 576,
+                "samples": [38.343, 40.399, 45.17, 37.001, 37.758, 38.068, 37.406, 38.735, 39.134, 36.905, 37.473, 39.115, 38.22, 38.77, 40.498]
               },
               {
                 "name": "artemis-signers",
-                "median": 49.233,
+                "median": 39.286,
                 "awaited": true,
-                "iterations": 487,
-                "samples": [50.117, 51.817, 53.555, 49.024, 49.924, 51.112, 49.233, 49.128, 49.122, 49.309, 48.233, 49.11, 49.802, 48.769, 48.113]
+                "iterations": 579,
+                "samples": [38.412, 64.56, 39.791, 38.237, 39.286, 38.332, 37.375, 38.528, 37.618, 39.441, 37.519, 39.494, 39.399, 39.29, 42.926]
               },
               {
                 "name": "kit",
-                "median": 185.89,
+                "median": 195.146,
                 "awaited": true,
-                "iterations": 125,
-                "samples": [184.866, 181.102, 240.516, 209.57, 198.834, 179.372, 229.367, 185.89, 185.382, 186.836, 184.387, 171.105, 284.968, 218.986, 171.34]
+                "iterations": 112,
+                "samples": [246.891, 225.797, 236.021, 199.264, 197.79, 182.887, 185.446, 188.371, 185.191, 167.122, 195.146, 193.387, 192.179, 199.453, 224.835]
               }
             ]
           },
@@ -1185,17 +1186,17 @@
             "measurements": [
               {
                 "name": "artemis",
-                "median": 59.931,
+                "median": 44.298,
                 "awaited": false,
-                "iterations": 415,
-                "samples": [59.931, 60.554, 59.771, 59.854, 58.594, 59.69, 59.852, 60.689, 62.049, 61.917, 60.137, 59.396, 60.006, 60.033, 59.738]
+                "iterations": 577,
+                "samples": [44.22, 45.211, 44.765, 44.563, 43.758, 44.893, 43.703, 43.872, 44.05, 46.218, 44.253, 44.298, 45.543, 44.242, 44.881]
               },
               {
                 "name": "kit",
-                "median": 99.777,
+                "median": 99.888,
                 "awaited": true,
-                "iterations": 254,
-                "samples": [101.145, 115.959, 110.593, 102.97, 97.158, 97.504, 99.417, 95.9, 99.925, 103.552, 101.539, 99.777, 97.736, 97.915, 95.976]
+                "iterations": 249,
+                "samples": [99.454, 103.333, 97.753, 99.351, 99.643, 105.808, 109.346, 99.041, 99.888, 99.532, 103.898, 102.006, 102.033, 97.421, 101.08]
               }
             ]
           },
@@ -1204,24 +1205,24 @@
             "measurements": [
               {
                 "name": "artemis",
-                "median": 114.223,
+                "median": 86.001,
                 "awaited": false,
-                "iterations": 227,
-                "samples": [115.455, 117.311, 113.918, 115.709, 112.856, 116.625, 113.684, 113.576, 115.836, 111.241, 109.151, 114.223, 116.062, 113.296, 115.459]
+                "iterations": 287,
+                "samples": [84.781, 86.691, 86.293, 84.365, 85.479, 90.29, 86.001, 88.387, 102.232, 87.318, 85.456, 85.532, 84.255, 86.493, 85.276]
               },
               {
                 "name": "artemis-verifier",
-                "median": 189.859,
+                "median": 142.635,
                 "awaited": false,
-                "iterations": 128,
-                "samples": [186.446, 191.68, 188.748, 189.13, 183.866, 226.138, 191.198, 188.899, 183.99, 190.647, 194.141, 189.82, 190.384, 192.413, 189.859]
+                "iterations": 172,
+                "samples": [138.967, 141.833, 144.147, 142.513, 144.171, 145.709, 140.934, 142.677, 142.635, 144.86, 140.392, 146.141, 140.542, 141.254, 146.394]
               },
               {
                 "name": "kit",
-                "median": 143.846,
+                "median": 146.433,
                 "awaited": true,
-                "iterations": 179,
-                "samples": [139.254, 134.128, 155.182, 132.074, 143.846, 158.716, 148.492, 134.882, 171.987, 135.731, 157.897, 129.934, 157.364, 138.766, 153.38]
+                "iterations": 180,
+                "samples": [137.238, 135.798, 154.723, 140.832, 160.96, 134.6, 146.433, 142.417, 150.864, 133.988, 150.124, 143.98, 152.066, 151.523, 151.711]
               }
             ]
           },
@@ -1230,17 +1231,17 @@
             "measurements": [
               {
                 "name": "artemis",
-                "median": 1503.434,
+                "median": 1113.894,
                 "awaited": false,
                 "iterations": 50,
-                "samples": [1477.178, 1506.788, 1519.514, 1530.826, 1510.2, 1469.848, 1503.434, 1543.136, 1500.83, 1463.94, 1477.094, 1506.942, 1488.248, 1481.116, 1505.938]
+                "samples": [1113.972, 1084.928, 1108.504, 1114.016, 1090.498, 1091.062, 1119.996, 1101.984, 1206.394, 1087.888, 1112.534, 1159.322, 1145.826, 1122.568, 1113.894]
               },
               {
                 "name": "kit",
-                "median": 2041.11,
+                "median": 2093.146,
                 "awaited": true,
                 "iterations": 50,
-                "samples": [2032.726, 2022.23, 2040.144, 2036.468, 2044.02, 2284.132, 2062.254, 2009.036, 2048.376, 2276.028, 2067.49, 2015.53, 2049.692, 2041.11, 2039.464]
+                "samples": [2072.786, 2136.272, 2087.83, 2067.118, 2093.146, 2066.454, 2132.946, 2106.002, 2155.498, 2164.804, 2139.984, 2052.148, 2033.362, 2040.52, 2142.486]
               }
             ]
           }
@@ -2597,21 +2598,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 601.902,
-                "iterations": 40,
-                "samples": [626.81, 608.368, 601.902, 583.85, 632.653, 569.745, 583.148, 654.42, 605.743, 570.485, 589.652]
+                "median": 648.095,
+                "iterations": 38,
+                "samples": [671.855, 697.368, 665.518, 635.389, 626.913, 617.929, 636.042, 648.095, 648.289, 646.953, 659.695]
               },
               {
                 "name": "kit-polyfill",
-                "median": 224.131,
-                "iterations": 117,
-                "samples": [223.293, 223.582, 224.922, 244.561, 224.131, 243.373, 212.885, 265.985, 206.079, 231.669, 208.509]
+                "median": 236.06,
+                "iterations": 108,
+                "samples": [218.467, 248.107, 234.077, 271.008, 238.508, 236.06, 229.185, 233.858, 238.082, 246.679, 233.965]
               },
               {
                 "name": "artemis",
-                "median": 94.324,
-                "iterations": 249,
-                "samples": [100.982, 99.448, 98.318, 94.838, 94.324, 115.428, 88.09, 88.718, 89.729, 88.395, 89.616]
+                "median": 75.523,
+                "iterations": 318,
+                "samples": [77.642, 81.667, 86.622, 78.725, 75.523, 72.363, 76.847, 70.307, 70.028, 70.364, 72.222]
               }
             ]
           },
@@ -2620,21 +2621,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 483.164,
-                "iterations": 53,
-                "samples": [486.189, 493.132, 483.164, 459.238, 487.44, 521.398, 646.526, 476.347, 472.002, 455.657, 469.055]
+                "median": 494.24,
+                "iterations": 47,
+                "samples": [486.643, 501.54, 488.768, 487.819, 481.396, 486.481, 494.24, 512.934, 518.247, 725.047, 706.896]
               },
               {
                 "name": "kit-polyfill",
-                "median": 2095.023,
+                "median": 2135.333,
                 "iterations": 30,
-                "samples": [2116.683, 2133.527, 2079.823, 2095.023, 2088.607, 2119.48, 2102.977, 2093.833, 2110.54, 2091.427, 2089.91]
+                "samples": [2105.193, 2083.083, 2145.457, 2124.773, 2118.26, 2311.567, 2135.333, 2069.007, 2136.52, 2148.253, 2160.943]
               },
               {
                 "name": "artemis",
-                "median": 219.936,
-                "iterations": 107,
-                "samples": [214.506, 210.036, 223.699, 241.501, 220.69, 218.138, 216.012, 219.936, 219.368, 222.499, 226.315]
+                "median": 170.543,
+                "iterations": 141,
+                "samples": [174.28, 166.391, 167.726, 180.179, 165.816, 169.228, 170.543, 169.272, 181.83, 175.709, 174.126]
               }
             ]
           },
@@ -2643,21 +2644,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 54.075,
-                "iterations": 497,
-                "samples": [50.872, 68.164, 49.674, 55.542, 49.362, 54.075, 48.242, 54.651, 47.206, 63.236, 60.462]
+                "median": 55.327,
+                "iterations": 463,
+                "samples": [55.327, 63.607, 50.92, 58.305, 50.937, 55.962, 49.448, 61.123, 47.306, 55.916, 48.069]
               },
               {
                 "name": "kit-polyfill",
-                "median": 8.64,
-                "iterations": 2200,
-                "samples": [8.876, 9.102, 8.998, 8.087, 7.701, 8.64, 9.033, 8.157, 8.029, 9.077, 8.244]
+                "median": 8.608,
+                "iterations": 2891,
+                "samples": [10.342, 9.114, 8.276, 8.749, 8.608, 8.575, 8.336, 9.06, 8.555, 9.325, 8.457]
               },
               {
                 "name": "artemis",
-                "median": 46.933,
-                "iterations": 532,
-                "samples": [46.933, 51.205, 47.739, 44.966, 46.039, 46.981, 44.345, 45.901, 46.265, 47.406, 49.541]
+                "median": 36.534,
+                "iterations": 679,
+                "samples": [37.247, 36.371, 36.354, 36.433, 36.477, 36.924, 39.241, 37.501, 36.456, 38.329, 36.534]
               }
             ]
           },
@@ -2666,21 +2667,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 72.697,
-                "iterations": 347,
-                "samples": [73.9, 76.985, 73.224, 90.46, 72.697, 73.628, 69.992, 70.439, 67.273, 70.874, 71.595]
+                "median": 76.62,
+                "iterations": 298,
+                "samples": [77.4, 106.426, 88.423, 80.159, 76.62, 71.341, 76.466, 75.692, 73.144, 77.202, 75.72]
               },
               {
                 "name": "kit-polyfill",
-                "median": 218.617,
-                "iterations": 123,
-                "samples": [220.683, 218.617, 209.069, 219.143, 215.524, 223.193, 224.125, 223.18, 202.73, 217.467, 210.087]
+                "median": 223.043,
+                "iterations": 115,
+                "samples": [250.412, 244.238, 236.613, 216.229, 215.357, 224.018, 209.384, 227.405, 223.043, 221.633, 215.17]
               },
               {
                 "name": "artemis",
-                "median": 56.373,
-                "iterations": 443,
-                "samples": [56.385, 55.832, 57.91, 56.876, 54.905, 57.294, 66.881, 56.373, 55.235, 53.187, 55.701]
+                "median": 45.794,
+                "iterations": 527,
+                "samples": [47.907, 46.526, 44.158, 47.216, 46.339, 48.335, 44.471, 44.943, 45.794, 45.314, 44.617]
               }
             ]
           },
@@ -2689,21 +2690,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 40.306,
-                "iterations": 621,
-                "samples": [40.808, 41.168, 40.854, 40.247, 40.093, 42.927, 39.375, 40.765, 39.025, 40.306, 39.508]
+                "median": 42.037,
+                "iterations": 587,
+                "samples": [41.093, 42.336, 41.938, 55.779, 41.773, 41.15, 42.351, 44.072, 40.768, 43.358, 42.037]
               },
               {
                 "name": "kit-polyfill",
-                "median": 364.913,
-                "iterations": 68,
-                "samples": [391.263, 359.084, 378.265, 361.865, 364.913, 344.54, 360.426, 368.96, 365.9, 347.775, 373.009]
+                "median": 392.602,
+                "iterations": 66,
+                "samples": [387.829, 368.594, 895.235, 390.039, 372.814, 389.983, 414.682, 427.688, 392.602, 477.064, 413.095]
               },
               {
                 "name": "artemis",
-                "median": 47.127,
-                "iterations": 538,
-                "samples": [47.359, 47.643, 47.345, 47.092, 47.329, 47.127, 46.789, 46.63, 47.042, 46.838, 53.967]
+                "median": 37.416,
+                "iterations": 651,
+                "samples": [37.416, 38.531, 39.81, 35.813, 36.521, 38.298, 38.143, 45.779, 37.268, 37.381, 36.552]
               }
             ]
           },
@@ -2712,21 +2713,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 100.163,
-                "iterations": 243,
-                "samples": [126.956, 98.253, 99.483, 102.507, 98.651, 101.193, 95.385, 101.021, 106.415, 100.163, 98.157]
+                "median": 101.705,
+                "iterations": 237,
+                "samples": [103.313, 104.941, 107.788, 99.72, 98.036, 104.427, 102.538, 100.03, 98.867, 101.705, 99.295]
               },
               {
                 "name": "kit-polyfill",
-                "median": 1634.377,
+                "median": 1638.243,
                 "iterations": 30,
-                "samples": [1634.377, 1673.927, 1627.417, 1631.843, 1643.27, 1627.973, 1659.17, 1636.05, 1617.487, 1667.48, 1610.06]
+                "samples": [1709.413, 1624.183, 1671.913, 1617.087, 1634.197, 1670.123, 1641.217, 1585.667, 1586.197, 1638.517, 1638.243]
               },
               {
                 "name": "artemis",
-                "median": 64.812,
-                "iterations": 308,
-                "samples": [65.13, 64.651, 64.812, 65.029, 65.461, 64.763, 63.561, 64.739, 67.241, 63.729, 65.933]
+                "median": 48.729,
+                "iterations": 473,
+                "samples": [48.14, 48.544, 48.481, 48.601, 49.641, 49.089, 52.979, 49.821, 48.953, 47.89, 48.729]
               }
             ]
           },
@@ -2735,21 +2736,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 143.346,
-                "iterations": 178,
-                "samples": [143.346, 141.322, 163.365, 143.729, 137.317, 137.043, 142.643, 157.285, 152.023, 146.011, 134.451]
+                "median": 147.726,
+                "iterations": 148,
+                "samples": [144.381, 153.305, 151.715, 145.152, 148.484, 156.504, 149.361, 147.67, 139.854, 147.726, 138.454]
               },
               {
                 "name": "kit-polyfill",
-                "median": 1685.66,
+                "median": 1698.533,
                 "iterations": 30,
-                "samples": [1671.757, 1685.66, 1781.483, 1700.09, 1679.987, 1670.767, 1698.263, 1711.093, 1763.003, 1645.89, 1673.403]
+                "samples": [1703.07, 1717.573, 1698.533, 1723.953, 1729.893, 1671.12, 1744.153, 1664.173, 1663.067, 1691.277, 1663.143]
               },
               {
                 "name": "artemis",
-                "median": 142.449,
-                "iterations": 171,
-                "samples": [146.873, 142.147, 140.892, 145.971, 149.143, 141.639, 142.449, 146.795, 138.148, 139.663, 147.258]
+                "median": 114.14,
+                "iterations": 216,
+                "samples": [114.103, 113.162, 116.128, 117.193, 113.377, 116.197, 126.398, 114.14, 113.437, 110.691, 119.486]
               }
             ]
           },
@@ -2758,21 +2759,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 135.032,
-                "iterations": 190,
-                "samples": [141.52, 135.499, 132.867, 143.189, 169.378, 133.093, 137.626, 135.032, 131.768, 133.665, 134.849]
+                "median": 141.248,
+                "iterations": 185,
+                "samples": [163.652, 140.099, 142.964, 139.289, 141.965, 139.242, 135.696, 141.248, 143.969, 136.564, 142.886]
               },
               {
                 "name": "kit-polyfill",
-                "median": 1685.703,
+                "median": 1691.397,
                 "iterations": 30,
-                "samples": [1707.46, 1677.717, 1685.703, 1724.12, 1686.323, 1689.487, 1680.48, 1698.383, 1666.663, 1660.653, 1680.02]
+                "samples": [1763.6, 1676.13, 1681.473, 1717.127, 1745.313, 1691.397, 1655.28, 1683.7, 1668.03, 1717.35, 1693.357]
               },
               {
                 "name": "artemis",
-                "median": 85.398,
-                "iterations": 296,
-                "samples": [88.154, 84.679, 88.511, 86.725, 83.826, 83.49, 85.398, 86.477, 89.114, 85.133, 85.164]
+                "median": 70.088,
+                "iterations": 361,
+                "samples": [69.395, 68.322, 72.113, 68.886, 75.88, 68.674, 70.088, 70.711, 72.064, 72.97, 67.818]
               }
             ]
           },
@@ -2781,21 +2782,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 22.434,
-                "iterations": 1016,
-                "samples": [22.329, 23.757, 22.428, 22.501, 22.434, 22.408, 22.105, 28.348, 24.603, 27.892, 21.882]
+                "median": 22.286,
+                "iterations": 1096,
+                "samples": [22.232, 22.423, 22.263, 21.663, 22.552, 22.286, 22.055, 22.434, 22, 23.13, 22.814]
               },
               {
                 "name": "kit-polyfill",
-                "median": 7.568,
-                "iterations": 3351,
-                "samples": [7.825, 7.415, 7.577, 7.568, 7.572, 7.382, 7.515, 7.392, 7.629, 7.365, 7.593]
+                "median": 7.611,
+                "iterations": 3346,
+                "samples": [7.47, 7.416, 7.611, 7.67, 8.087, 7.412, 8.14, 7.417, 7.439, 7.701, 7.737]
               },
               {
                 "name": "artemis",
-                "median": 7.624,
-                "iterations": 3344,
-                "samples": [7.624, 7.685, 7.609, 7.644, 7.708, 7.789, 7.774, 7.53, 7.619, 7.55, 7.591]
+                "median": 7.696,
+                "iterations": 3235,
+                "samples": [7.619, 7.696, 7.656, 7.551, 9.455, 7.818, 7.998, 7.664, 7.576, 7.741, 7.778]
               }
             ]
           },
@@ -2804,21 +2805,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 352.671,
-                "iterations": 69,
-                "samples": [352.871, 368.649, 352.413, 356.709, 344.832, 343.593, 346.241, 370.497, 344.32, 368.238, 352.671]
+                "median": 374.971,
+                "iterations": 62,
+                "samples": [360.742, 382.753, 362.879, 374.971, 382.084, 393.911, 379.576, 368.497, 376.663, 358.739, 350.932]
               },
               {
                 "name": "kit-polyfill",
-                "median": 363.049,
-                "iterations": 70,
-                "samples": [353.05, 419.834, 365.874, 356.409, 351.2, 367.98, 363.049, 385.583, 338.483, 368.274, 349.166]
+                "median": 370.294,
+                "iterations": 68,
+                "samples": [373.106, 369.75, 369.534, 394.301, 370.294, 392.628, 356.897, 376.231, 365.8, 361.016, 375.181]
               },
               {
                 "name": "artemis",
-                "median": 315.305,
-                "iterations": 78,
-                "samples": [302.346, 412.936, 315.305, 320.536, 312.255, 324.669, 295.1, 354.219, 306.003, 312.354, 322.513]
+                "median": 322.346,
+                "iterations": 76,
+                "samples": [300.734, 331.709, 314.214, 342.924, 322.346, 325.703, 339.246, 294.059, 336.499, 319.933, 309.955]
               }
             ]
           },
@@ -2827,21 +2828,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 181.089,
-                "iterations": 122,
-                "samples": [197.297, 181.089, 216.331, 180.188, 182.98, 185.328, 175.331, 170.813, 186.172, 179.175, 160.515]
+                "median": 204.116,
+                "iterations": 119,
+                "samples": [221.571, 204.116, 195.855, 188.997, 186.063, 254.446, 222.703, 239.775, 206.275, 185.093, 169.167]
               },
               {
                 "name": "kit-polyfill",
-                "median": 545.726,
-                "iterations": 46,
-                "samples": [545.726, 524.543, 547.174, 532.278, 646.55, 626.635, 533.683, 577.496, 554.202, 544.965, 530.328]
+                "median": 554.802,
+                "iterations": 43,
+                "samples": [553.774, 545.328, 568.502, 558.721, 554.802, 585.112, 568.637, 606.126, 530.656, 540.023, 545.072]
               },
               {
                 "name": "artemis",
-                "median": 152.971,
-                "iterations": 156,
-                "samples": [153.73, 154.519, 164.538, 159.162, 167.998, 152.971, 143.048, 145.716, 150.457, 140.319, 148.34]
+                "median": 143.669,
+                "iterations": 159,
+                "samples": [150.155, 142.787, 151.166, 153.426, 138.003, 176.145, 139.048, 145.831, 128.397, 128.074, 143.669]
               }
             ]
           }
@@ -4133,17 +4134,17 @@
             "measurements": [
               {
                 "name": "artemis",
-                "median": 41.608,
+                "median": 32.074,
                 "awaited": false,
-                "iterations": 571,
-                "samples": [43.668, 45.341, 41.947, 41.546, 41.493, 41.895, 40.72, 41.182, 40.032, 42.691, 41.604, 41.087, 41.608, 41.685, 42.117]
+                "iterations": 769,
+                "samples": [34.315, 31.698, 32.597, 32.074, 32.43, 32.771, 34.561, 33.136, 31.209, 31.61, 31.232, 30.998, 31.379, 31.535, 32.447]
               },
               {
                 "name": "kit",
-                "median": 65.923,
+                "median": 65.419,
                 "awaited": true,
-                "iterations": 382,
-                "samples": [65.889, 65.842, 65.923, 69.566, 66.98, 64.285, 65.861, 74.496, 64.208, 67.685, 69.187, 66.212, 65.651, 67.302, 65.278]
+                "iterations": 367,
+                "samples": [68.551, 65.419, 65.321, 66.213, 65.009, 68.356, 65.375, 66.772, 62.319, 65.851, 62.412, 66.792, 63.32, 64.728, 70.747]
               }
             ]
           },
@@ -4152,17 +4153,17 @@
             "measurements": [
               {
                 "name": "artemis",
-                "median": 41.935,
+                "median": 32.257,
                 "awaited": false,
-                "iterations": 590,
-                "samples": [42.637, 42.48, 41.424, 47.544, 44.508, 41.427, 41.935, 42.259, 43.308, 40.855, 41.68, 41.141, 39.702, 42.663, 41.532]
+                "iterations": 755,
+                "samples": [32.659, 31.914, 32.363, 33.309, 31.969, 32.029, 33.194, 31.782, 32.257, 31.524, 32.738, 31.671, 32.776, 31.807, 33.59]
               },
               {
                 "name": "kit",
-                "median": 175.684,
+                "median": 186.236,
                 "awaited": true,
-                "iterations": 139,
-                "samples": [209.167, 175.091, 171.804, 176.354, 185.251, 175.684, 171.972, 177.386, 180.503, 171.013, 177.623, 169.878, 175.84, 169.409, 174.777]
+                "iterations": 134,
+                "samples": [190.063, 179.971, 193.369, 187.925, 185.93, 185.986, 193.175, 178.187, 175.605, 186.678, 186.236, 177.174, 187.203, 176.836, 191.234]
               }
             ]
           },
@@ -4171,17 +4172,17 @@
             "measurements": [
               {
                 "name": "artemis",
-                "median": 46.456,
+                "median": 35.956,
                 "awaited": false,
-                "iterations": 544,
-                "samples": [45.765, 46.057, 45.783, 45.98, 45.644, 46.561, 46.456, 46.576, 45.974, 47.033, 46.51, 47.378, 45.596, 46.728, 46.926]
+                "iterations": 684,
+                "samples": [36.389, 38.828, 35.776, 35.508, 36, 37.153, 38.334, 35.843, 35.549, 35.956, 35.496, 36.081, 35.825, 36.608, 35.632]
               },
               {
                 "name": "kit",
-                "median": 35.102,
+                "median": 35.238,
                 "awaited": true,
-                "iterations": 694,
-                "samples": [41.436, 39.223, 37.438, 34.132, 34.962, 33.986, 36.124, 35.153, 35.102, 35.352, 34.98, 33.995, 35.762, 34.651, 34.154]
+                "iterations": 719,
+                "samples": [35.109, 35.9, 36.49, 33.943, 35.611, 34.629, 35.238, 37.597, 37.165, 34.596, 34.844, 34.341, 35.028, 51.816, 35.719]
               }
             ]
           },
@@ -4190,17 +4191,17 @@
             "measurements": [
               {
                 "name": "artemis",
-                "median": 61.385,
+                "median": 50.424,
                 "awaited": false,
-                "iterations": 406,
-                "samples": [61.125, 61.416, 60.611, 61.594, 60.662, 60.296, 60.629, 61.619, 61.264, 61.546, 60.466, 61.467, 61.385, 61.564, 61.744]
+                "iterations": 493,
+                "samples": [51.076, 50.053, 52.522, 50.886, 51.169, 50.13, 51.849, 50.424, 52.034, 50.347, 50.384, 49.926, 50.046, 50.281, 50.751]
               },
               {
                 "name": "kit",
-                "median": 37.23,
+                "median": 37.145,
                 "awaited": true,
-                "iterations": 697,
-                "samples": [36.712, 38.303, 38.285, 36.332, 38.658, 37.035, 37.182, 37.953, 38.142, 49.513, 36.867, 35.459, 37.23, 36.306, 43.047]
+                "iterations": 677,
+                "samples": [37.185, 35.938, 37.16, 36.527, 38.592, 43.076, 37.545, 36.713, 37.094, 37.713, 37.145, 37.639, 36.388, 37.081, 35.819]
               }
             ]
           },
@@ -4209,17 +4210,17 @@
             "measurements": [
               {
                 "name": "artemis",
-                "median": 116.146,
+                "median": 84.825,
                 "awaited": false,
-                "iterations": 215,
-                "samples": [116.588, 114.887, 111.319, 117.496, 116.146, 116.57, 113.429, 114.907, 114.499, 117.918, 115.08, 116.669, 117.559, 117.567, 115.887]
+                "iterations": 289,
+                "samples": [85.336, 84.347, 84.297, 83.793, 84.819, 89.688, 86.769, 84.322, 85.217, 84.276, 83.946, 86.173, 86.532, 87.374, 84.825]
               },
               {
                 "name": "kit",
-                "median": 87.251,
+                "median": 86.321,
                 "awaited": true,
-                "iterations": 290,
-                "samples": [89.404, 85.494, 90.338, 105.528, 87.666, 85.352, 88.002, 86.555, 92.643, 84.593, 89.716, 86.679, 85.4, 87.251, 86.439]
+                "iterations": 273,
+                "samples": [86.064, 86.321, 85.125, 91.084, 86.97, 99.814, 90.56, 85.118, 91.073, 85.707, 86.78, 84.904, 85.889, 85.875, 88.359]
               }
             ]
           },
@@ -4228,17 +4229,17 @@
             "measurements": [
               {
                 "name": "artemis",
-                "median": 8.547,
+                "median": 8.347,
                 "awaited": false,
-                "iterations": 2766,
-                "samples": [9.301, 8.545, 8.61, 8.727, 8.581, 8.432, 8.421, 8.381, 8.547, 8.556, 8.374, 8.642, 8.267, 8.452, 8.642]
+                "iterations": 2360,
+                "samples": [8.563, 8.392, 8.093, 8.332, 8.347, 8.565, 8.475, 8.175, 7.942, 8.357, 8.359, 8.59, 8.155, 8.176, 8.185]
               },
               {
                 "name": "kit",
-                "median": 217.318,
+                "median": 212.737,
                 "awaited": true,
-                "iterations": 120,
-                "samples": [218.078, 199.189, 222.531, 229.621, 219.511, 197.43, 207.889, 210.905, 221.651, 355.908, 199.288, 223.639, 208.902, 215.13, 217.318]
+                "iterations": 117,
+                "samples": [212.451, 213.362, 207.413, 211.686, 217.897, 211.87, 216.633, 196.256, 209.99, 214.896, 204.617, 214.724, 212.737, 213.721, 216.215]
               }
             ]
           },
@@ -4247,24 +4248,24 @@
             "measurements": [
               {
                 "name": "artemis",
-                "median": 47.824,
+                "median": 36.596,
                 "awaited": false,
-                "iterations": 513,
-                "samples": [48.072, 51.564, 52.132, 48.1, 47.138, 47.944, 47.606, 47.773, 47.66, 47.195, 48.038, 47.888, 46.826, 46.789, 47.824]
+                "iterations": 681,
+                "samples": [38.439, 37.008, 37.192, 36.427, 36.522, 36.549, 36.486, 36.379, 36.021, 38.669, 36.596, 37.185, 36.246, 39.376, 37.462]
               },
               {
                 "name": "artemis-signers",
-                "median": 48.393,
+                "median": 37.798,
                 "awaited": true,
-                "iterations": 504,
-                "samples": [48.636, 57.993, 49.104, 48.393, 48.751, 48.686, 48.425, 49.276, 47.822, 48.282, 46.662, 48.115, 47.552, 48.07, 47.436]
+                "iterations": 659,
+                "samples": [38.334, 37.37, 38.621, 38.136, 39.375, 36.892, 37.875, 36.689, 37.339, 37.668, 36.897, 36.912, 37.798, 41.914, 38.06]
               },
               {
                 "name": "kit",
-                "median": 121.916,
+                "median": 132.74,
                 "awaited": true,
-                "iterations": 202,
-                "samples": [123.92, 121.916, 128.847, 115.465, 132.396, 118.108, 121.792, 115.142, 123.393, 117.582, 114.552, 126.512, 125.561, 117.809, 129.07]
+                "iterations": 208,
+                "samples": [132.74, 126.831, 124.088, 147.526, 164.525, 137.946, 177.11, 146.995, 118.8, 116.463, 135.106, 121.067, 122.59, 126.281, 138.951]
               }
             ]
           },
@@ -4273,17 +4274,17 @@
             "measurements": [
               {
                 "name": "artemis",
-                "median": 58.779,
+                "median": 43.893,
                 "awaited": false,
-                "iterations": 417,
-                "samples": [58.265, 59.641, 58.922, 58.779, 59.509, 58.744, 59.652, 58.289, 57.728, 59.106, 59.555, 58.587, 59.385, 58.41, 58.406]
+                "iterations": 565,
+                "samples": [43.908, 44.099, 45.078, 44.182, 43.535, 43.5, 43.832, 44.802, 45.185, 43.719, 43.749, 43.893, 43.464, 44.022, 43.776]
               },
               {
                 "name": "kit",
-                "median": 87.495,
+                "median": 88.396,
                 "awaited": true,
-                "iterations": 276,
-                "samples": [90.323, 88.959, 86.924, 102.088, 87.278, 85.751, 87.495, 84.019, 88.984, 87.753, 90.951, 87.072, 86.415, 88.492, 87.253]
+                "iterations": 285,
+                "samples": [87.826, 90.292, 91.653, 90.539, 87.295, 87.236, 87.412, 87.464, 90.278, 92.666, 89.111, 88.396, 86.956, 90.339, 86.825]
               }
             ]
           },
@@ -4292,24 +4293,24 @@
             "measurements": [
               {
                 "name": "artemis",
-                "median": 115.415,
+                "median": 85.78,
                 "awaited": false,
-                "iterations": 212,
-                "samples": [116.977, 119.913, 113.987, 115.659, 116.139, 115.6, 117.203, 115.358, 113.722, 114.052, 117.911, 115.415, 113.268, 112.573, 114.489]
+                "iterations": 292,
+                "samples": [83.931, 86.062, 87.93, 86.146, 85.779, 86.876, 86.45, 85.78, 84.188, 84.445, 84.644, 87, 85.229, 87.915, 84.731]
               },
               {
                 "name": "artemis-verifier",
-                "median": 187.821,
+                "median": 142.501,
                 "awaited": false,
-                "iterations": 135,
-                "samples": [192.187, 185.007, 192.039, 187.949, 186.511, 187.928, 187.514, 186.56, 182.264, 187.821, 187.163, 189.087, 195.329, 191.767, 187.169]
+                "iterations": 167,
+                "samples": [137.286, 143.895, 141.915, 143.877, 139.558, 144.864, 143.148, 144.775, 142.992, 137.125, 142.501, 139.871, 143.622, 141.396, 139.42]
               },
               {
                 "name": "kit",
-                "median": 115.487,
+                "median": 111.772,
                 "awaited": true,
-                "iterations": 233,
-                "samples": [105.185, 107.334, 116.698, 108.089, 115.487, 105.873, 123.569, 106.858, 121.095, 103.497, 124.955, 105.746, 143.643, 116.607, 116.661]
+                "iterations": 190,
+                "samples": [105.968, 111.772, 120.677, 104.929, 117.043, 104.227, 128.535, 108.143, 134.766, 105.295, 128.448, 108.73, 129.839, 119.669, 103.799]
               }
             ]
           },
@@ -4318,17 +4319,17 @@
             "measurements": [
               {
                 "name": "artemis",
-                "median": 1457.012,
+                "median": 1119.376,
                 "awaited": false,
                 "iterations": 50,
-                "samples": [1449.28, 1446.844, 1456.802, 1434.708, 1445.576, 1472.706, 1506.738, 1550.132, 1412.434, 1458.124, 1457.012, 1441.514, 1459.36, 1467.49, 1462.372]
+                "samples": [1088.698, 1181.576, 1076.088, 1100.668, 1095.256, 1119.376, 1097.832, 1130.944, 1126.772, 1126.466, 1096.162, 1129.79, 1153.326, 1151.724, 1110.71]
               },
               {
                 "name": "kit",
-                "median": 1757.988,
+                "median": 1783.742,
                 "awaited": true,
                 "iterations": 50,
-                "samples": [1754.398, 1745.92, 1757.988, 1925.848, 1758.596, 1750.018, 1789.846, 1733.324, 1764.916, 1739.88, 1768.552, 1724.884, 1784.066, 1729.152, 1820.238]
+                "samples": [1745.828, 1781.636, 1746.48, 1745.468, 1764.884, 1786.93, 1796.498, 1733.384, 1756.092, 1783.742, 1793.56, 1813.356, 1807.818, 1890.498, 1837.254]
               }
             ]
           }
@@ -5715,21 +5716,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 63.843,
-                "iterations": 377,
-                "samples": [64.042, 63.692, 69.125, 62.328, 64.21, 65.532, 64.869, 62.582, 62.439, 63.843, 63.545]
+                "median": 65.754,
+                "iterations": 365,
+                "samples": [66.586, 63.818, 66.861, 65.232, 70.52, 67.523, 64.951, 65.566, 70.063, 63.916, 65.754]
               },
               {
                 "name": "kit-polyfill",
-                "median": 141.191,
-                "iterations": 161,
-                "samples": [143.077, 147.054, 141.191, 137.541, 130.214, 129.858, 128.268, 161.652, 146.204, 136.85, 142.61]
+                "median": 143.819,
+                "iterations": 164,
+                "samples": [143.09, 145.206, 145.919, 142.556, 143.095, 137.805, 152.359, 160.168, 151.688, 142.813, 143.819]
               },
               {
                 "name": "artemis",
-                "median": 88.513,
-                "iterations": 286,
-                "samples": [88.3, 89.188, 88.544, 87.804, 86.435, 88.397, 88.513, 90.616, 87.909, 89.905, 88.858]
+                "median": 69.14,
+                "iterations": 372,
+                "samples": [70.775, 69.984, 68.917, 70.181, 67.155, 67.486, 67.193, 71.286, 70.172, 69.14, 67]
               }
             ]
           },
@@ -5738,21 +5739,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 168.274,
-                "iterations": 149,
-                "samples": [171.452, 166.6, 166.223, 168.274, 162.572, 213.365, 199.14, 166.715, 168.413, 171.109, 165.487]
+                "median": 172.519,
+                "iterations": 137,
+                "samples": [234.277, 177.977, 164.796, 174.022, 172.519, 170.988, 171.528, 229.301, 183.547, 172.045, 162.702]
               },
               {
                 "name": "kit-polyfill",
-                "median": 1061.31,
+                "median": 1087.983,
                 "iterations": 30,
-                "samples": [1103.993, 1066.537, 1052.907, 1094.69, 1075.25, 1054.277, 1061.31, 1045.91, 1061.083, 1053.893, 1070.437]
+                "samples": [1089.9, 1229.387, 1096.697, 1042.09, 1070.977, 1095.003, 1093.797, 1035.487, 1080.75, 1057.553, 1087.983]
               },
               {
                 "name": "artemis",
-                "median": 212.932,
-                "iterations": 119,
-                "samples": [214.277, 211.12, 216.182, 209.528, 212.932, 215.089, 211.358, 206.48, 213.24, 210.102, 214.174]
+                "median": 160.832,
+                "iterations": 154,
+                "samples": [160.832, 162.734, 161.095, 155.845, 158.282, 160.325, 171.272, 160.884, 154.997, 153.905, 166.995]
               }
             ]
           },
@@ -5761,21 +5762,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 40.2,
-                "iterations": 670,
-                "samples": [39.652, 41.314, 36.809, 49.852, 37.622, 38.881, 40.2, 40.811, 37.687, 40.928, 43.295]
+                "median": 40.065,
+                "iterations": 599,
+                "samples": [41.042, 40.065, 39.774, 54.335, 38.969, 46.264, 38.784, 41.649, 39.556, 48.828, 38.887]
               },
               {
                 "name": "kit-polyfill",
-                "median": 5.259,
-                "iterations": 4547,
-                "samples": [5.394, 6.231, 6.089, 5.058, 4.535, 5.269, 4.546, 5.438, 5.259, 4.843, 4.564]
+                "median": 4.936,
+                "iterations": 4446,
+                "samples": [5.269, 5.886, 5.615, 4.936, 4.539, 5.277, 4.577, 4.565, 5.284, 4.614, 4.513]
               },
               {
                 "name": "artemis",
-                "median": 44.003,
-                "iterations": 583,
-                "samples": [45.574, 45.094, 43.615, 43.163, 43.825, 44.003, 44.643, 42.341, 44.326, 43.828, 57.056]
+                "median": 33.69,
+                "iterations": 723,
+                "samples": [33.507, 33.209, 33.69, 33.963, 34.332, 34.642, 34.64, 37.865, 33.482, 32.862, 32.615]
               }
             ]
           },
@@ -5784,21 +5785,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 49.746,
-                "iterations": 335,
-                "samples": [48.721, 48.655, 46.732, 50.907, 48.763, 49.746, 51.51, 48.457, 50.181, 83.494, 55.467]
+                "median": 49.212,
+                "iterations": 497,
+                "samples": [49.212, 49.442, 48.904, 47.329, 54.135, 45.979, 49.396, 48.365, 52.492, 49.465, 47.134]
               },
               {
                 "name": "kit-polyfill",
-                "median": 121.812,
-                "iterations": 195,
-                "samples": [119.815, 121.812, 117.784, 137.324, 119.205, 122.069, 123.681, 121.728, 120.207, 123.848, 129.901]
+                "median": 130.655,
+                "iterations": 211,
+                "samples": [123.361, 132.861, 133.443, 130.655, 165.615, 133.328, 118.098, 140.942, 122.061, 124.599, 120.855]
               },
               {
                 "name": "artemis",
-                "median": 50.45,
-                "iterations": 513,
-                "samples": [49.271, 50.326, 50.45, 50.57, 49.181, 51.163, 50.325, 49.686, 50.932, 51.037, 50.462]
+                "median": 40.129,
+                "iterations": 646,
+                "samples": [38.536, 39.27, 39.62, 40.692, 41.848, 40.846, 40.13, 40.323, 38.394, 39.924, 40.129]
               }
             ]
           },
@@ -5807,21 +5808,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 34.977,
-                "iterations": 720,
-                "samples": [39.252, 34.44, 33.759, 35.044, 34.395, 35.185, 34.973, 35.327, 34.977, 35.475, 34.448]
+                "median": 36.474,
+                "iterations": 577,
+                "samples": [35.577, 36.951, 40.258, 35.533, 36.474, 39.137, 38.049, 34.48, 43.432, 36.308, 35.227]
               },
               {
                 "name": "kit-polyfill",
-                "median": 223.074,
-                "iterations": 116,
-                "samples": [251.31, 231.822, 211.424, 222.006, 222.104, 223.074, 235.784, 217.975, 222.876, 230.021, 238.514]
+                "median": 225.135,
+                "iterations": 113,
+                "samples": [235.728, 231.411, 223.197, 225.135, 221.708, 257.481, 220.145, 213.968, 232.829, 239.923, 220.73]
               },
               {
                 "name": "artemis",
-                "median": 47.78,
-                "iterations": 518,
-                "samples": [47.349, 49.029, 47.532, 47.78, 46.835, 48.294, 47.704, 47.407, 48.068, 48.204, 48.294]
+                "median": 35.887,
+                "iterations": 651,
+                "samples": [37.406, 36.191, 35.867, 35.565, 37.38, 51.691, 35.851, 35.339, 36.609, 35.887, 35.811]
               }
             ]
           },
@@ -5830,21 +5831,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 86.872,
-                "iterations": 288,
-                "samples": [85.976, 87.276, 84.418, 85.944, 86.872, 87.433, 87.622, 87.495, 86.745, 84.537, 87.577]
+                "median": 87.926,
+                "iterations": 285,
+                "samples": [87.071, 90.72, 85.666, 96.898, 87.681, 93.151, 87.661, 88.045, 86.122, 87.926, 91.212]
               },
               {
                 "name": "kit-polyfill",
-                "median": 798.1,
-                "iterations": 31,
-                "samples": [777.797, 831.619, 848.068, 809.384, 798.1, 795.374, 788.658, 826.968, 1083.945, 781.777, 797.429]
+                "median": 799.194,
+                "iterations": 32,
+                "samples": [780.522, 799.188, 816.447, 926.462, 778.684, 820.825, 835.837, 821.134, 795.866, 784.581, 799.194]
               },
               {
                 "name": "artemis",
-                "median": 64.079,
-                "iterations": 394,
-                "samples": [65.022, 63.613, 68.762, 64.994, 63.448, 64.279, 64.079, 63.23, 64.62, 63.013, 62.913]
+                "median": 46.804,
+                "iterations": 521,
+                "samples": [49.129, 49.171, 46.89, 47.179, 46.529, 46.532, 47.78, 46.55, 46.572, 46.266, 46.804]
               }
             ]
           },
@@ -5853,21 +5854,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 111.371,
-                "iterations": 224,
-                "samples": [114.364, 123.965, 111.371, 111.254, 108.661, 112.959, 114.301, 111.539, 111.189, 109.771, 105.809]
+                "median": 113.454,
+                "iterations": 212,
+                "samples": [118.136, 119.988, 114.945, 113.454, 122.036, 112.52, 111.623, 109.037, 108.574, 110.779, 124.672]
               },
               {
                 "name": "kit-polyfill",
-                "median": 832.04,
-                "iterations": 30,
-                "samples": [834.893, 809.963, 820.65, 832.04, 852.723, 781.183, 831.49, 833.28, 873.99, 818.35, 854.953]
+                "median": 831.21,
+                "iterations": 31,
+                "samples": [841.603, 848.213, 838.574, 830.723, 852.832, 924.974, 831.21, 821.345, 819.645, 818.6, 812.981]
               },
               {
                 "name": "artemis",
-                "median": 137.482,
-                "iterations": 186,
-                "samples": [136.114, 137.482, 137.149, 138.038, 135.287, 138.538, 140.605, 136.403, 146.422, 138.963, 134.248]
+                "median": 106.148,
+                "iterations": 242,
+                "samples": [106.148, 108.959, 105.472, 106.831, 111.476, 144.849, 102.881, 110.125, 102.945, 104.762, 102.84]
               }
             ]
           },
@@ -5876,21 +5877,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 105.85,
-                "iterations": 232,
-                "samples": [107.043, 107.525, 105.197, 111.436, 108.207, 103.028, 102.108, 105.85, 104.226, 108.189, 104.709]
+                "median": 110.13,
+                "iterations": 236,
+                "samples": [106.743, 107.758, 110.375, 112.839, 114.144, 110.613, 109.693, 107.158, 106.297, 111.083, 110.13]
               },
               {
                 "name": "kit-polyfill",
-                "median": 833.765,
-                "iterations": 31,
-                "samples": [810.058, 838.219, 822.477, 858.6, 797.813, 830.181, 845.971, 812.481, 841.277, 833.765, 835.539]
+                "median": 836.667,
+                "iterations": 30,
+                "samples": [819.64, 833.72, 839.46, 848.58, 848.473, 836.667, 810.003, 842.8, 831.8, 829.823, 846.237]
               },
               {
                 "name": "artemis",
-                "median": 79.36,
-                "iterations": 310,
-                "samples": [79.73, 79.135, 99.394, 79.425, 84.543, 74.757, 77.721, 79.36, 76.201, 80.128, 77.491]
+                "median": 62.046,
+                "iterations": 422,
+                "samples": [62.046, 61.631, 63.107, 64.201, 61.04, 61.861, 62.783, 61.43, 63.249, 62.34, 60.184]
               }
             ]
           },
@@ -5899,21 +5900,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 6.328,
-                "iterations": 3885,
-                "samples": [6.54, 6.304, 6.486, 6.191, 6.328, 6.331, 6.026, 6.241, 6.548, 6.373, 6.229]
+                "median": 6.335,
+                "iterations": 3828,
+                "samples": [6.37, 6.483, 6.227, 6.203, 7.328, 6.335, 6.168, 7.377, 6.646, 6.098, 6.078]
               },
               {
                 "name": "kit-polyfill",
-                "median": 5.124,
-                "iterations": 3594,
-                "samples": [5.124, 5.073, 5.201, 5.124, 5.069, 5.13, 5.407, 5.102, 5.058, 5.203, 4.883]
+                "median": 5.073,
+                "iterations": 4897,
+                "samples": [5.109, 5.381, 5.141, 5.019, 5.378, 4.927, 5.114, 4.956, 5.073, 4.871, 4.858]
               },
               {
                 "name": "artemis",
-                "median": 5.284,
-                "iterations": 4802,
-                "samples": [5.295, 5.307, 5.179, 5.346, 5.124, 5.191, 5.452, 5.301, 5.284, 4.941, 4.969]
+                "median": 5.048,
+                "iterations": 4864,
+                "samples": [5.323, 5.827, 5.214, 5.101, 5.048, 4.981, 5.031, 5.132, 5.03, 4.924, 5.035]
               }
             ]
           },
@@ -5922,21 +5923,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 192.035,
-                "iterations": 123,
-                "samples": [204.901, 186.162, 191.193, 189.733, 192.035, 196.893, 222.267, 195.424, 195.667, 189.137, 191.415]
+                "median": 197.816,
+                "iterations": 116,
+                "samples": [286.14, 191.801, 192.24, 192.874, 202.372, 201.397, 197.816, 192.52, 209.884, 192.074, 203.967]
               },
               {
                 "name": "kit-polyfill",
-                "median": 198.337,
-                "iterations": 123,
-                "samples": [200.155, 190.961, 198.337, 201.633, 197.336, 196.086, 268.287, 191.676, 199.88, 198.771, 191.03]
+                "median": 199.075,
+                "iterations": 126,
+                "samples": [301.587, 190.303, 196.113, 201.91, 199.075, 203.611, 204.274, 204.906, 196.988, 193.225, 194.283]
               },
               {
                 "name": "artemis",
-                "median": 160.658,
-                "iterations": 153,
-                "samples": [160.612, 162.105, 159.565, 162.83, 165.569, 158.232, 160.658, 153.423, 152.986, 161.486, 161.152]
+                "median": 161.101,
+                "iterations": 145,
+                "samples": [161.882, 154.479, 174.984, 161.899, 160.147, 152.759, 162.338, 161.101, 161.385, 158.238, 156.317]
               }
             ]
           },
@@ -5945,21 +5946,21 @@
             "measurements": [
               {
                 "name": "host",
-                "median": 120.657,
-                "iterations": 191,
-                "samples": [120.657, 125.107, 119.203, 111.962, 122.549, 113.363, 117.604, 121.646, 117.45, 146.365, 121.198]
+                "median": 123.429,
+                "iterations": 194,
+                "samples": [135.143, 116.864, 141.693, 113.432, 125.017, 121.994, 120.194, 127.613, 132.924, 114.099, 123.429]
               },
               {
                 "name": "kit-polyfill",
-                "median": 314.92,
-                "iterations": 79,
-                "samples": [325.785, 310.035, 318.603, 309.666, 306.648, 314.92, 322.594, 317.113, 309.972, 352.472, 300.581]
+                "median": 324.142,
+                "iterations": 77,
+                "samples": [315.457, 324.142, 325.416, 328.858, 320.308, 329.873, 327.591, 314.301, 326.866, 320.597, 322.994]
               },
               {
                 "name": "artemis",
-                "median": 114.651,
-                "iterations": 218,
-                "samples": [120.799, 118.43, 112.594, 114.996, 118.872, 114.397, 113.01, 115.648, 114.651, 112.822, 108.466]
+                "median": 102.882,
+                "iterations": 233,
+                "samples": [103.855, 102.851, 102.882, 105.897, 107.765, 118.415, 99.794, 103.125, 101.259, 98.656, 100.113]
               }
             ]
           }

@@ -245,5 +245,87 @@
         "elapsed": 13.08338399999991
       }
     ]
+  },
+  "walkDecember17": {
+    "note": "The same search on the evening of December 17, 2026, after the key code was reworked for an interpreter. The walk block above is December 16.",
+    "runtime": "Hermes 250829098.0.17 bytecode 98",
+    "candidates": 256,
+    "samples": [
+      {
+        "concurrency": 1,
+        "firstTimer": 5.915692,
+        "elapsed": 53.136923
+      },
+      {
+        "concurrency": 16,
+        "firstTimer": 5.916308000000001,
+        "elapsed": 9.762768999999992
+      },
+      {
+        "concurrency": 256,
+        "firstTimer": 4.163385000000005,
+        "elapsed": 7.584845999999999
+      },
+      {
+        "concurrency": 256,
+        "firstTimer": 4.150461000000007,
+        "elapsed": 7.552000000000007
+      },
+      {
+        "concurrency": 16,
+        "firstTimer": 5.827308000000002,
+        "elapsed": 9.664231000000001
+      },
+      {
+        "concurrency": 1,
+        "firstTimer": 5.8883849999999995,
+        "elapsed": 52.627077
+      },
+      {
+        "concurrency": 1,
+        "firstTimer": 5.914460999999989,
+        "elapsed": 52.67169200000001
+      },
+      {
+        "concurrency": 16,
+        "firstTimer": 5.877230999999995,
+        "elapsed": 9.706153999999998
+      },
+      {
+        "concurrency": 256,
+        "firstTimer": 4.164075999999994,
+        "elapsed": 7.566768999999994
+      },
+      {
+        "concurrency": 256,
+        "firstTimer": 4.136538000000002,
+        "elapsed": 7.633462000000009
+      },
+      {
+        "concurrency": 16,
+        "firstTimer": 5.839616000000007,
+        "elapsed": 9.665846000000016
+      },
+      {
+        "concurrency": 1,
+        "firstTimer": 5.870768999999996,
+        "elapsed": 52.63592299999999
+      },
+      {
+        "concurrency": 1,
+        "firstTimer": 5.947384999999997,
+        "elapsed": 52.626462000000004
+      },
+      {
+        "concurrency": 16,
+        "firstTimer": 5.994230000000016,
+        "elapsed": 9.831461000000047
+      },
+      {
+        "concurrency": 256,
+        "firstTimer": 4.170769000000007,
+        "elapsed": 7.584615999999983
+      }
+    ]
   }
 }
